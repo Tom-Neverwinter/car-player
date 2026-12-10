@@ -58,6 +58,9 @@ final class Native {
     /** n files got their new tags through the write-permission dialog (0: refused or failed). */
     static native void filesWritten(int n);
 
+    /** Android's car mode (Android Auto) on or off, for the car profile. */
+    static native void setCarMode(boolean on);
+
     /** Imports the Last.fm CSVs copied into this folder (then removes it). */
     static native void importLastfm(String dir);
 }

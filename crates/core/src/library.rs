@@ -199,6 +199,9 @@ impl TrackLinks {
     }
 }
 
+/// The car profile is on (Android Auto): driving mode applies whatever its own setting says.
+pub static IN_CAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct Library {
     db: Connection,
 }
@@ -1587,7 +1590,8 @@ impl Library {
             "recent" => (season_only, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
             "shuffle" => {
                 // driving mode: only songs that have earned their place (the same score as TrackStats::score)
-                let safe = if self.get_setting("driving_mode").as_deref() == Some("1") {
+                let driving = self.get_setting("driving_mode").as_deref() == Some("1") || IN_CAR.load(std::sync::atomic::Ordering::Relaxed);
+                let safe = if driving {
                     " AND COALESCE(s.likes, 0) * 3.0 + CASE WHEN COALESCE(s.started, 0) > 0 THEN 2.0 * s.plays / s.started ELSE 0 END
                        - COALESCE(s.dislikes, 0) * 2.0 - COALESCE(s.early_skips, 0) / 3 >= 0"
                 } else {

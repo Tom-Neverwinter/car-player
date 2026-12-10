@@ -312,6 +312,12 @@ mod jni_glue {
         res.is_ok()
     }
 
+    /// `void setCarMode(boolean on)`: Android's car mode, which Android Auto turns on.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_setCarMode<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, on: jni::sys::jboolean) {
+        core().set_car_mode(on);
+    }
+
     /// `void filesWritten(int n)`: the result of a tag write that needed the user's permission.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_filesWritten<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, n: jni::sys::jint) {

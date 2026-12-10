@@ -177,11 +177,23 @@ pub struct Dsp {
     stereo: Stereo,
     /// One-pole low-pass state: crossfeed's left and right, or vocal reduction's centre bass.
     lp: [f32; 2],
+    /// Compression for noisy places (the car): on, and the level follower.
+    comp: bool,
+    comp_env: f32,
 }
 
 impl Default for Dsp {
     fn default() -> Self {
-        Dsp { settings: EqSettings::default(), rate: 48_000, filters: Vec::new(), lim_gain: 1.0, stereo: Stereo::Normal, lp: [0.0; 2] }
+        Dsp {
+            settings: EqSettings::default(),
+            rate: 48_000,
+            filters: Vec::new(),
+            lim_gain: 1.0,
+            stereo: Stereo::Normal,
+            lp: [0.0; 2],
+            comp: false,
+            comp_env: 0.0,
+        }
     }
 }
 
@@ -202,6 +214,14 @@ impl Dsp {
 
     pub fn stereo(&self) -> Stereo {
         self.stereo
+    }
+
+    pub fn set_compress(&mut self, on: bool) {
+        self.comp = on;
+    }
+
+    pub fn compress(&self) -> bool {
+        self.comp
     }
 
     pub fn set_rate(&mut self, rate: u32) {
@@ -237,7 +257,29 @@ impl Dsp {
     /// Equalizer and limiter, then the stereo mode, on interleaved stereo in place.
     pub fn process(&mut self, o: &mut [f32]) {
         self.process_eq(o);
+        if self.comp {
+            self.process_comp(o);
+        }
         self.process_stereo(o);
+    }
+
+    /// 3:1 above -30 dBFS with +9 dB make-up: quiet passages come up over road noise, loud ones don't get louder.
+    fn process_comp(&mut self, o: &mut [f32]) {
+        const THRESHOLD_DB: f32 = -30.0;
+        const RATIO: f32 = 3.0;
+        const MAKEUP_DB: f32 = 9.0;
+        let coef = |ms: f32| 1.0 - (-1.0 / (ms / 1000.0 * self.rate as f32)).exp();
+        let (attack, release) = (coef(10.0), coef(250.0));
+        for fr in o.as_chunks_mut::<2>().0 {
+            let peak = fr[0].abs().max(fr[1].abs());
+            let k = if peak > self.comp_env { attack } else { release };
+            self.comp_env += k * (peak - self.comp_env);
+            let level = 20.0 * self.comp_env.max(1e-6).log10();
+            let reduce = if level > THRESHOLD_DB { (level - THRESHOLD_DB) * (1.0 - 1.0 / RATIO) } else { 0.0 };
+            let g = 10f32.powf((MAKEUP_DB - reduce) / 20.0);
+            fr[0] = (fr[0] * g).clamp(-1.0, 1.0);
+            fr[1] = (fr[1] * g).clamp(-1.0, 1.0);
+        }
     }
 
     fn process_stereo(&mut self, o: &mut [f32]) {
@@ -513,6 +555,25 @@ impl TimeStretch {
         }
         best.1
     }
+}
+
+/// The car profile's equalizer: a little more low end and presence to cut through road noise.
+pub const ROAD_EQ: EqSettings = EqSettings { on: true, gains: [3.0, 3.0, 2.0, 0.0, -1.0, 0.0, 1.5, 2.5, 1.5, 0.0], bass: 0.0, treble: 0.0 };
+
+#[cfg(test)]
+#[test]
+fn compression_brings_quiet_parts_up_more_than_loud_ones() {
+    let level = |amp: f32| {
+        let mut d = Dsp::default();
+        d.set_compress(true);
+        let mut buf: Vec<f32> = (0..48_000).flat_map(|i| [amp * (i as f32 * 0.05).sin(); 2]).collect();
+        d.process(&mut buf);
+        let tail = &buf[48_000..];
+        20.0 * (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt().log10() - 20.0 * (amp / 2f32.sqrt()).log10()
+    };
+    let (quiet, loud) = (level(0.01), level(0.5));
+    assert!(quiet > 8.0, "quiet part raised: {quiet} dB");
+    assert!(loud < 0.0, "loud part not raised: {loud} dB");
 }
 
 #[cfg(test)]

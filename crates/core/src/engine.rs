@@ -331,6 +331,15 @@ impl Engine {
         self.sh.dsp.lock().unwrap().set(s);
     }
 
+    /// Compression for noisy places; takes effect at once.
+    pub fn set_compress(&self, on: bool) {
+        self.sh.dsp.lock().unwrap().set_compress(on);
+    }
+
+    pub fn compress(&self) -> bool {
+        self.sh.dsp.lock().unwrap().compress()
+    }
+
     /// Snapshot of the current play queue paths.
     pub fn queue(&self) -> Vec<PathBuf> {
         self.sh.queue_mirror.lock().unwrap().clone()

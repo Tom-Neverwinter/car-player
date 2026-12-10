@@ -64,6 +64,8 @@ pub struct CoreContext {
     platform_hook: Mutex<Option<Arc<dyn Fn(&'static str, String) + Send + Sync>>>,
     /// The platform's dark mode: -1 unknown, 0 light, 1 dark.
     system_night: std::sync::atomic::AtomicI8,
+    /// The car profile is in use (car mode on and the setting enabled).
+    pub car_profile_active: AtomicBool,
     /// Bumped when a cover changes by hand, so the UI reloads the one it shows.
     art_epoch: AtomicU64,
     /// A message for the UI's toast from another thread (e.g. the result of a delete).
@@ -131,6 +133,7 @@ impl CoreContext {
         engine.set_mono(settings.get("mono").is_some_and(|v| v == "1"));
         engine.set_stereo(player_core::dsp::Stereo::parse(settings.get("stereo").map_or("", |v| v.as_str())));
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
+        engine.set_compress(settings.get("compress").is_some_and(|v| v == "1"));
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
@@ -182,6 +185,7 @@ impl CoreContext {
             platform_hook: Mutex::new(None),
             system_night: std::sync::atomic::AtomicI8::new(-1),
             art_epoch: AtomicU64::new(0),
+            car_profile_active: AtomicBool::new(false),
             notice: Mutex::new(None),
         });
 
@@ -443,6 +447,24 @@ impl CoreContext {
         self.art_epoch.fetch_add(1, Ordering::Relaxed);
         self.bump_rev();
         self.notify(msg);
+    }
+
+    /// Android's car mode (Android Auto) came on or off: the car profile, if enabled, swaps in the road EQ, compression
+    /// and driving mode, and puts the usual sound back after.
+    pub fn set_car_mode(&self, on: bool) {
+        let Ok(lib) = self.open_lib() else { return };
+        let active = on && lib.get_setting("car_profile").as_deref() == Some("1");
+        self.car_profile_active.store(active, Ordering::Relaxed);
+        player_core::library::IN_CAR.store(active, Ordering::Relaxed);
+        let setting = |k: &str| lib.get_setting(k).unwrap_or_default();
+        if active {
+            self.engine.set_eq(player_core::dsp::ROAD_EQ);
+            self.engine.set_compress(true);
+        } else {
+            self.engine.set_eq(player_core::dsp::EqSettings::parse(&setting("eq")));
+            self.engine.set_compress(setting("compress") == "1");
+        }
+        self.repaint();
     }
 
     /// The platform's dark mode (Android), for the follow-day/night theme.
@@ -4265,6 +4287,28 @@ impl PlayerApp {
                 let mut gap = status.gapless;
                 if ui.checkbox(&mut gap, "Gapless album playback").changed() {
                     new_gapless = Some(gap);
+                }
+                let mut comp = self.core.engine.compress();
+                if ui
+                    .add_enabled(
+                        !self.core.car_profile_active.load(Ordering::Relaxed),
+                        egui::Checkbox::new(&mut comp, "Compression: bring quiet parts up (for noisy places)"),
+                    )
+                    .changed()
+                {
+                    self.core.engine.set_compress(comp);
+                    self.save_setting("compress", if comp { "1" } else { "0" });
+                }
+                if cfg!(target_os = "android") {
+                    let mut car = self.ensure_lib().and_then(|l| l.get_setting("car_profile")).is_some_and(|v| v == "1");
+                    let active = self.core.car_profile_active.load(Ordering::Relaxed);
+                    let label = format!(
+                        "Car profile with Android Auto: road-noise EQ and compression{}",
+                        if active { " (on now)" } else { "" }
+                    );
+                    if ui.checkbox(&mut car, label).changed() {
+                        self.save_setting("car_profile", if car { "1" } else { "0" });
+                    }
                 }
                 let mut driving = self.ensure_lib().and_then(|l| l.get_setting("driving_mode")).is_some_and(|v| v == "1");
                 if ui

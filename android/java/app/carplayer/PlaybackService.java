@@ -106,6 +106,14 @@ public class PlaybackService extends MediaBrowserService {
         }
     };
 
+    /** Car mode (Android Auto connected) on and off, for the car profile. */
+    private final BroadcastReceiver carMode = new BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context c, Intent i) {
+            Native.setCarMode(android.app.UiModeManager.ACTION_ENTER_CAR_MODE.equals(i.getAction()));
+        }
+    };
+
     /** Music added, removed or changed anywhere (MTP copy, download, another app): rescan once things settle. */
     private final Runnable rescan = Native::rescan;
     private final android.database.ContentObserver mediaChanged = new android.database.ContentObserver(main) {
@@ -145,6 +153,11 @@ public class PlaybackService extends MediaBrowserService {
         setSessionToken(session.getSessionToken());
         registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
         registerReceiver(headsetPlug, new IntentFilter(AudioManager.ACTION_HEADSET_PLUG), RECEIVER_NOT_EXPORTED);
+        IntentFilter car = new IntentFilter(android.app.UiModeManager.ACTION_ENTER_CAR_MODE);
+        car.addAction(android.app.UiModeManager.ACTION_EXIT_CAR_MODE);
+        registerReceiver(carMode, car, RECEIVER_NOT_EXPORTED);
+        android.app.UiModeManager ui = getSystemService(android.app.UiModeManager.class);
+        if (ui != null && ui.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_CAR) Native.setCarMode(true);
         btWatchFrom = SystemClock.elapsedRealtime() + 2000;
         audio.registerAudioDeviceCallback(btAudio, main);
         getContentResolver().registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaChanged);
@@ -728,6 +741,7 @@ public class PlaybackService extends MediaBrowserService {
         unregisterReceiver(volumeReceiver);
         unregisterReceiver(headsetPlug);
         audio.unregisterAudioDeviceCallback(btAudio);
+        unregisterReceiver(carMode);
         getContentResolver().unregisterContentObserver(mediaChanged);
         main.removeCallbacks(rescan);
         Native.cmd(Native.STOP, 0);
