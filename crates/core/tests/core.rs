@@ -124,6 +124,13 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     let want = if n > 0 { format!("{n}. Tone A") } else { "Tone A".to_string() };
     assert!(lib.children(&album_id).unwrap().iter().any(|i| i.title == want), "{want}");
 
+    // Hide "Unknown": the two fixtures without an artist tag sit under Unknown Artist
+    let unknown = |lib: &Library| lib.children("artists").unwrap().iter().any(|i| i.id == format!("artist{SEP}"));
+    assert!(unknown(&lib));
+    lib.set_setting("hide_unknown", "1").unwrap();
+    assert!(!unknown(&lib));
+    lib.set_setting("hide_unknown", "0").unwrap();
+
     // Never played, then Years
     assert_eq!(lib.tracks_at("never", jul_15_2026).unwrap().len(), 3);
     let years = lib.children("years").unwrap();
@@ -378,6 +385,11 @@ fn engine_play_next_keeps_tap_order_restore_and_clear() {
     }
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(e.queue(), vec![fx("a-44k.flac"), fx("b-44k.flac"), fx("c-48k.mp3")], "two play-next taps, in tap order");
+    // no duplicates: adding a queued song moves it; the playing song stays where it is
+    e.send(Cmd::Enqueue { path: fx("b-44k.flac"), play_next: false });
+    e.send(Cmd::Enqueue { path: fx("a-44k.flac"), play_next: false });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(e.queue(), vec![fx("a-44k.flac"), fx("c-48k.mp3"), fx("b-44k.flac")], "b moved to the end, a untouched");
     // a late startup restore must not replace the queue already playing
     e.send(Cmd::RestoreSession { paths: vec![fx("c-48k.mp3")], index: 0, pos_ms: 0 });
     std::thread::sleep(Duration::from_millis(100));

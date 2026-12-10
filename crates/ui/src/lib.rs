@@ -53,6 +53,8 @@ pub struct CoreContext {
     sleep_at: Mutex<Option<Instant>>,
     sleep_gen: AtomicU64,
     on_play_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Turns the platform's keep-screen-on window flag on or off (Android).
+    screen_on_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
 }
 
 impl CoreContext {
@@ -130,6 +132,7 @@ impl CoreContext {
             sleep_at: Mutex::new(None),
             sleep_gen: AtomicU64::new(0),
             on_play_hook: Mutex::new(None),
+            screen_on_hook: Mutex::new(None),
         });
 
         let saver_ctx = Arc::clone(&ctx);
@@ -160,6 +163,11 @@ impl CoreContext {
             let st = self.engine.wait(seq, Duration::from_secs(10));
             seq = st.seq;
             let due = st.path != path || st.state != state || (st.state == State::Playing && saved_at.elapsed() >= Duration::from_secs(10));
+            if st.state != state
+                && let Some(c) = self.ui_ctx.lock().unwrap().as_ref()
+            {
+                c.request_repaint(); // e.g. keep-screen-on "while playing" follows a pause from the notification
+            }
             if st.path.is_empty() || !due {
                 continue;
             }
@@ -230,6 +238,10 @@ impl CoreContext {
         };
         self.engine.send(Cmd::RestoreSession { paths: paths.0, index: paths.1, pos_ms });
         true
+    }
+
+    pub fn set_screen_on_hook(&self, hook: Arc<dyn Fn(bool) + Send + Sync>) {
+        *self.screen_on_hook.lock().unwrap() = Some(hook);
     }
 
     pub fn set_on_play_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
@@ -570,6 +582,9 @@ pub struct PlayerApp {
     /// Now Playing's info line under the artist: genre (on by default), file format and sample rate (off).
     show_genre: bool,
     show_format: bool,
+    /// Keep the screen on: "0" never, "playing" while music plays, "1" always (while the app is open).
+    keep_screen: String,
+    screen_on_applied: Option<bool>,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -695,6 +710,8 @@ impl PlayerApp {
             queue_drag: None,
             show_genre: cfg.get("show_genre").is_none_or(|v| v != "0"),
             show_format: cfg.get("show_format").is_some_and(|v| v == "1"),
+            keep_screen: cfg.get("keep_screen").cloned().unwrap_or_else(|| "0".into()),
+            screen_on_applied: None,
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -1957,7 +1974,8 @@ impl PlayerApp {
         }
 
         let mut clicked_item: Option<Item> = None;
-        let mut enqueue_path: Option<String> = None;
+        // (path, play next): tap + plays next, long-press + adds to the end
+        let mut enqueue_path: Option<(String, bool)> = None;
         let mut restore_path: Option<String> = None;
         let mut first_visible_idx: usize = 0;
 
@@ -2063,12 +2081,16 @@ impl PlayerApp {
                         }
                     }
 
-                    if row_resp.clicked() {
+                    let held_on_action = (row_resp.long_touched() || row_resp.secondary_clicked())
+                        && ui.ctx().input(|i| i.pointer.interact_pos()).is_some_and(|pt| action_rect.contains(pt));
+                    if held_on_action && item.playable && !item_path.is_empty() && !is_hidden_view {
+                        enqueue_path = Some((item_path.to_string(), false));
+                    } else if row_resp.clicked() {
                         if item.playable && !item_path.is_empty() && pointer_in_action {
                             if is_hidden_view {
                                 restore_path = Some(item_path.to_string());
                             } else {
-                                enqueue_path = Some(item_path.to_string());
+                                enqueue_path = Some((item_path.to_string(), true));
                             }
                         } else {
                             clicked_item = Some(item.clone());
@@ -2173,13 +2195,13 @@ impl PlayerApp {
             let _ = lib.rate(&pt, 0);
             self.core.bump_rev();
         }
-        if let Some(pt) = enqueue_path {
+        if let Some((pt, play_next)) = enqueue_path {
             self.core.notify_user_play();
             self.core.engine.send(Cmd::Enqueue {
                 path: PathBuf::from(&pt),
-                play_next: true,
+                play_next,
             });
-            self.show_toast("Queued next", None);
+            self.show_toast(if play_next { "Queued next" } else { "Added to the end of the queue" }, None);
         }
         if let Some(item) = clicked_item {
             if item.playable {
@@ -2401,6 +2423,15 @@ impl PlayerApp {
             let mut reset_insets = false;
 
             settings_section(ui, &p, card_cr, "Display & Scale", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Keep screen on:").size(13.5).color(p.text_secondary));
+                    for (v, lbl) in [("0", "Off"), ("playing", "While playing"), ("1", "Always")] {
+                        if ui.selectable_label(self.keep_screen == v, lbl).clicked() {
+                            self.keep_screen = v.into();
+                            self.save_setting("keep_screen", v);
+                        }
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Now Playing shows:").size(13.5).color(p.text_secondary));
                     let mut g = self.show_genre;
@@ -2912,6 +2943,11 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
+                let mut hide = self.ensure_lib().and_then(|l| l.get_setting("hide_unknown")).is_some_and(|v| v == "1");
+                if ui.checkbox(&mut hide, "Hide \"Unknown\" artist, album and genre entries").changed() {
+                    self.save_setting("hide_unknown", if hide { "1" } else { "0" });
+                    self.core.bump_rev();
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Hide tracks shorter than:").size(13.0).color(p.text_secondary));
                     let cur = self.ensure_lib().and_then(|l| l.get_setting("min_track_secs")).unwrap_or_default();
@@ -3225,6 +3261,17 @@ impl eframe::App for PlayerApp {
         }
         // handle_back only declines on Now Playing; a tab change later in this frame repaints, refreshing this
         self.core.ui_can_back.store(self.tab != Tab::Playing, Ordering::Relaxed);
+        let want_screen_on = match self.keep_screen.as_str() {
+            "1" => true,
+            "playing" => self.core.engine.status().state == State::Playing,
+            _ => false,
+        };
+        if self.screen_on_applied != Some(want_screen_on)
+            && let Some(h) = self.core.screen_on_hook.lock().unwrap().clone()
+        {
+            h(want_screen_on);
+            self.screen_on_applied = Some(want_screen_on);
+        }
 
         let status = self.core.engine.status();
         self.sync_caches(&ctx, &status);

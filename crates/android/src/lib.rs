@@ -276,6 +276,12 @@ mod jni_glue {
             .internal_data_path()
             .unwrap_or_else(|| PathBuf::from("/data/user/0/app.carplayer/files"));
         let ctx = Arc::clone(ensure_core(data_dir, PathBuf::from("/storage/emulated/0/Music")));
+        let window = app.clone();
+        ctx.set_screen_on_hook(Arc::new(move |on| {
+            use android_activity::WindowManagerFlags as F;
+            let (add, remove) = if on { (F::KEEP_SCREEN_ON, F::empty()) } else { (F::empty(), F::KEEP_SCREEN_ON) };
+            window.set_window_flags(add, remove);
+        }));
         log("starting egui NativeActivity UI");
         let options = eframe::NativeOptions {
             android_app: Some(app),

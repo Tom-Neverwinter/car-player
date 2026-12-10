@@ -23,7 +23,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Search** across tracks, albums and artists, with category filters *(PA, BP)* · UI
 - [ ] **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI
 - [ ] **Long-press menus** you can customize *(BP)* · UI
-- [ ] **Screen always on** while open *(BP)* · UI
+- [x] ✅ **Screen always on** while open *(BP)* · UI
 - [ ] **Floating remote** (a bubble over other apps) *(BP)*
 
 ## 1. Playback engine
@@ -99,7 +99,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Split multiple artists/genres/composers** ("A; B", "A feat. B") *(PA, BP "Multi Artist Support")*
 - [x] ✅ **Album artist** used for grouping *(PA, BP)*
 - [ ] **Merge albums with the same title** *(BP)*
-- [ ] **Hide "Unknown" artist/album** *(PA, BP)*
+- [x] ✅ **Hide "Unknown" artist/album** *(PA, BP)*
 - [ ] **Hide small albums/artists/genres** *(BP)*
 - [x] ✅ **Sort ignoring "The"** *(PA)*
 - [ ] **Filename as title** when there's no tag (✅ built as a fallback) *(PA, BP)*
@@ -127,11 +127,11 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 6. Queue and playlists
 - [x] ✅ **Queue view**: reorder, remove, clear, show total duration *(PA, BP)* · UI
-- [ ] **Play next / add to queue** *(PA, BP)*
+- [x] ✅ **Play next / add to queue** *(PA, BP)*
 - [ ] **Restore the previous queue** *(BP)*
 - [ ] **What happens at the end of the queue** (stop, return to the category, repeat) *(PA)*
 - [ ] **Playlists**: create, rename, delete, reorder, add/remove tracks *(PA, BP)*
-- [ ] **No duplicates when adding** *(PA)*
+- [x] ✅ **No duplicates when adding** *(PA)*
 - [ ] **Import/export playlists** (M3U), import Android's system playlists *(PA, BP)*
 - [ ] **Synchronized playlists** (kept in step with an .m3u file) *(BP)*
 - [ ] **Auto-backup of playlists** *(BP)*

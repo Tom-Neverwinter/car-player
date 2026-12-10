@@ -680,6 +680,21 @@ impl Run {
                 }
             }
             Cmd::Enqueue { path, play_next } => {
+                // no duplicates: a song already queued moves instead; the playing one stays put
+                if let Some(j) = self.queue.iter().position(|q| *q == path) {
+                    if j == self.index && self.state != State::Stopped {
+                        return;
+                    }
+                    self.queue.remove(j);
+                    if j < self.index {
+                        self.index -= 1;
+                        self.dec_index = self.dec_index.saturating_sub(1);
+                    }
+                    if let Some((at, p)) = self.play_next_at {
+                        self.play_next_at = (at == self.index && j >= self.index).then_some((at, if j < p { p - 1 } else { p }));
+                    }
+                    self.next.clear();
+                }
                 let was_empty = self.queue.is_empty();
                 if play_next && !was_empty {
                     let pos = match self.play_next_at {

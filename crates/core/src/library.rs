@@ -809,6 +809,7 @@ impl Library {
     pub fn children_with_current(&self, node: &str, current_path: &str) -> Result<Vec<Item>, String> {
         let dir = |id: &str, title: &str, sub: &str| Item { id: id.into(), title: title.into(), subtitle: sub.into(), playable: false };
         let (kind, rest) = node.split_once(SEP).unwrap_or((node, ""));
+        let hide_unknown = self.get_setting("hide_unknown").is_some_and(|v| v == "1");
         let list = |sql: &str, kind: &str, args: &[&str]| -> Result<Vec<Item>, String> {
             let mut q = self.db.prepare(sql).map_err(|e| e.to_string())?;
             let rows = q
@@ -820,6 +821,9 @@ impl Library {
             let mut out = Vec::new();
             for row in rows {
                 let (a, b, n) = row.map_err(|e| e.to_string())?;
+                if hide_unknown && a.is_empty() && matches!(kind, "artist" | "album" | "genre") {
+                    continue; // the "Unknown Artist/Album/Genre" entry
+                }
                 let songs = format!("{n} song{}", if n == 1 { "" } else { "s" });
                 out.push(match kind {
                     "artist" => Item { id: format!("artist{SEP}{a}"), title: or_unknown(&a, "artist"), subtitle: songs, playable: false },
