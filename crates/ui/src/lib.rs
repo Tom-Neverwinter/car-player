@@ -1099,6 +1099,10 @@ impl PlayerApp {
 
     /// Jumps directly into a Library browse group (Album, Artist, Folder, or Genre) and scrolls to the playing song.
     fn open_group(&mut self, node_id: String, title: String) {
+        if node_id.starts_with("mix") {
+            self.trigger_play_item(&node_id); // Instant Mix plays rather than opens
+            return;
+        }
         self.page = if node_id.starts_with("album") {
             LibPage::Albums
         } else if node_id.starts_with("artist") {
@@ -1150,6 +1154,12 @@ impl PlayerApp {
             }
             if let Some((id, name)) = &links.genre
                 && ui.button(format!("Open Genre: {}", truncate_str(name, 28))).clicked()
+            {
+                *jump_out = Some((id.clone(), name.clone()));
+                ui.close();
+            }
+            if let Some((id, name)) = &links.mix
+                && ui.button("Instant Mix from this song").clicked()
             {
                 *jump_out = Some((id.clone(), name.clone()));
                 ui.close();

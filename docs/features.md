@@ -123,7 +123,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
 - [ ] **Grid or list views** per category, with grid sizes *(PA, BP)* · UI
 - [x] ✅ **Track numbers and disc numbers** shown *(PA, BP)*
-- [ ] **Instant mix** (similar tracks to the current one) *(BP)*
+- [x] ✅ **Instant mix** (similar tracks to the current one) *(BP)*
 
 ## 6. Queue and playlists
 - [x] ✅ **Queue view**: reorder, remove, clear, show total duration *(PA, BP)* · UI

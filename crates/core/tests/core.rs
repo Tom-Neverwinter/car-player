@@ -191,6 +191,16 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     want.sort();
     assert_eq!(sorted, want);
 
+    // Instant Mix: the seed first, no repeats, only library songs
+    let mix = lib.play_at(&format!("mix{SEP}{path_c}"), jul_15_2026).unwrap().unwrap();
+    assert_eq!(mix.paths[0].to_string_lossy(), path_c);
+    let mut uniq = mix.paths.clone();
+    uniq.sort();
+    uniq.dedup();
+    assert_eq!(uniq.len(), mix.paths.len());
+    assert!(lib.play_at(&format!("mix{SEP}/not/in/library.mp3"), jul_15_2026).unwrap().is_none());
+    assert!(lib.links_for_path(&path_c).unwrap().mix.unwrap().0.starts_with("mix"));
+
     // Per-track resume positions
     assert_eq!(lib.resume_pos(&path_c), None);
     lib.set_resume_pos(&path_c, Some(1_234_000)).unwrap();

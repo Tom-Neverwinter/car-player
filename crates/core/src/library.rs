@@ -154,6 +154,8 @@ pub struct TrackLinks {
     pub artist: Option<(String, String)>,
     pub folder: Option<(String, String)>,
     pub genre: Option<(String, String)>,
+    /// Plays an Instant Mix seeded by this track (a `mix` id, played rather than opened).
+    pub mix: Option<(String, String)>,
 }
 
 impl TrackLinks {
@@ -832,6 +834,7 @@ impl Library {
             artist: (!who.is_empty()).then(|| (format!("artist{SEP}{who}"), who)),
             folder: (!folder.is_empty()).then(|| (format!("folder{SEP}{folder}"), folder_name)),
             genre: (!genre.is_empty()).then(|| (format!("genre{SEP}{genre}"), genre)),
+            mix: Some((format!("mix{SEP}{path}"), "Instant Mix".into())),
         })
     }
 
@@ -1188,6 +1191,9 @@ impl Library {
         if id == "shuffle_albums" {
             return self.shuffle_albums(now);
         }
+        if let Some(seed) = id.strip_prefix("mix").and_then(|r| r.strip_prefix(SEP)) {
+            return self.instant_mix(seed, now);
+        }
         let (node, path) = id.split_once(TRACK).unwrap_or((id, ""));
         let mut paths: Vec<PathBuf> = self.tracks_at(node, now)?.into_iter().map(|t| PathBuf::from(t.0)).collect();
         if paths.is_empty() && node == "shuffle" {
@@ -1199,6 +1205,27 @@ impl Library {
         }
         let index = paths.iter().position(|p| p.as_os_str() == path).unwrap_or(0);
         Ok(Some(Play { paths, index, shuffle: node == "shuffle", album: node.starts_with("album") }))
+    }
+
+    /// Instant Mix: the seed song, then a shuffle of rotation songs by the same artist or in the same genre (topped
+    /// up with songs from within 5 years if that's under 25), at most 100.
+    fn instant_mix(&self, seed: &str, now: i64) -> Result<Option<Play>, String> {
+        let tags: HashMap<String, (String, String, i64)> = {
+            let mut q = self.db.prepare(&format!("SELECT t.path, {WHO}, t.genre, t.year FROM tracks t")).map_err(|e| e.to_string())?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))).map_err(|e| e.to_string())?;
+            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        let Some((who, genre, year)) = tags.get(seed).cloned() else { return Ok(None) };
+        let pool: Vec<String> = self.tracks_at("shuffle", now)?.into_iter().map(|t| t.0).filter(|p| p != seed).collect();
+        let close = |p: &String| tags.get(p).is_some_and(|(w, g, _)| (!who.is_empty() && *w == who) || (!genre.is_empty() && g.eq_ignore_ascii_case(&genre)));
+        let mut mix: Vec<String> = pool.iter().filter(|p| close(p)).cloned().collect();
+        if mix.len() < 25 && year > 0 {
+            mix.extend(pool.iter().filter(|p| !close(p) && tags.get(*p).is_some_and(|t| t.2 > 0 && (t.2 - year).abs() <= 5)).cloned());
+        }
+        crate::shuffle(&mut mix);
+        mix.truncate(99);
+        let paths: Vec<PathBuf> = std::iter::once(seed.to_string()).chain(mix).map(PathBuf::from).collect();
+        Ok(Some(Play { paths, index: 0, shuffle: false, album: false }))
     }
 
     /// Album shuffle: the rotation's albums in random order, each one's songs in album order.
