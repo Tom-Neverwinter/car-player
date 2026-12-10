@@ -111,7 +111,7 @@ pub struct ListeningStats {
     pub top_artists: Vec<(String, i64)>,
 }
 
-/// A year of listening, from the play log (local time).
+/// A year of listening (local time), like Last.fm's year in review: this app's plays plus imported Last.fm scrobbles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct YearRecap {
     pub year: i32,
@@ -119,13 +119,26 @@ pub struct YearRecap {
     pub hours: f64,
     /// Days with at least one play.
     pub days: i64,
+    /// Most days in a row with a play.
+    pub streak: i64,
     /// Top fives as (name, plays): songs are "Title — Artist".
     pub songs: Vec<(String, i64)>,
     pub artists: Vec<(String, i64)>,
+    /// Each top artist's rank the year before (1-based), if they were in its top 50.
+    pub artists_last_rank: Vec<Option<usize>>,
     pub albums: Vec<(String, i64)>,
     pub genres: Vec<(String, i64)>,
-    /// The busiest month, "01".."12", and its plays.
-    pub top_month: Option<(String, i64)>,
+    /// Artists first heard this year: how many, and the five most played.
+    pub new_artists: i64,
+    pub top_new_artists: Vec<(String, i64)>,
+    /// Plays per month (Jan..Dec), per hour of day (0..23) and per weekday (Sun..Sat).
+    pub months: [i64; 12],
+    pub hours_of_day: [i64; 24],
+    pub weekdays: [i64; 7],
+    /// The first song of the year.
+    pub first_song: Option<String>,
+    /// The year before: plays and hours.
+    pub last_year: (i64, f64),
 }
 
 /// Per-track rating, cooldown, and seasonal status.
@@ -289,6 +302,14 @@ impl Library {
                     path TEXT NOT NULL,
                     pos_ms INTEGER NOT NULL,
                     created INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS scrobbles(
+                    at INTEGER NOT NULL,
+                    artist TEXT NOT NULL,
+                    track TEXT NOT NULL,
+                    album TEXT NOT NULL,
+                    ms INTEGER NOT NULL,
+                    genre TEXT NOT NULL);
+                 CREATE INDEX IF NOT EXISTS scrobbles_at ON scrobbles(at);
                  CREATE TABLE IF NOT EXISTS file_hash(
                     path TEXT PRIMARY KEY,
                     size INTEGER NOT NULL,
@@ -882,7 +903,9 @@ impl Library {
 
     /// Imports Last.fm CSV exports (`loved.csv`, `top_tracks.csv`, `seasonal_candidates.csv`) from `dir`,
     /// matching `(artist, track)` case-insensitively against local tracks. Returns `(loved, top, seasonal)` matched counts.
-    pub fn import_lastfm_dir(&mut self, dir: &Path) -> Result<(usize, usize, usize), String> {
+    /// Imports a Last.fm export folder: loved, top tracks, seasonal candidates and every scrobble.
+    /// Returns (loved, top, seasonal, scrobbles).
+    pub fn import_lastfm_dir(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize), String> {
         let mut by_key: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut by_title: HashMap<String, Vec<String>> = HashMap::new();
         {
@@ -959,8 +982,34 @@ impl Library {
             }
         }
 
+        // every scrobble with its time, for the year in review; a fresh export replaces the last import
+        let mut n_scrobbles = 0usize;
+        if let Ok(csv) = std::fs::read_to_string(dir.join("scrobbles.csv")) {
+            tx.execute("DELETE FROM scrobbles", []).map_err(|e| e.to_string())?;
+            let mut known: HashMap<(String, String), (i64, String)> = HashMap::new();
+            {
+                let mut q = tx.prepare("SELECT lower(trim(artist)), lower(trim(title)), dur_ms, genre FROM tracks").map_err(|e| e.to_string())?;
+                let rows = q.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?)))).map_err(|e| e.to_string())?;
+                known.extend(rows.flatten());
+            }
+            let mut ins = tx
+                .prepare("INSERT INTO scrobbles(at, artist, track, album, ms, genre) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")
+                .map_err(|e| e.to_string())?;
+            for line in csv.lines().skip(1) {
+                let c = parse_csv_line(line);
+                let Some(at) = c.first().and_then(|u| parse_utc(u)) else { continue };
+                let (artist, track, album) = (c.get(1).cloned().unwrap_or_default(), c.get(2).cloned().unwrap_or_default(), c.get(3).cloned().unwrap_or_default());
+                // the song's length and genre when it's in the library; otherwise Last.fm's usual 3.5 min guess
+                let (ms, genre) = known
+                    .get(&(artist.trim().to_lowercase(), track.trim().to_lowercase()))
+                    .cloned()
+                    .unwrap_or((210_000, String::new()));
+                ins.execute(params![at, artist, track, album, ms, genre]).map_err(|e| e.to_string())?;
+                n_scrobbles += 1;
+            }
+        }
         tx.commit().map_err(|e| e.to_string())?;
-        Ok((n_loved, n_top, n_season))
+        Ok((n_loved, n_top, n_season, n_scrobbles))
     }
 
     /// Looks up the Album, Artist, Folder, and Genre browse nodes for `path` (falls back to `fallback_tags` or live
@@ -1691,49 +1740,119 @@ impl Library {
         ListeningStats { plays_month, hours_month, plays_all, hours_all, top_artists }
     }
 
-    /// Years that have plays in the log, newest first.
+    /// Every listen as (at, ms, title, artist, album, genre): this app's plays, plus imported Last.fm scrobbles that
+    /// aren't the same listen (same title within 10 minutes of a local play).
+    const LISTENS: &'static str = "WITH listens AS (
+            SELECT p.at, p.ms, t.title, COALESCE(NULLIF(t.album_artist, ''), t.artist) AS artist, t.album, t.genre
+            FROM plays_log p JOIN tracks t ON t.path = p.path
+            UNION ALL
+            SELECT s.at, s.ms, s.track, s.artist, s.album, s.genre FROM scrobbles s
+            -- Last.fm has some scrobbles stamped 1970: no real time, so no year
+            WHERE s.at >= 946684800 AND NOT EXISTS (SELECT 1 FROM plays_log p JOIN tracks t ON t.path = p.path
+                              WHERE p.at BETWEEN s.at - 600 AND s.at + 600 AND lower(t.title) = lower(s.track)))";
+
+    /// Years with listens, newest first.
     pub fn recap_years(&self) -> Vec<i32> {
         self.db
-            .prepare("SELECT DISTINCT CAST(strftime('%Y', at, 'unixepoch', 'localtime') AS INTEGER) y FROM plays_log ORDER BY y DESC")
+            .prepare(&format!(
+                "{} SELECT DISTINCT CAST(strftime('%Y', at, 'unixepoch', 'localtime') AS INTEGER) y FROM listens ORDER BY y DESC",
+                Self::LISTENS
+            ))
             .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
             .unwrap_or_default()
     }
 
     pub fn year_recap(&self, year: i32) -> YearRecap {
-        let y = year.to_string();
-        let in_year = "strftime('%Y', p.at, 'unixepoch', 'localtime') = ?1";
-        let one = |sql: &str| -> (i64, i64) {
-            self.db.query_row(sql, [&y], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0))
-        };
-        let top = |key: &str| -> Vec<(String, i64)> {
+        let l = Self::LISTENS;
+        let in_year = "strftime('%Y', at, 'unixepoch', 'localtime') = ?1";
+        let rows = |sql: String, y: &str| -> Vec<(String, i64)> {
             self.db
-                .prepare(&format!(
-                    "SELECT {key} AS k, COUNT(*) AS n FROM plays_log p JOIN tracks t ON t.path = p.path
-                     WHERE {in_year} AND k != '' GROUP BY k ORDER BY n DESC, k COLLATE NOCASE LIMIT 5"
-                ))
-                .and_then(|mut q| q.query_map([&y], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+                .prepare(&sql)
+                .and_then(|mut q| q.query_map([y], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?.collect())
                 .unwrap_or_default()
         };
-        let (plays, ms) = one(&format!("SELECT COUNT(*), COALESCE(SUM(p.ms), 0) FROM plays_log p WHERE {in_year}"));
-        let (days, _) = one(&format!("SELECT COUNT(DISTINCT date(p.at, 'unixepoch', 'localtime')), 0 FROM plays_log p WHERE {in_year}"));
-        let top_month = self
+        let top = |key: &str, y: &str, n: usize| {
+            rows(format!("{l} SELECT {key} AS k, COUNT(*) AS c FROM listens WHERE {in_year} AND k != '' GROUP BY k COLLATE NOCASE ORDER BY c DESC, k COLLATE NOCASE LIMIT {n}"), y)
+        };
+        let totals = |y: &str| -> (i64, f64) {
+            self.db
+                .query_row(&format!("{l} SELECT COUNT(*), COALESCE(SUM(ms), 0) FROM listens WHERE {in_year}"), [y], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)? as f64 / 3.6e6))
+                })
+                .unwrap_or((0, 0.0))
+        };
+        let (y, prev) = (year.to_string(), (year - 1).to_string());
+        let (plays, hours) = totals(&y);
+        // counts per local month / hour / weekday
+        let spread = |fmt: &str| -> Vec<(usize, i64)> {
+            rows(format!("{l} SELECT strftime('{fmt}', at, 'unixepoch', 'localtime') k, COUNT(*) FROM listens WHERE {in_year} GROUP BY k"), &y)
+                .into_iter()
+                .filter_map(|(k, n)| Some((k.parse().ok()?, n)))
+                .collect()
+        };
+        let (mut months, mut hours_of_day, mut weekdays) = ([0i64; 12], [0i64; 24], [0i64; 7]);
+        for (m, n) in spread("%m") {
+            if let Some(v) = months.get_mut(m.wrapping_sub(1)) {
+                *v = n;
+            }
+        }
+        for (h, n) in spread("%H") {
+            if let Some(v) = hours_of_day.get_mut(h) {
+                *v = n;
+            }
+        }
+        for (d, n) in spread("%w") {
+            if let Some(v) = weekdays.get_mut(d) {
+                *v = n;
+            }
+        }
+        // days listened and the longest run of consecutive days
+        let day_nums: Vec<i64> = self
+            .db
+            .prepare(&format!("{l} SELECT DISTINCT CAST(julianday(date(at, 'unixepoch', 'localtime')) AS INTEGER) d FROM listens WHERE {in_year} ORDER BY d"))
+            .and_then(|mut q| q.query_map([&y], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let (mut streak, mut run) = (0i64, 0i64);
+        for (i, d) in day_nums.iter().enumerate() {
+            run = if i > 0 && day_nums[i - 1] + 1 == *d { run + 1 } else { 1 };
+            streak = streak.max(run);
+        }
+        let artists = top("artist", &y, 5);
+        let last_ranks: Vec<String> = top("artist", &prev, 50).into_iter().map(|a| a.0.to_lowercase()).collect();
+        let artists_last_rank = artists.iter().map(|(a, _)| last_ranks.iter().position(|b| *b == a.to_lowercase()).map(|i| i + 1)).collect();
+        // artists whose first listen ever is in this year
+        let new_sql = format!(
+            "{l}, firsts AS (SELECT lower(artist) a, MIN(at) f FROM listens WHERE artist != '' GROUP BY lower(artist))
+             SELECT MIN(artist), COUNT(*) c FROM listens JOIN firsts ON firsts.a = lower(listens.artist)
+             WHERE strftime('%Y', firsts.f, 'unixepoch', 'localtime') = ?1 AND {in_year} GROUP BY firsts.a ORDER BY c DESC, MIN(artist) COLLATE NOCASE"
+        );
+        let new_all = rows(new_sql, &y);
+        let first_song = self
             .db
             .query_row(
-                &format!("SELECT strftime('%m', p.at, 'unixepoch', 'localtime') m, COUNT(*) n FROM plays_log p WHERE {in_year} GROUP BY m ORDER BY n DESC LIMIT 1"),
+                &format!("{l} SELECT title || CASE WHEN artist != '' THEN ' — ' || artist ELSE '' END FROM listens WHERE {in_year} ORDER BY at LIMIT 1"),
                 [&y],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .ok();
         YearRecap {
             year,
             plays,
-            hours: ms as f64 / 3.6e6,
-            days,
-            songs: top("t.title || CASE WHEN t.artist != '' THEN ' — ' || t.artist ELSE '' END"),
-            artists: top(WHO),
-            albums: top("t.album"),
-            genres: top("t.genre"),
-            top_month,
+            hours,
+            days: day_nums.len() as i64,
+            streak,
+            songs: top("title || CASE WHEN artist != '' THEN ' — ' || artist ELSE '' END", &y, 5),
+            artists,
+            artists_last_rank,
+            albums: top("album", &y, 5),
+            genres: top("genre", &y, 5),
+            new_artists: new_all.len() as i64,
+            top_new_artists: new_all.into_iter().take(5).collect(),
+            months,
+            hours_of_day,
+            weekdays,
+            first_song,
+            last_year: totals(&prev),
         }
     }
 
@@ -1769,6 +1888,20 @@ fn or_unknown(s: &str, what: &str) -> String {
 }
 
 /// Minimal RFC-4180 CSV line splitter (handles quoted fields containing commas).
+/// "2026-12-07T06:56:25+00:00" (or with a Z, or a space) to Unix seconds, UTC.
+fn parse_utc(s: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    // days since 1970-01-01 (Howard Hinnant's days_from_civil)
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
 fn parse_csv_line(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -1815,4 +1948,15 @@ fn safe_file_name(name: &str) -> Result<String, String> {
     let n: String = name.trim().chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
     let n = n.trim_matches('.').to_string();
     if n.is_empty() { Err("the playlist needs a name".into()) } else { Ok(n) }
+}
+
+#[cfg(test)]
+mod utc_tests {
+    #[test]
+    fn parse_utc_matches_known_times() {
+        assert_eq!(super::parse_utc("1970-01-01T00:00:00+00:00"), Some(0));
+        assert_eq!(super::parse_utc("2026-12-07T06:56:25+00:00"), Some(1_796_626_585));
+        assert_eq!(super::parse_utc("2000-02-29 12:00:00"), Some(951_825_600));
+        assert_eq!(super::parse_utc("garbage"), None);
+    }
 }

@@ -69,7 +69,7 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43;
+    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44;
 
     /** Called from Rust: "backup" opens Save as, "restore" opens a file to load. Answers through Native. */
     public void pickBackupFile(String mode) {
@@ -79,14 +79,43 @@ public class MainActivity extends NativeActivity {
                 i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
                         .putExtra(Intent.EXTRA_TITLE, "snowbeat-backup-" + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date()) + ".sqlite");
             } else {
-                i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, "lastfm".equals(mode));
             }
             try {
-                startActivityForResult(i, "backup".equals(mode) ? REQ_BACKUP : REQ_RESTORE);
+                startActivityForResult(i, "backup".equals(mode) ? REQ_BACKUP : "lastfm".equals(mode) ? REQ_LASTFM : REQ_RESTORE);
             } catch (Exception e) {
                 Native.notice("No file picker available");
             }
         });
+    }
+
+    /** Copies the picked Last.fm CSVs (by their own names) into a folder and hands it to Rust. */
+    private void importLastfm(Intent data) {
+        ArrayList<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        new Thread(() -> {
+            File dir = new File(getCacheDir(), "lastfm-import");
+            dir.mkdirs();
+            try {
+                for (Uri u : uris) {
+                    String name = "file.csv";
+                    try (Cursor c = getContentResolver().query(u, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                        if (c != null && c.moveToFirst()) name = new File(c.getString(0)).getName();
+                    }
+                    try (InputStream in = getContentResolver().openInputStream(u); OutputStream out = new FileOutputStream(new File(dir, name))) {
+                        copy(in, out);
+                    }
+                }
+                Native.importLastfm(dir.getPath());
+            } catch (Exception e) {
+                Native.notice("Could not read the Last.fm files: " + e.getMessage());
+            }
+        }, "lastfm-copy").start();
     }
 
     private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
@@ -98,6 +127,10 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_DELETE) Native.filesDeleted(result == RESULT_OK ? pendingDeleteCount : 0);
+        if (req == REQ_LASTFM && result == RESULT_OK && data != null) {
+            importLastfm(data);
+            return;
+        }
         if ((req != REQ_BACKUP && req != REQ_RESTORE) || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         new Thread(() -> {

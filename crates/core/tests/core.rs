@@ -430,8 +430,47 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert_eq!((r.plays, r.days), (5, 2));
     assert_eq!(r.songs[0].1, 3, "C: two in June and one in July");
     assert!(r.songs[0].0.starts_with("Tone C"), "{:?}", r.songs);
-    assert_eq!(r.top_month.as_ref().map(|m| m.1), Some(3));
+    assert_eq!(r.months[6], 3, "three in July");
     assert_eq!(lib.year_recap(2025).plays, 0);
+
+    // Last.fm scrobbles join the year in review; one that is the same listen as a local play counts once
+    let lfm = std::env::temp_dir().join(format!("player-lfm-{}", std::process::id()));
+    std::fs::create_dir_all(&lfm).unwrap();
+    let dup_at = jul_15_2026 - 990 + 60; // C's local play was at jul_15_2026 - 990
+    let iso = |t: i64| {
+        let (d, s) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+        // civil_from_days, for a readable fixture without a date crate
+        let z = d + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let dd = doy - (153 * mp + 2) / 5 + 1;
+        let mm = if mp < 10 { mp + 3 } else { mp - 9 };
+        let yy = yoe + era * 400 + i64::from(mm <= 2);
+        format!("{yy:04}-{mm:02}-{dd:02}T{:02}:{:02}:{:02}+00:00", s / 3600, s / 60 % 60, s % 60)
+    };
+    std::fs::write(
+        lfm.join("scrobbles.csv"),
+        format!(
+            "utc,artist,track,album,track_mbid\n2025-03-01T12:00:00+00:00,New Band,Song X,,\n2026-03-01T12:00:00+00:00,\"Other, Band\",Song Y,LP,\n2026-03-02T12:00:00+00:00,\"Other, Band\",Song Y,LP,\n{},Someone,Tone C,,\n",
+            iso(dup_at)
+        ),
+    )
+    .unwrap();
+    assert_eq!(lib.import_lastfm_dir(&lfm).unwrap().3, 4);
+    assert_eq!(lib.import_lastfm_dir(&lfm).unwrap().3, 4, "re-import replaces, not adds");
+    assert_eq!(lib.recap_years(), [2026, 2025]);
+    let r = lib.year_recap(2026);
+    assert_eq!(r.plays, 7, "5 local + 2 scrobbles; the duplicate of C is dropped");
+    assert_eq!(r.streak, 2, "March 1-2");
+    assert_eq!((r.months[2], r.last_year.0), (2, 1));
+    assert!(r.top_new_artists.contains(&("Other, Band".to_string(), 2)), "{:?}", r.top_new_artists);
+    assert!(!r.top_new_artists.iter().any(|a| a.0 == "New Band"), "first heard in 2025");
+    assert_eq!(r.first_song.as_deref(), Some("Song Y — Other, Band"));
+    assert_eq!(lib.year_recap(2025).new_artists, 1);
+    std::fs::remove_dir_all(&lfm).ok();
 
     // Sort options: by plays puts the most played first; by title is the default; every order lists every song
     lib.set_setting("sort_songs", "plays").unwrap();

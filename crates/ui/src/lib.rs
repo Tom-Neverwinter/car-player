@@ -326,7 +326,22 @@ impl CoreContext {
         }
     }
 
-    /// "backup" or "restore": the platform's picker; on the desktop a fixed file next to the library.
+    pub fn has_file_picker(&self) -> bool {
+        self.file_hook.lock().unwrap().is_some()
+    }
+
+    /// Imports Last.fm CSVs the platform's picker copied into `dir` (Android), then refreshes.
+    pub fn import_lastfm_from(&self, dir: &Path) {
+        let msg = match Library::open(&self.db_path).and_then(|mut l| l.import_lastfm_dir(dir)) {
+            Ok((loved, top, seas, scr)) => format!("Imported {loved} liked, {top} plays, {seas} seasonal, {scr} scrobbles"),
+            Err(e) => format!("Import failed: {e}"),
+        };
+        let _ = std::fs::remove_dir_all(dir);
+        self.bump_rev();
+        self.notify(msg);
+    }
+
+    /// "backup", "restore" or "lastfm": the platform's picker; on the desktop a fixed file next to the library.
     pub fn backup_or_restore(&self, mode: &str) {
         if let Some(h) = self.file_hook.lock().unwrap().clone() {
             return h(mode);
@@ -737,7 +752,7 @@ pub struct PlayerApp {
     /// Listening stats for Settings, re-read at most once a minute.
     cached_stats: Option<(Instant, player_core::library::ListeningStats)>,
     /// Year in review: the years with plays, and the open one's recap (re-read at most once a minute).
-    cached_recap: Option<(Instant, Vec<i32>, player_core::library::YearRecap)>,
+    cached_recap: Option<(u64, Vec<i32>, player_core::library::YearRecap)>,
 
     // Queue cache
     cached_queue_seq: u64,
@@ -3795,38 +3810,53 @@ impl PlayerApp {
                     }
                     ui.label(RichText::new("Counted since this version; older plays only appear in Most Played.").size(11.5).color(p.text_muted));
                 }
-                // Year in review
+                // Year in review (like Last.fm's): re-read when the library changes or another year is picked
+                let rev = self.core.db_rev.load(Ordering::Relaxed);
                 let want = self.cached_recap.as_ref().map(|r| r.2.year);
-                if self.cached_recap.as_ref().is_none_or(|(at, _, _)| at.elapsed() > Duration::from_secs(60))
+                if self.cached_recap.as_ref().is_none_or(|(r, _, _)| *r != rev)
                     && let Some(lib) = self.ensure_lib()
                 {
                     let years = lib.recap_years();
                     if let Some(y) = want.filter(|y| years.contains(y)).or(years.first().copied()) {
                         let r = lib.year_recap(y);
-                        self.cached_recap = Some((Instant::now(), years, r));
+                        self.cached_recap = Some((rev, years, r));
                     }
                 }
                 let mut pick: Option<i32> = None;
                 if let Some((_, years, r)) = &self.cached_recap {
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Year in review").size(14.0).strong().color(p.text_primary));
+                    ui.label(RichText::new("Year in review").size(14.0).strong().color(p.text_primary));
+                    ui.horizontal_wrapped(|ui| {
                         for &y in years {
                             if ui.selectable_label(y == r.year, y.to_string()).clicked() && y != r.year {
                                 pick = Some(y);
                             }
                         }
                     });
-                    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-                    let busiest = r
-                        .top_month
-                        .as_ref()
-                        .and_then(|(m, n)| m.parse::<usize>().ok().and_then(|m| MONTHS.get(m - 1)).map(|m| format!(" · busiest month {m} ({n})")))
-                        .unwrap_or_default();
+                    let (lp, _) = r.last_year;
+                    let vs = if lp > 0 {
+                        let d = (r.plays - lp) as f64 / lp as f64 * 100.0;
+                        format!(" ({}{d:.0}% vs {})", if d >= 0.0 { "+" } else { "" }, r.year - 1)
+                    } else {
+                        String::new()
+                    };
+                    ui.label(RichText::new(format!("{} plays{vs} · {:.0} h", r.plays, r.hours)).size(15.0).color(p.text_primary));
                     ui.label(
-                        RichText::new(format!("{} plays · {:.1} h · on {} days{busiest}", r.plays, r.hours, r.days)).size(13.0).color(p.text_secondary),
+                        RichText::new(format!("Listened on {} days · longest streak {} days · {} new artists", r.days, r.streak, r.new_artists))
+                            .size(12.5)
+                            .color(p.text_secondary),
                     );
-                    for (head, list) in [("Top songs", &r.songs), ("Top artists", &r.artists), ("Top albums", &r.albums), ("Top genres", &r.genres)] {
+                    if let Some(f) = &r.first_song {
+                        ui.label(RichText::new(format!("First song of the year: {f}")).size(12.5).color(p.text_secondary));
+                    }
+                    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+                    let hours: Vec<String> = (0..24).map(|h| format!("{h}:00")).collect();
+                    let hour_refs: Vec<&str> = hours.iter().map(String::as_str).collect();
+                    bar_strip(ui, &p, "Plays by month", &r.months, &MONTHS, 1);
+                    bar_strip(ui, &p, "Plays by hour of day", &r.hours_of_day, &hour_refs, 6);
+                    bar_strip(ui, &p, "Plays by day of the week", &r.weekdays, &DAYS, 1);
+                    for (head, list) in [("Top songs", &r.songs), ("Top albums", &r.albums), ("Top genres", &r.genres), ("Top new artists", &r.top_new_artists)] {
                         if list.is_empty() {
                             continue;
                         }
@@ -3836,12 +3866,21 @@ impl PlayerApp {
                             ui.label(RichText::new(format!("{}. {name} — {n}", i + 1)).size(13.0).color(p.text_secondary));
                         }
                     }
+                    if !r.artists.is_empty() {
+                        ui.add_space(3.0);
+                        ui.label(RichText::new("Top artists (rank last year)").size(12.5).color(p.text_muted));
+                        for (i, ((name, n), last)) in r.artists.iter().zip(&r.artists_last_rank).enumerate() {
+                            let was = last.map_or_else(|| "new".to_string(), |l| format!("#{l}"));
+                            ui.label(RichText::new(format!("{}. {name} — {n} ({was})", i + 1)).size(13.0).color(p.text_secondary));
+                        }
+                    }
+                    ui.label(RichText::new("This app's plays plus imported Last.fm scrobbles; scrobbles count 3.5 min unless the song is in your library.").size(11.5).color(p.text_muted));
                 }
                 if let Some(y) = pick
                     && let Some(lib) = self.ensure_lib()
                 {
                     let years = lib.recap_years();
-                    self.cached_recap = Some((Instant::now(), years, lib.year_recap(y)));
+                    self.cached_recap = Some((rev, years, lib.year_recap(y)));
                 }
             });
 
@@ -3925,7 +3964,12 @@ impl PlayerApp {
                     if liked_n > 0 && ui.button("Export Liked (.m3u8)").clicked() {
                         do_export_liked = true;
                     }
-                    if let Some(lfm) = self.core.lastfm_dir.clone()
+                    // Android can't read CSVs another app put in Music/, so there the system picker hands them over
+                    if self.core.has_file_picker() {
+                        if ui.button("Import Last.fm export…").on_hover_text("Pick scrobbles.csv, loved.csv, top_tracks.csv").clicked() {
+                            self.core.backup_or_restore("lastfm");
+                        }
+                    } else if let Some(lfm) = self.core.lastfm_dir.clone()
                         && ui.button("Import Last.fm CSV").clicked()
                     {
                         do_import = Some(lfm);
@@ -3957,10 +4001,11 @@ impl PlayerApp {
                 }
             }
             if let Some(lfm) = do_import
-                && let Ok((loved, top, seas)) = self.core.open_lib().and_then(|mut l| l.import_lastfm_dir(&lfm))
+                && let Ok((loved, top, seas, scr)) = self.core.open_lib().and_then(|mut l| l.import_lastfm_dir(&lfm))
             {
                 self.core.bump_rev();
-                self.show_toast(format!("Imported {loved} liked, {top} plays, {seas} seasonal"), None);
+                self.cached_recap = None;
+                self.show_toast(format!("Imported {loved} liked, {top} plays, {seas} seasonal, {scr} scrobbles"), None);
             }
             ui.add_space(20.0);
         });
@@ -4593,5 +4638,37 @@ mod fast_scroll_tests {
     fn section_char_uses_the_first_letter_as_written() {
         let c = super::section_char;
         assert_eq!([c("The Beatles"), c("éric"), c("日本の歌"), c("2Pac"), c("...And Justice"), c("")], ['B', 'É', '日', '#', 'A', '#']);
+    }
+}
+
+/// A small bar chart of counts (one series): thin bars with rounded tops, the peak labelled, the exact value on hover.
+fn bar_strip(ui: &mut Ui, p: &Palette, title: &str, values: &[i64], labels: &[&str], label_every: usize) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).size(12.5).color(p.text_muted));
+    let (h, axis_h) = (56.0, 14.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(420.0), h + axis_h), Sense::hover());
+    let max = values.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let n = values.len().max(1) as f32;
+    let slot = rect.width() / n;
+    let gap = 2.0;
+    let painter = ui.painter_at(rect.expand(2.0));
+    let base = rect.top() + h;
+    painter.line_segment([Pos2::new(rect.left(), base), Pos2::new(rect.right(), base)], Stroke::new(1.0, p.hairline));
+    let peak = values.iter().enumerate().max_by_key(|(_, v)| **v).map(|(i, _)| i);
+    for (i, &v) in values.iter().enumerate() {
+        let x0 = rect.left() + i as f32 * slot + gap / 2.0;
+        let bh = (v as f32 / max * (h - 12.0)).max(if v > 0 { 2.0 } else { 0.0 });
+        let bar = Rect::from_min_max(Pos2::new(x0, base - bh), Pos2::new(x0 + slot - gap, base));
+        let r = ((slot - gap) / 2.0).min(4.0) as u8;
+        painter.rect_filled(bar, egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, p.ice);
+        let label = labels.get(i).copied().unwrap_or("");
+        let hit = Rect::from_min_max(Pos2::new(x0 - gap / 2.0, rect.top()), Pos2::new(x0 + slot - gap / 2.0, base));
+        ui.interact(hit, ui.scope_id().with((title, i)), Sense::hover()).on_hover_text(format!("{label}: {v} plays"));
+        if i % label_every.max(1) == 0 {
+            painter.text(Pos2::new(x0 + (slot - gap) / 2.0, base + 2.0), egui::Align2::CENTER_TOP, label, FontId::proportional(10.0), p.text_muted);
+        }
+        if Some(i) == peak && v > 0 {
+            painter.text(Pos2::new(x0 + (slot - gap) / 2.0, base - bh - 1.0), egui::Align2::CENTER_BOTTOM, v.to_string(), FontId::proportional(10.0), p.text_secondary);
+        }
     }
 }

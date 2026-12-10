@@ -306,6 +306,16 @@ mod jni_glue {
         .resolve::<ThrowRuntimeExAndDefault>()
     }
 
+    /// `void importLastfm(String dir)`: Last.fm CSVs picked by the user, copied into `dir`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_importLastfm<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, dir: JString<'a>) {
+        env.with_env(|env| -> Result<(), Error> {
+            core().import_lastfm_from(std::path::Path::new(&dir.try_to_string(env)?));
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `void notice(String text)`: a toast in the UI.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_notice<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, text: JString<'a>) {

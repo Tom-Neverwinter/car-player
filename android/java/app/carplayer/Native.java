@@ -44,4 +44,7 @@ final class Native {
 
     /** Shows a short message in the app. */
     static native void notice(String text);
+
+    /** Imports the Last.fm CSVs copied into this folder (then removes it). */
+    static native void importLastfm(String dir);
 }
