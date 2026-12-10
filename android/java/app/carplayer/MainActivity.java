@@ -123,8 +123,15 @@ public class MainActivity extends NativeActivity {
 
     /** "Play X on Snowbeat" from Gemini/Assistant on the phone arrives here; the service does the search. */
     private void forwardVoiceSearch(Intent i) {
-        if (i == null || !MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH.equals(i.getAction())) return;
-        Intent s = new Intent(this, PlaybackService.class).setAction(PlaybackService.PLAY_SEARCH);
+        if (i == null) return;
+        Intent s;
+        if (MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH.equals(i.getAction())) {
+            s = new Intent(this, PlaybackService.class).setAction(PlaybackService.PLAY_SEARCH);
+        } else if (PlaybackService.PLAY_ITEM.equals(i.getAction())) {
+            s = new Intent(this, PlaybackService.class).setAction(PlaybackService.PLAY_ITEM); // a launcher shortcut
+        } else {
+            return;
+        }
         if (i.getExtras() != null) s.putExtras(i.getExtras());
         startForegroundService(s);
         setIntent(new Intent(this, MainActivity.class)); // a recreated activity must not search again

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the launcher icon: each starts playback through MainActivity, which hands the id to the service -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="resume" android:enabled="true" android:icon="@drawable/ic_play" android:shortcutShortLabel="@string/shortcut_resume">
+        <intent android:action="app.carplayer.PLAY_ITEM" android:targetPackage="app.carplayer" android:targetClass="app.carplayer.MainActivity">
+            <extra android:name="id" android:value="resume" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="shuffle" android:enabled="true" android:icon="@drawable/ic_shuffle" android:shortcutShortLabel="@string/shortcut_shuffle">
+        <intent android:action="app.carplayer.PLAY_ITEM" android:targetPackage="app.carplayer" android:targetClass="app.carplayer.MainActivity">
+            <extra android:name="id" android:value="shuffle" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="shuffle_albums" android:enabled="true" android:icon="@drawable/ic_album" android:shortcutShortLabel="@string/shortcut_shuffle_albums">
+        <intent android:action="app.carplayer.PLAY_ITEM" android:targetPackage="app.carplayer" android:targetClass="app.carplayer.MainActivity">
+            <extra android:name="id" android:value="shuffle_albums" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="liked" android:enabled="true" android:icon="@drawable/thumb_up" android:shortcutShortLabel="@string/shortcut_liked">
+        <intent android:action="app.carplayer.PLAY_ITEM" android:targetPackage="app.carplayer" android:targetClass="app.carplayer.MainActivity">
+            <extra android:name="id" android:value="keepers" />
+        </intent>
+    </shortcut>
+</shortcuts>

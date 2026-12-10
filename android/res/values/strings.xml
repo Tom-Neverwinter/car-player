@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_resume">Resume</string>
+    <string name="shortcut_shuffle">Shuffle all</string>
+    <string name="shortcut_shuffle_albums">Shuffle albums</string>
+    <string name="shortcut_liked">Liked songs</string>
+    <string name="tile_label">Snowbeat</string>
+</resources>

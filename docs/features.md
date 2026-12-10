@@ -181,8 +181,8 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Remove the notification when paused** for a while, or keep it *(PA, BP)*
 - [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)*
 - [ ] **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)*
-- [ ] **Quick Settings tile** *(New)*
-- [ ] **App shortcuts** (long-press the icon: shuffle, Car Keepers) *(BP "Create Shortcut")*
+- [x] ✅ **Quick Settings tile** *(New)*
+- [x] ✅ **App shortcuts** (long-press the icon: shuffle, Car Keepers) *(BP "Create Shortcut")*
 
 ## 11. Look and feel
 - [x] ✅ **Skins/themes** *(PA, Plan)*

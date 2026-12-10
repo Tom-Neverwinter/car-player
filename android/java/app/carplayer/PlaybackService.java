@@ -36,6 +36,10 @@ import java.util.List;
  *  with Like/Dislike as custom actions and embedded/folder album art) and a SQLite-backed browse tree for Android Auto.
  *  It forwards everything to the Rust CoreContext and mirrors the engine's status back. */
 public class PlaybackService extends MediaBrowserService {
+    /** Play a library id (extra "id"): launcher shortcuts and the Quick Settings tile. */
+    static final String PLAY_ITEM = "app.carplayer.PLAY_ITEM";
+    /** The playback state, for the Quick Settings tile. */
+    static volatile int lastState = PlaybackState.STATE_NONE;
     static final String PLAY_ALL = "app.carplayer.PLAY_ALL", PLAY_SEARCH = "app.carplayer.PLAY_SEARCH", LIKE = "app.carplayer.LIKE", DISLIKE = "app.carplayer.DISLIKE";
     private static final String TAG = "Snowbeat", CHANNEL = "playback", ROOT = "root", SHUFFLE = "shuffle";
     /** After a reboot the system asks for the most recent item (EXTRA_RECENT) to show the player in its carousel. */
@@ -215,6 +219,10 @@ public class PlaybackService extends MediaBrowserService {
         if (!f[9].isEmpty()) Log.w(TAG, "engine: " + f[9]);
         int was = state;
         state = st == 1 ? PlaybackState.STATE_PLAYING : st == 2 ? PlaybackState.STATE_PAUSED : PlaybackState.STATE_STOPPED;
+        if (state != was) {
+            lastState = state;
+            android.service.quicksettings.TileService.requestListeningState(this, new android.content.ComponentName(this, PlayerTile.class));
+        }
 
         MediaMetadata.Builder mb = new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, f[5])
@@ -418,6 +426,10 @@ public class PlaybackService extends MediaBrowserService {
             }, 3000);
         } else if (PLAY_ALL.equals(action)) {
             playNodeAsync(SHUFFLE);
+        } else if (PLAY_ITEM.equals(action)) {
+            String item = intent.getStringExtra("id");
+            if (RESUME.equals(item) || item == null) callback.onPlay();
+            else playNodeAsync(item);
         } else if (PLAY_SEARCH.equals(action)) {
             String q = intent.getStringExtra(SearchManager.QUERY);
             playSearch(voiceId(q, intent.getExtras()), q);
