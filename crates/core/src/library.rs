@@ -111,6 +111,23 @@ pub struct ListeningStats {
     pub top_artists: Vec<(String, i64)>,
 }
 
+/// A year of listening, from the play log (local time).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct YearRecap {
+    pub year: i32,
+    pub plays: i64,
+    pub hours: f64,
+    /// Days with at least one play.
+    pub days: i64,
+    /// Top fives as (name, plays): songs are "Title — Artist".
+    pub songs: Vec<(String, i64)>,
+    pub artists: Vec<(String, i64)>,
+    pub albums: Vec<(String, i64)>,
+    pub genres: Vec<(String, i64)>,
+    /// The busiest month, "01".."12", and its plays.
+    pub top_month: Option<(String, i64)>,
+}
+
 /// Per-track rating, cooldown, and seasonal status.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrackStats {
@@ -1672,6 +1689,52 @@ impl Library {
             .and_then(|mut st| st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .unwrap_or_default();
         ListeningStats { plays_month, hours_month, plays_all, hours_all, top_artists }
+    }
+
+    /// Years that have plays in the log, newest first.
+    pub fn recap_years(&self) -> Vec<i32> {
+        self.db
+            .prepare("SELECT DISTINCT CAST(strftime('%Y', at, 'unixepoch', 'localtime') AS INTEGER) y FROM plays_log ORDER BY y DESC")
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_default()
+    }
+
+    pub fn year_recap(&self, year: i32) -> YearRecap {
+        let y = year.to_string();
+        let in_year = "strftime('%Y', p.at, 'unixepoch', 'localtime') = ?1";
+        let one = |sql: &str| -> (i64, i64) {
+            self.db.query_row(sql, [&y], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0))
+        };
+        let top = |key: &str| -> Vec<(String, i64)> {
+            self.db
+                .prepare(&format!(
+                    "SELECT {key} AS k, COUNT(*) AS n FROM plays_log p JOIN tracks t ON t.path = p.path
+                     WHERE {in_year} AND k != '' GROUP BY k ORDER BY n DESC, k COLLATE NOCASE LIMIT 5"
+                ))
+                .and_then(|mut q| q.query_map([&y], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+                .unwrap_or_default()
+        };
+        let (plays, ms) = one(&format!("SELECT COUNT(*), COALESCE(SUM(p.ms), 0) FROM plays_log p WHERE {in_year}"));
+        let (days, _) = one(&format!("SELECT COUNT(DISTINCT date(p.at, 'unixepoch', 'localtime')), 0 FROM plays_log p WHERE {in_year}"));
+        let top_month = self
+            .db
+            .query_row(
+                &format!("SELECT strftime('%m', p.at, 'unixepoch', 'localtime') m, COUNT(*) n FROM plays_log p WHERE {in_year} GROUP BY m ORDER BY n DESC LIMIT 1"),
+                [&y],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        YearRecap {
+            year,
+            plays,
+            hours: ms as f64 / 3.6e6,
+            days,
+            songs: top("t.title || CASE WHEN t.artist != '' THEN ' — ' || t.artist ELSE '' END"),
+            artists: top(WHO),
+            albums: top("t.album"),
+            genres: top("t.genre"),
+            top_month,
+        }
     }
 
     pub fn summary_counts(&self) -> (i64, i64, i64, i64, i64) {

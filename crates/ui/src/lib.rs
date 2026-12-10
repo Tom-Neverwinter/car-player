@@ -736,6 +736,8 @@ pub struct PlayerApp {
     cached_summary: (i64, i64, i64, i64, i64),
     /// Listening stats for Settings, re-read at most once a minute.
     cached_stats: Option<(Instant, player_core::library::ListeningStats)>,
+    /// Year in review: the years with plays, and the open one's recap (re-read at most once a minute).
+    cached_recap: Option<(Instant, Vec<i32>, player_core::library::YearRecap)>,
 
     // Queue cache
     cached_queue_seq: u64,
@@ -887,6 +889,7 @@ impl PlayerApp {
             cached_rev: 0,
             cached_summary: (0, 0, 0, 0, 0),
             cached_stats: None,
+            cached_recap: None,
             cached_queue_seq: u64::MAX,
             cached_queue_rows: Vec::new(),
             cached_queue_ms: 0,
@@ -3791,6 +3794,54 @@ impl PlayerApp {
                         }
                     }
                     ui.label(RichText::new("Counted since this version; older plays only appear in Most Played.").size(11.5).color(p.text_muted));
+                }
+                // Year in review
+                let want = self.cached_recap.as_ref().map(|r| r.2.year);
+                if self.cached_recap.as_ref().is_none_or(|(at, _, _)| at.elapsed() > Duration::from_secs(60))
+                    && let Some(lib) = self.ensure_lib()
+                {
+                    let years = lib.recap_years();
+                    if let Some(y) = want.filter(|y| years.contains(y)).or(years.first().copied()) {
+                        let r = lib.year_recap(y);
+                        self.cached_recap = Some((Instant::now(), years, r));
+                    }
+                }
+                let mut pick: Option<i32> = None;
+                if let Some((_, years, r)) = &self.cached_recap {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Year in review").size(14.0).strong().color(p.text_primary));
+                        for &y in years {
+                            if ui.selectable_label(y == r.year, y.to_string()).clicked() && y != r.year {
+                                pick = Some(y);
+                            }
+                        }
+                    });
+                    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+                    let busiest = r
+                        .top_month
+                        .as_ref()
+                        .and_then(|(m, n)| m.parse::<usize>().ok().and_then(|m| MONTHS.get(m - 1)).map(|m| format!(" · busiest month {m} ({n})")))
+                        .unwrap_or_default();
+                    ui.label(
+                        RichText::new(format!("{} plays · {:.1} h · on {} days{busiest}", r.plays, r.hours, r.days)).size(13.0).color(p.text_secondary),
+                    );
+                    for (head, list) in [("Top songs", &r.songs), ("Top artists", &r.artists), ("Top albums", &r.albums), ("Top genres", &r.genres)] {
+                        if list.is_empty() {
+                            continue;
+                        }
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(head).size(12.5).color(p.text_muted));
+                        for (i, (name, n)) in list.iter().enumerate() {
+                            ui.label(RichText::new(format!("{}. {name} — {n}", i + 1)).size(13.0).color(p.text_secondary));
+                        }
+                    }
+                }
+                if let Some(y) = pick
+                    && let Some(lib) = self.ensure_lib()
+                {
+                    let years = lib.recap_years();
+                    self.cached_recap = Some((Instant::now(), years, lib.year_recap(y)));
                 }
             });
 

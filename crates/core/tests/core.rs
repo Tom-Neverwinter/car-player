@@ -424,6 +424,14 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     let st = lib.listening_stats(jul_15_2026);
     assert_eq!((st.plays_month, st.plays_all), (3, 5));
     assert!((st.hours_all - 5.0 / 60.0).abs() < 1e-6, "{}", st.hours_all);
+    // Year in review: all five plays are mid-2026 (no time-zone edge)
+    assert_eq!(lib.recap_years(), [2026]);
+    let r = lib.year_recap(2026);
+    assert_eq!((r.plays, r.days), (5, 2));
+    assert_eq!(r.songs[0].1, 3, "C: two in June and one in July");
+    assert!(r.songs[0].0.starts_with("Tone C"), "{:?}", r.songs);
+    assert_eq!(r.top_month.as_ref().map(|m| m.1), Some(3));
+    assert_eq!(lib.year_recap(2025).plays, 0);
 
     // Sort options: by plays puts the most played first; by title is the default; every order lists every song
     lib.set_setting("sort_songs", "plays").unwrap();

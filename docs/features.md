@@ -268,7 +268,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Inbox for newly added files** (MusicBee style) *(Research)*
 - [ ] **Typo-tolerant search and search inside lyrics** *(Research)*
 - [ ] **Embedded chapters** (M4B/MP3 CHAP) *(Research)*
-- [ ] **Yearly listening recap** *(Research)* · UI
+- [x] ✅ **Yearly listening recap** *(Research)* · UI
 - [ ] **Vocal reduction** *(Research)*
 - [ ] **Check that Gemini doesn't take over Bluetooth media buttons** (fixed in Poweramp build-1020) *(Research)*
 
