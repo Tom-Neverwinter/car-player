@@ -62,7 +62,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Bass and treble tone controls** *(PA)*
 - [x] ✅ **Bass boost** *(BP)*
 - [x] ✅ **Virtualizer / stereo widening** *(BP)*
-- [ ] **Reverb** with presets *(PA, BP)*
+- [x] ✅ **Reverb** with presets *(PA, BP)*
 - [x] ✅ **Balance (left/right)** *(BP "Sound balance")*
 - [x] ✅ **Amplifier / preamp** *(BP)*
 - [x] ✅ **EQ presets**: save, rename, import/export *(PA, BP)*

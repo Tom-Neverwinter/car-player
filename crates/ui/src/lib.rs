@@ -134,6 +134,7 @@ impl CoreContext {
         engine.set_stereo(player_core::dsp::Stereo::parse(settings.get("stereo").map_or("", |v| v.as_str())));
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         engine.set_compress(settings.get("compress").is_some_and(|v| v == "1"));
+        engine.set_reverb(player_core::dsp::ReverbPreset::parse(settings.get("reverb").map_or("", |v| v.as_str())));
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
@@ -4366,6 +4367,16 @@ impl PlayerApp {
                         if ui.selectable_label(cur == m, m.label()).clicked() {
                             self.core.engine.set_stereo(m);
                             self.save_setting("stereo", m.as_str());
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Reverb:").size(13.0).color(p.text_secondary));
+                    let cur = self.core.engine.reverb();
+                    for r in player_core::dsp::ReverbPreset::ALL {
+                        if ui.selectable_label(cur == r, r.label()).clicked() {
+                            self.core.engine.set_reverb(r);
+                            self.save_setting("reverb", r.as_str());
                         }
                     }
                 });

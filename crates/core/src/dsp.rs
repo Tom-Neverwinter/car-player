@@ -180,6 +180,7 @@ pub struct Dsp {
     /// Compression for noisy places (the car): on, and the level follower.
     comp: bool,
     comp_env: f32,
+    reverb: Option<Reverb>,
 }
 
 impl Default for Dsp {
@@ -193,6 +194,7 @@ impl Default for Dsp {
             lp: [0.0; 2],
             comp: false,
             comp_env: 0.0,
+            reverb: None,
         }
     }
 }
@@ -216,6 +218,14 @@ impl Dsp {
         self.stereo
     }
 
+    pub fn set_reverb(&mut self, p: ReverbPreset) {
+        self.reverb = (p != ReverbPreset::Off).then(|| Reverb::new(p, self.rate));
+    }
+
+    pub fn reverb(&self) -> ReverbPreset {
+        self.reverb.as_ref().map_or(ReverbPreset::Off, |r| r.preset)
+    }
+
     pub fn set_compress(&mut self, on: bool) {
         self.comp = on;
     }
@@ -227,6 +237,9 @@ impl Dsp {
     pub fn set_rate(&mut self, rate: u32) {
         if rate != self.rate {
             self.rate = rate;
+            if let Some(r) = &self.reverb {
+                self.reverb = Some(Reverb::new(r.preset, rate));
+            }
             self.filters.clear(); // old state is for another rate
             self.rebuild();
         }
@@ -259,6 +272,9 @@ impl Dsp {
         self.process_eq(o);
         if self.comp {
             self.process_comp(o);
+        }
+        if let Some(r) = &mut self.reverb {
+            r.process(o);
         }
         self.process_stereo(o);
     }
@@ -555,6 +571,121 @@ impl TimeStretch {
         }
         best.1
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReverbPreset {
+    #[default]
+    Off,
+    Room,
+    Hall,
+    Church,
+}
+
+impl ReverbPreset {
+    pub const ALL: [ReverbPreset; 4] = [ReverbPreset::Off, ReverbPreset::Room, ReverbPreset::Hall, ReverbPreset::Church];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReverbPreset::Off => "",
+            ReverbPreset::Room => "room",
+            ReverbPreset::Hall => "hall",
+            ReverbPreset::Church => "church",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        Self::ALL.into_iter().find(|p| p.as_str() == s).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReverbPreset::Off => "Off",
+            ReverbPreset::Room => "Room",
+            ReverbPreset::Hall => "Hall",
+            ReverbPreset::Church => "Church",
+        }
+    }
+
+    /// Room size (comb feedback), damping and wet level.
+    fn params(self) -> (f32, f32, f32) {
+        match self {
+            ReverbPreset::Off => (0.0, 0.0, 0.0),
+            ReverbPreset::Room => (0.70, 0.45, 0.18),
+            ReverbPreset::Hall => (0.84, 0.30, 0.25),
+            ReverbPreset::Church => (0.92, 0.20, 0.30),
+        }
+    }
+}
+
+/// Freeverb's layout: eight damped comb filters into four all-passes per channel, the right side's delays a little
+/// longer so the two sides decorrelate.
+struct Reverb {
+    preset: ReverbPreset,
+    combs: [Vec<(Vec<f32>, usize, f32)>; 2],
+    passes: [Vec<(Vec<f32>, usize)>; 2],
+    feedback: f32,
+    damp: f32,
+    wet: f32,
+}
+
+impl Reverb {
+    fn new(preset: ReverbPreset, rate: u32) -> Self {
+        // Freeverb's tunings are for 44.1 kHz
+        let scale = |n: usize, spread: usize| ((n + spread) as f32 * rate as f32 / 44_100.0) as usize;
+        const COMBS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+        const PASSES: [usize; 4] = [556, 441, 341, 225];
+        let (feedback, damp, wet) = preset.params();
+        let side = |spread| {
+            (
+                COMBS.iter().map(|&n| (vec![0.0; scale(n, spread).max(1)], 0, 0.0)).collect(),
+                PASSES.iter().map(|&n| (vec![0.0; scale(n, spread).max(1)], 0)).collect(),
+            )
+        };
+        let ((cl, pl), (cr, pr)) = (side(0), side(23));
+        Reverb { preset, combs: [cl, cr], passes: [pl, pr], feedback, damp, wet }
+    }
+
+    fn process(&mut self, o: &mut [f32]) {
+        for fr in o.as_chunks_mut::<2>().0 {
+            let input = (fr[0] + fr[1]) * 0.015; // Freeverb's fixed input gain
+            for ch in 0..2 {
+                let mut out = 0.0;
+                for (buf, i, lp) in &mut self.combs[ch] {
+                    let y = buf[*i];
+                    *lp = y * (1.0 - self.damp) + *lp * self.damp;
+                    buf[*i] = input + *lp * self.feedback;
+                    *i = (*i + 1) % buf.len();
+                    out += y;
+                }
+                for (buf, i) in &mut self.passes[ch] {
+                    let b = buf[*i];
+                    buf[*i] = out + b * 0.5;
+                    *i = (*i + 1) % buf.len();
+                    out = b - out;
+                }
+                fr[ch] = (fr[ch] + out * self.wet * 3.0).clamp(-1.0, 1.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reverb_leaves_a_tail_after_a_click() {
+    let mut d = Dsp::default();
+    d.set_reverb(ReverbPreset::Hall);
+    let mut buf = vec![0.0f32; 48_000 * 2];
+    buf[0] = 0.8;
+    buf[1] = 0.8;
+    d.process(&mut buf);
+    let energy = |s: &[f32]| s.iter().map(|x| x * x).sum::<f32>();
+    assert!(energy(&buf[24_000..48_000]) > 1e-4, "still ringing a quarter second later");
+    assert!(buf.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+    d.set_reverb(ReverbPreset::Off);
+    let mut quiet = vec![0.25f32; 512];
+    d.process(&mut quiet);
+    assert!(quiet.iter().all(|&x| x == 0.25), "off is untouched");
 }
 
 /// The car profile's equalizer: a little more low end and presence to cut through road noise.

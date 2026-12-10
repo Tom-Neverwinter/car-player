@@ -331,6 +331,14 @@ impl Engine {
         self.sh.dsp.lock().unwrap().set(s);
     }
 
+    pub fn set_reverb(&self, p: crate::dsp::ReverbPreset) {
+        self.sh.dsp.lock().unwrap().set_reverb(p);
+    }
+
+    pub fn reverb(&self) -> crate::dsp::ReverbPreset {
+        self.sh.dsp.lock().unwrap().reverb()
+    }
+
     /// Compression for noisy places; takes effect at once.
     pub fn set_compress(&self, on: bool) {
         self.sh.dsp.lock().unwrap().set_compress(on);
