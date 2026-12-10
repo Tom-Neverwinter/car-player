@@ -45,7 +45,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Repeat**: off / all / one *(PA, BP)*
 - [x] ✅ **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
 - [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*
-- [ ] **Ignore audio focus / no ducking** options *(PA)*
+- [x] ✅ **Ignore audio focus / no ducking** options *(PA)*
 - [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*
 - [ ] **High-quality resampler** (SoX-class) instead of Android's *(PA)*
 - [ ] **Dither / noise shaping** when reducing bit depth *(PA)*
@@ -118,7 +118,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Recently played** *(BP)*
 - [x] ✅ **Most played** (all time / this month) *(PA, BP)*
 - [x] ✅ **Never played** *(BP)*
-- [ ] **Top rated** *(PA, BP)*
+- [x] ✅ **Top rated** *(PA, BP)*
 - [x] ✅ **Favorites** *(BP)*
 - [x] ✅ **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
 - [ ] **Grid or list views** per category, with grid sizes *(PA, BP)* · UI
@@ -134,7 +134,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **No duplicates when adding** *(PA)*
 - [ ] **Import/export playlists** (M3U), import Android's system playlists *(PA, BP)*
 - [ ] **Synchronized playlists** (kept in step with an .m3u file) *(BP)*
-- [ ] **Auto-backup of playlists** *(BP)*
+- [x] ✅ **Auto-backup of playlists** *(BP)*
 - [x] **Smart playlists** (`score ≥ 3 AND not played in 30 days AND in season…`) 📋 *(Plan)*
 
 ## 7. Ratings, stats and smart lists (yours)
@@ -147,7 +147,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **5-star ratings** as well as 👍/👎 *(PA, BP)*
 - [x] ✅ **Play counts and listening statistics** (time played, tracks per month, top artists) *(BP)*
 - [ ] **"Count as played" threshold** (✅ decided: 50% or 4 min) *(PA)*
-- [ ] **Export/import statistics** *(BP)*
+- [x] ✅ **Export/import statistics** *(BP)*
 
 ## 8. Tags, album art and lyrics
 - [x] ✅ **Album art on the now-playing screen, Android Auto and the lock screen** (embedded, or `cover.jpg`/`folder.jpg`) *(PA, BP)*
@@ -170,7 +170,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Headset button presses**: double/triple for next/previous, long press *(PA, BP)*
 - [ ] **Long-press volume keys to change track** *(PA)*
 - [ ] **Auto-play when Android Auto or Bluetooth connects** *(BP "Bluetooth Connected Start", Plan)*
-- [ ] **Auto-play when a wired headset is plugged in** *(BP "Analog Connected Start")*
+- [x] ✅ **Auto-play when a wired headset is plugged in** *(BP "Analog Connected Start")*
 - [x] **Spoken confirmation** of 👍/👎 ("liked", "resting for a month") 📋 *(Plan)*
 - [x] **Driving mode** (only score ≥ 0, not cooling down, in season) 📋 *(Plan)*
 
@@ -205,7 +205,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Import Last.fm history** (`tools/lastfm_export.py` data) *(Plan)*
 - [x] **Kodi**: continue on Kodi, remote, rating sync 📋 *(Plan)*
 - [x] **Home Assistant**: `media_player` entity, automations, holiday switch 📋 *(Plan)*
-- [ ] **"Now playing" broadcast** for other apps (e.g. Tasker) *(PA, BP)*
+- [x] ✅ **"Now playing" broadcast** for other apps (e.g. Tasker) *(PA, BP)*
 
 ## 14. Tools and housekeeping
 - [x] ✅ **Sleep timer**: minutes, "finish the current track", +5 min *(BP)*

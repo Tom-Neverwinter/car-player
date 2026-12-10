@@ -3440,6 +3440,16 @@ impl PlayerApp {
                     if ui.checkbox(&mut zero, "Pause when the volume is turned to zero, play when turned back up").changed() {
                         self.save_setting("pause_at_zero", if zero { "1" } else { "0" });
                     }
+                    for (key, label) in [
+                        ("play_on_headset", "Play when a wired headset is plugged in"),
+                        ("keep_over_others", "Keep playing when another app plays sound (don't pause for navigation, calls or other players)"),
+                        ("no_duck", "Don't lower the music for notifications and navigation prompts"),
+                    ] {
+                        let mut on = self.ensure_lib().and_then(|l| l.get_setting(key)).is_some_and(|v| v == "1");
+                        if ui.checkbox(&mut on, label).changed() {
+                            self.save_setting(key, if on { "1" } else { "0" });
+                        }
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Balance:").size(13.0).color(p.text_secondary));

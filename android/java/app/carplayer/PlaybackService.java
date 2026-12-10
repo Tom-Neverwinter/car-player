@@ -76,6 +76,15 @@ public class PlaybackService extends MediaBrowserService {
     private String artPath = "", lastTrackPath = "";
     private Bitmap artBitmap;
 
+    /** Wired headset plugged in: play, when the setting play_on_headset is on. The sticky first delivery is skipped. */
+    private final BroadcastReceiver headsetPlug = new BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context c, Intent i) {
+            if (isInitialStickyBroadcast() || i.getIntExtra("state", 0) != 1) return;
+            if ("1".equals(Native.setting("play_on_headset")) && state != PlaybackState.STATE_PLAYING) callback.onPlay();
+        }
+    };
+
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
@@ -92,10 +101,7 @@ public class PlaybackService extends MediaBrowserService {
         String music = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getPath();
         Native.init(getFilesDir().getPath(), music);
         audio = getSystemService(AudioManager.class);
-        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            .setOnAudioFocusChangeListener(this::onFocus, main)
-            .build();
+        focus = focusRequest();
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW));
         session = new MediaSession(this, TAG);
         session.setCallback(callback);
@@ -107,6 +113,7 @@ public class PlaybackService extends MediaBrowserService {
         session.setActive(true);
         setSessionToken(session.getSessionToken());
         registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
+        registerReceiver(headsetPlug, new IntentFilter(AudioManager.ACTION_HEADSET_PLUG), RECEIVER_NOT_EXPORTED);
         Thread w = new Thread(this::watch, "status");
         w.setDaemon(true);
         w.start();
@@ -246,6 +253,7 @@ public class PlaybackService extends MediaBrowserService {
         lastQueueId = qLenActive;
         showingError = false;
         session.setPlaybackState(playbackState(state, pos, qLenActive));
+        if (state != was || !f[5].equals(lastTrackPath)) broadcastNowPlaying(f, pos, dur, !f[5].equals(lastTrackPath));
         if (!f[5].equals(lastTrackPath)) {
             lastTrackPath = f[5];
             // Refresh Android Auto's root browse view so Current Album / Artist / Folder links reflect the playing song.
@@ -295,6 +303,15 @@ public class PlaybackService extends MediaBrowserService {
         }
     }
 
+    /** The de-facto "now playing" broadcast (com.android.music.*) that Tasker, scrobblers and widgets listen for. */
+    private void broadcastNowPlaying(String[] f, long pos, long dur, boolean newTrack) {
+        Intent i = new Intent(newTrack ? "com.android.music.metachanged" : "com.android.music.playstatechanged")
+            .putExtra("track", f[6]).putExtra("artist", f[7]).putExtra("album", f[8])
+            .putExtra("duration", dur).putExtra("position", pos)
+            .putExtra("playing", state == PlaybackState.STATE_PLAYING).putExtra("package", getPackageName());
+        sendBroadcast(i);
+    }
+
     private PlaybackState playbackState(int st, long pos, long queueId) {
         PlaybackState.Builder b = new PlaybackState.Builder()
             .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
@@ -321,6 +338,8 @@ public class PlaybackService extends MediaBrowserService {
     }
 
     private void onFocus(int change) {
+        // opt-in: other apps (navigation, other players) neither pause nor stop us
+        if (change != AudioManager.AUDIOFOCUS_GAIN && "1".equals(Native.setting("keep_over_others"))) return;
         if (change == AudioManager.AUDIOFOCUS_GAIN) {
             hasFocus = true;
             if (resumeOnGain) Native.cmd(Native.PLAY, 0);
@@ -335,7 +354,17 @@ public class PlaybackService extends MediaBrowserService {
         }
     }
 
+    /** no_duck: we take the "duck" notice ourselves and ignore it, so Android doesn't lower our volume. */
+    private AudioFocusRequest focusRequest() {
+        return new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setWillPauseWhenDucked("1".equals(Native.setting("no_duck")))
+            .setOnAudioFocusChangeListener(this::onFocus, main)
+            .build();
+    }
+
     private boolean takeFocus() {
+        if (!hasFocus) focus = focusRequest(); // picks up a changed no_duck setting
         hasFocus = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
         if (!hasFocus) Log.w(TAG, "audio focus refused (AUDIOFOCUS_REQUEST_FAILED)");
         return hasFocus;
@@ -610,6 +639,7 @@ public class PlaybackService extends MediaBrowserService {
     @Override
     public void onDestroy() {
         unregisterReceiver(volumeReceiver);
+        unregisterReceiver(headsetPlug);
         Native.cmd(Native.STOP, 0);
         if (noisyOn) unregisterReceiver(noisy);
         session.release();
