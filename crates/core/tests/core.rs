@@ -75,6 +75,19 @@ fn scan_finds_audio_only_sorted_and_skips_hidden() {
 }
 
 #[test]
+fn balance_and_mono_channel_mix() {
+    use player_core::engine::channel_mix;
+    let mut o = [1.0, 0.5, -1.0, 0.0];
+    channel_mix(&mut o, 0.0, false);
+    assert_eq!(o, [1.0, 0.5, -1.0, 0.0], "centre and stereo: untouched");
+    channel_mix(&mut o, 0.5, false);
+    assert_eq!(o, [0.5, 0.5, -0.5, 0.0], "right of centre: left at half");
+    let mut o = [1.0, 0.0];
+    channel_mix(&mut o, -1.0, true);
+    assert_eq!(o, [0.5, 0.0], "mono then hard left");
+}
+
+#[test]
 fn shuffle_is_a_permutation() {
     let mut v: Vec<u32> = (0..100).collect();
     player_core::shuffle(&mut v);
@@ -139,6 +152,15 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     // Recently added albums open to their songs
     let recent_albums = lib.children("recent_albums").unwrap();
     assert!(!recent_albums.is_empty() && recent_albums.iter().all(|a| !lib.tracks(&a.id).unwrap().is_empty()));
+
+    // Album shuffle: every rotation song, each album's songs together and in order
+    let p = lib.play_at("shuffle_albums", jul_15_2026).unwrap().unwrap();
+    assert!(p.album && !p.shuffle);
+    let mut sorted = p.paths.clone();
+    sorted.sort();
+    let mut want: Vec<std::path::PathBuf> = lib.tracks_at("shuffle", jul_15_2026).unwrap().into_iter().map(|t| t.0.into()).collect();
+    want.sort();
+    assert_eq!(sorted, want);
 
     // Never played, then Years
     assert_eq!(lib.tracks_at("never", jul_15_2026).unwrap().len(), 3);

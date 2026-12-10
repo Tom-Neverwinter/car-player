@@ -95,6 +95,8 @@ impl CoreContext {
         if settings.get("skip_silence").is_some_and(|v| v == "1") {
             engine.send(Cmd::SetSkipSilence(true));
         }
+        engine.set_balance(settings.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0));
+        engine.set_mono(settings.get("mono").is_some_and(|v| v == "1"));
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
@@ -585,6 +587,9 @@ pub struct PlayerApp {
     /// Keep the screen on: "0" never, "playing" while music plays, "1" always (while the app is open).
     keep_screen: String,
     screen_on_applied: Option<bool>,
+    /// -1 left .. 1 right (engine applies it); mono fold.
+    balance: f32,
+    mono: bool,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -712,6 +717,8 @@ impl PlayerApp {
             show_format: cfg.get("show_format").is_some_and(|v| v == "1"),
             keep_screen: cfg.get("keep_screen").cloned().unwrap_or_else(|| "0".into()),
             screen_on_applied: None,
+            balance: cfg.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            mono: cfg.get("mono").is_some_and(|v| v == "1"),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -864,6 +871,12 @@ impl PlayerApp {
                     title: "Most Played".into(),
                     subtitle: "By play count".into(),
                     playable: false,
+                },
+                Item {
+                    id: "shuffle_albums".into(),
+                    title: "Shuffle Albums".into(),
+                    subtitle: "Whole albums in random order".into(),
+                    playable: true,
                 },
                 Item {
                     id: "recent_albums".into(),
@@ -2044,7 +2057,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "recent" | "recent_albums" | "played" | "most" | "never" | "years" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "never" | "years" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {
@@ -2733,6 +2746,32 @@ impl PlayerApp {
                     if ui.checkbox(&mut zero, "Pause when the volume is turned to zero, play when turned back up").changed() {
                         self.save_setting("pause_at_zero", if zero { "1" } else { "0" });
                     }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Balance:").size(13.0).color(p.text_secondary));
+                    let r = ui.add(
+                        egui::Slider::new(&mut self.balance, -1.0..=1.0)
+                            .show_value(false)
+                            .step_by(0.05),
+                    );
+                    let pct = (self.balance.abs() * 100.0).round() as i32;
+                    let side = if pct == 0 { "Centre".to_string() } else if self.balance < 0.0 { format!("L {pct}%") } else { format!("R {pct}%") };
+                    ui.label(RichText::new(side).size(13.0).color(p.text_muted));
+                    if ui.small_button("Centre").clicked() {
+                        self.balance = 0.0;
+                        self.core.engine.set_balance(0.0);
+                        self.save_setting("balance", "0");
+                    }
+                    if r.changed() {
+                        self.core.engine.set_balance(self.balance);
+                    }
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        self.save_setting("balance", &format!("{:.2}", self.balance));
+                    }
+                });
+                if ui.checkbox(&mut self.mono, "Mono (both channels in each ear)").changed() {
+                    self.core.engine.set_mono(self.mono);
+                    self.save_setting("mono", if self.mono { "1" } else { "0" });
                 }
                 let mut quiet = status.skip_silence;
                 if ui.checkbox(&mut quiet, "Skip silence at the start and end of tracks").changed() {

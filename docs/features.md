@@ -43,7 +43,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **A–B loop / start and end markers** *(BP)*
 - [ ] **Playback speed and pitch control** *(BP)*
 - [x] ✅ **Repeat**: off / all / one *(PA, BP)*
-- [ ] **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
+- [x] ✅ **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
 - [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*
 - [ ] **Ignore audio focus / no ducking** options *(PA)*
 - [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*
@@ -63,13 +63,13 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Bass boost** *(BP)*
 - [ ] **Virtualizer / stereo widening** *(BP)*
 - [ ] **Reverb** with presets *(PA, BP)*
-- [ ] **Balance (left/right)** *(BP "Sound balance")*
+- [x] ✅ **Balance (left/right)** *(BP "Sound balance")*
 - [x] ✅ **Amplifier / preamp** *(BP)*
 - [ ] **EQ presets**: save, rename, import/export *(PA, BP)*
 - [ ] **Per-folder / per-album / per-device presets** (e.g. one for the car, one for headphones) *(PA "Folder Presets")*
 - [ ] **EQ spectrum display** *(PA)*
 - [ ] **Loudness scan** (EBU R128) to make ReplayGain values for untagged files *(Plan)*
-- [ ] **Mono downmix** (one earbud) *(New)*
+- [x] ✅ **Mono downmix** (one earbud) *(New)*
 
 ## 3. Formats
 - [x] **MP3, AAC/M4A, FLAC, Ogg Vorbis, ALAC, WAV, AIFF, CAF** ✅

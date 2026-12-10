@@ -857,6 +857,7 @@ impl Library {
                 }
                 root_items.extend([
                     Item { id: "shuffle".into(), title: "Shuffle".into(), subtitle: String::new(), playable: true },
+                    Item { id: "shuffle_albums".into(), title: "Shuffle Albums".into(), subtitle: "Whole albums, in order".into(), playable: true },
                     dir("all", "Tracks", ""),
                     dir("albums", "Albums", ""),
                     dir("artists", "Artists", ""),
@@ -1094,6 +1095,9 @@ impl Library {
         if let Some(q) = id.strip_prefix("voice").and_then(|r| r.strip_prefix(SEP)) {
             return self.voice_play(&crate::voice::Query::parse(q), now);
         }
+        if id == "shuffle_albums" {
+            return self.shuffle_albums(now);
+        }
         let (node, path) = id.split_once(TRACK).unwrap_or((id, ""));
         let mut paths: Vec<PathBuf> = self.tracks_at(node, now)?.into_iter().map(|t| PathBuf::from(t.0)).collect();
         if paths.is_empty() && node == "shuffle" {
@@ -1105,6 +1109,29 @@ impl Library {
         }
         let index = paths.iter().position(|p| p.as_os_str() == path).unwrap_or(0);
         Ok(Some(Play { paths, index, shuffle: node == "shuffle", album: node.starts_with("album") }))
+    }
+
+    /// Album shuffle: the rotation's albums in random order, each one's songs in album order.
+    fn shuffle_albums(&self, now: i64) -> Result<Option<Play>, String> {
+        let album_of: HashMap<String, (String, String)> = {
+            let mut q = self.db.prepare(&format!("SELECT t.path, t.album, {WHO} FROM tracks t")).map_err(|e| e.to_string())?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).map_err(|e| e.to_string())?;
+            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        // tracks_at("shuffle") comes sorted by artist, album, disc, track, so each album is one run
+        let mut albums: Vec<Vec<PathBuf>> = Vec::new();
+        let mut last = None;
+        for (p, _, _) in self.tracks_at("shuffle", now)? {
+            let key = album_of.get(&p).cloned();
+            if key.is_none() || key != last {
+                albums.push(Vec::new());
+            }
+            albums.last_mut().unwrap().push(PathBuf::from(p));
+            last = key;
+        }
+        crate::shuffle(&mut albums);
+        let paths: Vec<PathBuf> = albums.into_iter().flatten().collect();
+        Ok((!paths.is_empty()).then_some(Play { paths, index: 0, shuffle: false, album: true }))
     }
 
     /// A voice request: an asked-for song plays first and the shuffled rotation follows it; an album plays in order;

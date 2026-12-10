@@ -188,6 +188,10 @@ struct Shared {
     queue_mirror: Mutex<Vec<PathBuf>>,
     outcomes: Mutex<Vec<TrackOutcome>>,
     bars_bits: [AtomicU32; 12],
+    /// Left/right balance, -1 (left only) to 1 (right only), as f32 bits; applied at the output so it acts at once.
+    balance_bits: AtomicU32,
+    /// Fold the output to mono (one earbud, a mono speaker).
+    mono: AtomicBool,
     cv: Condvar,
 }
 
@@ -211,6 +215,8 @@ impl Default for Shared {
             queue_mirror: Mutex::new(Vec::new()),
             outcomes: Mutex::new(Vec::new()),
             bars_bits: std::array::from_fn(|_| AtomicU32::new(0)),
+            balance_bits: AtomicU32::new(0f32.to_bits()),
+            mono: AtomicBool::new(false),
             cv: Condvar::new(),
         }
     }
@@ -255,6 +261,15 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         snapshot(&self.sh)
+    }
+
+    /// Left/right balance from -1 (left only) to 1 (right only); takes effect at once.
+    pub fn set_balance(&self, b: f32) {
+        self.sh.balance_bits.store(b.clamp(-1.0, 1.0).to_bits(), Relaxed);
+    }
+
+    pub fn set_mono(&self, on: bool) {
+        self.sh.mono.store(on, Relaxed);
     }
 
     /// Snapshot of the current play queue paths.
@@ -1398,6 +1413,22 @@ struct Out {
 }
 
 /// The output's callback: hands it what is buffered, silence for the rest, and updates the 12-band level envelope.
+/// Mono fold, then balance: the far side fades out linearly while the near side stays at full level.
+pub fn channel_mix(o: &mut [f32], balance: f32, mono: bool) {
+    if !mono && balance == 0.0 {
+        return;
+    }
+    let (gl, gr) = (1.0 - balance.max(0.0), 1.0 + balance.min(0.0));
+    for f in o.as_chunks_mut::<2>().0 {
+        if mono {
+            let m = (f[0] + f[1]) * 0.5;
+            (f[0], f[1]) = (m, m);
+        }
+        f[0] *= gl;
+        f[1] *= gr;
+    }
+}
+
 fn fill(sh: &Shared, o: &mut [f32]) {
     let n = {
         // shortcut: a mutex in the audio callback (as in dsd-rst); swap for a lock-free ring if it ever glitches
@@ -1410,6 +1441,7 @@ fn fill(sh: &Shared, o: &mut [f32]) {
         sh.played.fetch_add((n / 2) as u64, Relaxed);
         n
     };
+    channel_mix(&mut o[..n], f32::from_bits(sh.balance_bits.load(Relaxed)), sh.mono.load(Relaxed));
     // Lightweight multi-band envelope estimator outside the buffer lock: splits the callback slice into 12 time/frequency
     // buckets using zero-crossing + difference-filter energy so bass/mid/treble movement feels lively with zero FFT cost.
     if n >= 24 {
