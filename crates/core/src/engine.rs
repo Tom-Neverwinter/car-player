@@ -111,6 +111,8 @@ pub struct Status {
     pub rg_mode: ReplayGainMode,
     pub prevent_clipping: bool,
     pub preamp_db: f32,
+    /// Gain for files with no ReplayGain tags, while ReplayGain is on.
+    pub untagged_db: f32,
     pub gapless: bool,
     pub skip_silence: bool,
     /// Sleep timer "end of track": stop when the current track ends.
@@ -156,6 +158,8 @@ pub enum Cmd {
     SetReplayGainMode(ReplayGainMode),
     SetPreventClipping(bool),
     SetPreampDb(f32),
+    /// ReplayGain's gain for files without ReplayGain tags.
+    SetUntaggedDb(f32),
     SetGapless(bool),
     /// Drop silence at the start and end of tracks.
     SetSkipSilence(bool),
@@ -208,6 +212,7 @@ impl Default for Shared {
                 rg_mode: ReplayGainMode::Auto,
                 prevent_clipping: true,
                 preamp_db: 0.0,
+                untagged_db: 0.0,
                 gapless: true,
                 skip_silence: false,
                 stop_after_current: false,
@@ -337,7 +342,7 @@ impl Track {
     }
 }
 
-fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_clipping: bool, preamp_db: f32) -> f32 {
+fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_clipping: bool, preamp_db: f32, untagged_db: f32) -> f32 {
     let preamp_lin = 10f32.powf(preamp_db.clamp(-18.0, 12.0) / 20.0);
     let use_album = match rg_mode {
         ReplayGainMode::Off => return preamp_lin,
@@ -351,7 +356,7 @@ fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_c
     } else {
         (t.rg_track.or(t.rg_album), t.rg_track_peak.or(t.rg_album_peak))
     };
-    let lin = g.map_or(1.0, |db| 10f32.powf(db / 20.0)) * preamp_lin;
+    let lin = 10f32.powf(g.unwrap_or(untagged_db) / 20.0) * preamp_lin;
     if prevent_clipping {
         peak.filter(|&p| p > 0.0).map_or(lin, |p| lin.min(1.0 / p))
     } else {
@@ -461,6 +466,7 @@ struct Run {
     rg_mode: ReplayGainMode,
     prevent_clipping: bool,
     preamp_db: f32,
+    untagged_db: f32,
     gapless: bool,
     skip_silence: bool,
     stop_after_current: bool,
@@ -507,6 +513,7 @@ impl Run {
             rg_mode: ReplayGainMode::Auto,
             prevent_clipping: true,
             preamp_db: 0.0,
+            untagged_db: 0.0,
             gapless: true,
             skip_silence: false,
             stop_after_current: false,
@@ -532,7 +539,7 @@ impl Run {
 
     fn refresh_cur_gain(&mut self) {
         if let Some(d) = &self.dec {
-            self.cur_gain = compute_gain(d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+            self.cur_gain = compute_gain(d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
         } else {
             self.cur_gain = 10f32.powf(self.preamp_db.clamp(-18.0, 12.0) / 20.0);
         }
@@ -548,6 +555,7 @@ impl Run {
         s.rg_mode = self.rg_mode;
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
+        s.untagged_db = self.untagged_db;
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;
@@ -777,6 +785,11 @@ impl Run {
                 self.refresh_cur_gain();
                 self.sync_settings_status();
             }
+            Cmd::SetUntaggedDb(db) => {
+                self.untagged_db = db.clamp(-12.0, 6.0);
+                self.refresh_cur_gain();
+                self.sync_settings_status();
+            }
             Cmd::SetPreampDb(db) => {
                 self.preamp_db = db.clamp(-12.0, 6.0);
                 self.refresh_cur_gain();
@@ -818,7 +831,7 @@ impl Run {
                     if let Ok(mut d) = Decoder::open(&self.queue[idx]) {
                         let clamped_ms = d.frames.map_or(pos_ms, |f| pos_ms.min(f * 1000 / d.rate.max(1) as u64));
                         let _ = d.seek(clamped_ms);
-                        let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+                        let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
                         let t = Track::new(idx, &self.queue[idx], &d, self.pushed, gain);
                         self.cur_gain = t.gain_lin;
                         self.dec = Some(d);
@@ -1005,7 +1018,7 @@ impl Run {
         } else {
             self.fade_in_rem = 0;
         }
-        let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+        let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
         let t = Track::new(i, &self.queue[i], &d, self.pushed, gain);
         self.cur_gain = t.gain_lin;
         (self.index, self.dec_index, self.dec, self.state) = (i, i, Some(d), State::Playing);
@@ -1230,7 +1243,7 @@ impl Run {
         };
 
         let mut next_rs = (next_d.rate != out_rate).then(|| StereoResampler::new(next_d.rate, out_rate));
-        let next_gain = compute_gain(&next_d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+        let next_gain = compute_gain(&next_d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
 
         let mut incoming = Vec::with_capacity(tail.len() + 4096);
         while incoming.len() < tail.len() {
@@ -1275,7 +1288,7 @@ impl Run {
         if let Ok(d) = Decoder::open(p)
             && self.out.as_ref().is_some_and(|o| o.rate == d.rate)
         {
-            let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+            let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
             let t = Track::new(i, p, &d, self.pushed, gain);
             self.cur_gain = t.gain_lin;
             self.next.push_back(t);
@@ -1395,6 +1408,7 @@ impl Run {
         s.rg_mode = self.rg_mode;
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
+        s.untagged_db = self.untagged_db;
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;
@@ -1576,4 +1590,23 @@ fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
         .map_err(|e| e.to_string())?;
     st.play().map_err(|e| e.to_string())?;
     Ok(Out { rate, s: st })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_gain_uses_tags_then_the_untagged_gain() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/a-44k.flac");
+        let mut d = Decoder::open(&path).unwrap();
+        d.tags.rg_track = None;
+        d.tags.rg_album = None;
+        let db = |g: f32| 20.0 * g.log10();
+        let untagged = compute_gain(&d, ReplayGainMode::Track, false, false, 0.0, -6.0);
+        assert!((db(untagged) + 6.0).abs() < 0.01, "untagged file gets the untagged gain");
+        assert!((db(compute_gain(&d, ReplayGainMode::Off, false, false, 2.0, -6.0)) - 2.0).abs() < 0.01, "RG off: preamp only");
+        d.tags.rg_track = Some(-3.0);
+        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) + 2.0).abs() < 0.01, "tagged: tag + preamp");
+    }
 }

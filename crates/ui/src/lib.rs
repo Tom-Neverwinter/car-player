@@ -89,6 +89,9 @@ impl CoreContext {
         if let Some(pre) = settings.get("preamp_db").and_then(|s| s.parse::<f32>().ok()) {
             engine.send(Cmd::SetPreampDb(pre));
         }
+        if let Some(db) = settings.get("untagged_db").and_then(|s| s.parse::<f32>().ok()) {
+            engine.send(Cmd::SetUntaggedDb(db));
+        }
         if let Some(gap) = settings.get("gapless") {
             engine.send(Cmd::SetGapless(gap != "0"));
         }
@@ -2628,6 +2631,7 @@ impl PlayerApp {
             let mut new_rg_mode: Option<ReplayGainMode> = None;
             let mut new_clip: Option<bool> = None;
             let mut new_preamp: Option<f32> = None;
+            let mut new_untagged: Option<f32> = None;
             let mut new_xfade_ms: Option<u32> = None;
             let mut new_gapless: Option<bool> = None;
             let mut new_skip_silence: Option<bool> = None;
@@ -2715,6 +2719,15 @@ impl PlayerApp {
                     }
                 });
 
+                if status.replay_gain {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Files without ReplayGain tags:").size(13.0).color(p.text_secondary));
+                        let mut db = status.untagged_db;
+                        if ui.add(egui::Slider::new(&mut db, -12.0..=6.0).step_by(0.5).suffix(" dB")).changed() {
+                            new_untagged = Some(db);
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Preamp:").size(13.0).color(p.text_secondary));
                     let mut db = status.preamp_db;
@@ -2815,6 +2828,10 @@ impl PlayerApp {
             if let Some(db) = new_preamp {
                 self.core.engine.send(Cmd::SetPreampDb(db));
                 self.save_setting("preamp_db", &format!("{db:.1}"));
+            }
+            if let Some(db) = new_untagged {
+                self.core.engine.send(Cmd::SetUntaggedDb(db));
+                self.save_setting("untagged_db", &format!("{db:.1}"));
             }
             if let Some(c) = new_clip {
                 self.core.engine.send(Cmd::SetPreventClipping(c));
