@@ -10,6 +10,7 @@ flacenc = { version = "=0.5.1", default-features = false }
 mp3lame-encoder = "=0.3.0"
 opus-pure = "=0.2.6"
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
+sha2 = "=0.11.3"
 symphonia = { version = "=0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis", "aac", "alac", "isomp4", "aiff", "caf", "wav", "pcm"] }
 
 # the desktop output (tests, a Windows build later)

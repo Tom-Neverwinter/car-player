@@ -314,6 +314,21 @@ impl CoreContext {
         self.run_scan_job(true);
     }
 
+    /// SHA-256s the same-size copies in Duplicates in the background, then refreshes the list.
+    fn hash_duplicates_job(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("dup-hash".into()).spawn(move || {
+            if let Ok(lib) = Library::open(&me.db_path)
+                && lib.hash_duplicates() > 0
+            {
+                me.bump_rev();
+                if let Some(c) = me.ui_ctx.lock().unwrap().as_ref() {
+                    c.request_repaint();
+                }
+            }
+        });
+    }
+
     fn run_scan_job(self: &Arc<Self>, full_rebuild: bool) {
         if self.scanning.swap(true, Ordering::SeqCst) {
             return;
@@ -2622,6 +2637,9 @@ impl PlayerApp {
             } else {
                 self.search_open = false;
                 self.search_query.clear();
+                if item.id == "duplicates" {
+                    self.core.hash_duplicates_job();
+                }
                 self.nav_stack.push((item.id, item.title));
             }
         }

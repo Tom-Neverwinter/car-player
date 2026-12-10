@@ -194,6 +194,20 @@ fn albums_with_one_title_can_merge() {
     lib.update(&root.join("m")).unwrap();
     let d = lib.children("duplicates").unwrap();
     assert_eq!(d.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Song 1", "Song 1"]);
+    assert!(d.iter().all(|i| i.subtitle.contains("checking")), "not hashed yet");
+    assert_eq!(lib.hash_duplicates(), 2);
+    assert_eq!(lib.hash_duplicates(), 0, "cached");
+    let d = lib.children("duplicates").unwrap();
+    assert!(d.iter().all(|i| i.subtitle.contains("identical file")), "a byte-for-byte copy: {:?}", d.iter().map(|i| &i.subtitle).collect::<Vec<_>>());
+    // a re-encode of the same song: still listed, but not identical
+    let pcm2 = vec![0.2f32; 44_100 * 2];
+    let t = Tags { title: "Song 1".into(), artist: "Ann".into(), album: "Hits".into(), track: 1, ..Tags::default() };
+    encode_pcm(&pcm2, 44_100, &t, &root.join("m/copy/1b.flac"), EncodeFormat::Flac).unwrap();
+    lib.update(&root.join("m")).unwrap();
+    lib.hash_duplicates();
+    let d = lib.children("duplicates").unwrap();
+    assert_eq!(d.len(), 3);
+    assert_eq!(d.iter().filter(|i| i.subtitle.contains("identical file")).count(), 2, "{:?}", d.iter().map(|i| &i.subtitle).collect::<Vec<_>>());
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }

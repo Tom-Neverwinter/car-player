@@ -257,6 +257,11 @@ impl Library {
                     path TEXT NOT NULL,
                     pos_ms INTEGER NOT NULL,
                     created INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS file_hash(
+                    path TEXT PRIMARY KEY,
+                    size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS markers(
                     path TEXT PRIMARY KEY,
                     start_ms INTEGER NOT NULL,
@@ -1196,6 +1201,11 @@ impl Library {
 
     /// A node's tracks as playable items.
     fn track_items(&self, node: &str) -> Result<Vec<Item>, String> {
+        let items = self.track_items_plain(node)?;
+        Ok(if node == "duplicates" { self.label_duplicates(items) } else { items })
+    }
+
+    fn track_items_plain(&self, node: &str) -> Result<Vec<Item>, String> {
         let numbers = self.album_numbers(node);
         Ok(self
             .tracks(node)?
@@ -1208,6 +1218,80 @@ impl Library {
                 Item { id: format!("{node}{TRACK}{path}"), title, subtitle: or_unknown(&artist, "artist"), playable: true }
             })
             .collect())
+    }
+
+    /// Hashes the same-size copies in the Duplicates list that aren't hashed yet (slow: run it off the UI thread).
+    /// Returns how many files it hashed.
+    pub fn hash_duplicates(&self) -> usize {
+        let Ok(items) = self.track_items_plain("duplicates") else { return 0 };
+        let (_, meta, same) = self.dup_meta(&items);
+        (0..items.len()).filter(|&i| same[i] && self.sha256_of(&meta[i].0, meta[i].1, meta[i].2, false).is_none()).filter(|&i| self.sha256_of(&meta[i].0, meta[i].1, meta[i].2, true).is_some()).count()
+    }
+
+    /// Per item: (title, artist) key, (path, size, mtime), and whether another copy has the same size.
+    fn dup_meta(&self, items: &[Item]) -> (Vec<(String, String)>, Vec<(String, u64, i64)>, Vec<bool>) {
+        let path_of = |i: &Item| i.id.split_once(TRACK).map(|(_, p)| p.to_string()).unwrap_or_default();
+        let meta: Vec<(String, u64, i64)> = items
+            .iter()
+            .map(|i| {
+                let p = path_of(i);
+                let m = std::fs::metadata(&p).ok();
+                let mtime = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                (p, m.map_or(0, |m| m.len()), mtime)
+            })
+            .collect();
+        let keys: Vec<(String, String)> = items.iter().map(|i| (i.title.to_lowercase(), i.subtitle.to_lowercase())).collect();
+        let same = (0..items.len()).map(|i| (0..items.len()).any(|j| j != i && keys[j] == keys[i] && meta[j].1 == meta[i].1)).collect();
+        (keys, meta, same)
+    }
+
+    /// Duplicates: says which copies are the very same file (equal SHA-256) and where each one is.
+    /// Only same-size copies can be identical; their hashes come from `hash_duplicates` (cached until a file changes).
+    fn label_duplicates(&self, mut items: Vec<Item>) -> Vec<Item> {
+        let (keys, meta, same) = self.dup_meta(&items);
+        let hashes: Vec<Option<String>> =
+            (0..items.len()).map(|i| if same[i] { self.sha256_of(&meta[i].0, meta[i].1, meta[i].2, false) } else { None }).collect();
+        for i in 0..items.len() {
+            let twin = hashes[i].is_some() && (0..items.len()).any(|j| j != i && keys[j] == keys[i] && hashes[j] == hashes[i]);
+            let folder = Path::new(&meta[i].0).parent().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            let what = if twin {
+                "identical file"
+            } else if same[i] && hashes[i].is_none() {
+                "same size, checking…"
+            } else {
+                "different file"
+            };
+            items[i].subtitle = format!("{} · {what} · {folder}", items[i].subtitle);
+        }
+        items
+    }
+
+    /// A file's SHA-256 (hex), from the cache while its size and mtime are unchanged; `compute` reads the file on a miss.
+    fn sha256_of(&self, path: &str, size: u64, mtime: i64, compute: bool) -> Option<String> {
+        use sha2::Digest;
+        let cached: Option<String> = self
+            .db
+            .query_row("SELECT sha256 FROM file_hash WHERE path = ?1 AND size = ?2 AND mtime = ?3", params![path, size as i64, mtime], |r| r.get(0))
+            .ok();
+        if cached.is_some() || !compute {
+            return cached;
+        }
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut h = sha2::Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = std::io::Read::read(&mut f, &mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let _ = self.db.execute(
+            "INSERT OR REPLACE INTO file_hash(path, size, mtime, sha256) VALUES(?1, ?2, ?3, ?4)",
+            params![path, size as i64, mtime, hex],
+        );
+        Some(hex)
     }
 
     /// One level of the folder tree: the subfolders of `dir` (each with the songs under it), then the songs in `dir`
