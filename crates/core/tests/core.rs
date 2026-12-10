@@ -1343,8 +1343,8 @@ fn crossfade_mixer_and_streaming_resampler_are_smooth() {
             total_out_frames += 1;
         }
     }
-    // 1.0 s of 44.1 kHz -> ~48,000 frames at 48 kHz, with zero chunk-boundary discontinuities
-    assert!((total_out_frames as i64 - 48_000).abs() <= 2, "got {total_out_frames}");
+    // 1.0 s of 44.1 kHz -> ~48,000 frames at 48 kHz (less the filter's 16 frames of lookahead), no chunk-boundary jumps
+    assert!((48_000 - total_out_frames as i64) <= 20 && total_out_frames <= 48_002, "got {total_out_frames}");
     assert!(max_step < 0.025, "discontinuity step {max_step}");
 }
 
@@ -1952,4 +1952,54 @@ fn a_rating_can_be_taken_back() {
     assert_eq!((st.dislikes, st.cooldown_until, st.review), (0, 0, false));
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn resampler_is_accurate_and_does_not_alias() {
+    use player_core::engine::StereoResampler;
+    let tone = |hz: f32, rate: u32, secs: f32| -> Vec<f32> {
+        (0..(rate as f32 * secs) as usize).flat_map(|i| [0.5 * (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin(); 2]).collect()
+    };
+    // up: a 5 kHz tone at 44.1 -> 48 kHz comes out as the same tone, in time
+    let mut rs = StereoResampler::new(44_100, 48_000);
+    let out: Vec<f32> = tone(5_000.0, 44_100, 0.5).chunks(1000).flat_map(|c| rs.process(c)).collect();
+    let lag = 0.0;
+    let err = out.chunks_exact(2).enumerate().skip(2_000).take(10_000).map(|(i, f)| {
+        let want = 0.5 * (2.0 * std::f32::consts::PI * 5_000.0 * (i as f32 / 48_000.0 - lag)).sin();
+        (f[0] - want).powi(2)
+    });
+    let rms = (err.sum::<f32>() / 10_000.0).sqrt();
+    assert!(rms < 2e-3, "error {rms}");
+    // down: a 30 kHz tone at 96 -> 44.1 kHz can't be represented; it must vanish, not fold back to 14.1 kHz
+    let mut rs = StereoResampler::new(96_000, 44_100);
+    let out = rs.process(&tone(30_000.0, 96_000, 0.5));
+    let level = (out[4_000..].iter().map(|x| x * x).sum::<f32>() / (out.len() - 4_000) as f32).sqrt();
+    assert!(level < 0.005, "aliased level {level}");
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_own_resampler_keeps_one_stream_across_rates() {
+    let e = Engine::new();
+    e.send(Cmd::SetOwnResampler(true));
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("c-48k.mp3"), fx("b-44k.flac")], 0));
+    let (mut seq, mut rates, mut seen) = (0, Vec::new(), Vec::new());
+    loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled");
+        assert!(s.error.is_empty(), "{}", s.error);
+        seq = s.seq;
+        if s.state == State::Stopped {
+            if seen.is_empty() {
+                continue;
+            }
+            break;
+        }
+        if s.state == State::Playing && seen.last() != Some(&s.index) {
+            seen.push(s.index);
+            rates.push(s.rate);
+        }
+    }
+    assert_eq!(seen, [0, 1, 2]);
+    assert!(rates.iter().all(|&r| r == 48_000), "one 48 kHz stream throughout: {rates:?}");
 }

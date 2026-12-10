@@ -1,7 +1,8 @@
 //! The play engine. One thread owns the decoder and the output stream and takes [`Cmd`]s over a channel; the cpal/AAudio
 //! callback drains a shared buffer that the thread keeps about a second ahead. Tracks at the same sample rate share
-//! one stream, so an album plays gaplessly; a rate change reopens the stream at the new rate, so AAudio does the
-//! resampling (it does it better than we would) and bit-perfect paths stay possible.
+//! one stream, so an album plays gaplessly; a rate change reopens the stream at the new rate, so Android does the
+//! resampling and bit-perfect paths stay possible, unless in-app resampling is on ([`Cmd::SetOwnResampler`]): then the
+//! stream stays at one rate and [`StereoResampler`] converts each song, with no gap at a rate change.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -197,6 +198,9 @@ pub enum Cmd {
     SetSmoothFade(bool),
     /// Speed (0.5..=2.0, pitch kept) and pitch shift in semitones (-12..=12).
     SetSpeed { tempo: f32, pitch: f32 },
+    /// Resample in the app (the output stays at one rate, so songs at different rates play on without a gap)
+    /// instead of reopening the output at each song's rate and letting Android resample.
+    SetOwnResampler(bool),
     /// Length of the pause/stop fade-out and the resume fade-in (with smooth fade on), 50..=1000 ms.
     SetPauseFadeMs(u32),
     SetCrossfadeMs(u32),
@@ -453,62 +457,78 @@ fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_c
     }
 }
 
-/// Streaming fractional-phase stereo linear resampler used when crossfading between tracks of different sample rates
-/// so the hardware AAudio/cpal output stream never needs to tear down mid-crossfade.
+/// Streaming stereo resampler: windowed-sinc (32 taps, Blackman window, 512 table phases interpolated), low-passed
+/// below the lower Nyquist when going down so nothing folds back. Used to change a track's rate without reopening
+/// the output (crossfades, gapless across a rate change) and for the pitch shift. Holds back 16 input frames of
+/// lookahead, so the last ~0.3 ms of a stream stays inside.
 pub struct StereoResampler {
     src_rate: u32,
     dst_rate: u32,
+    /// Read position in `buf`, in input frames.
     pos: f64,
-    prev: [f32; 2],
-    has_prev: bool,
+    /// Unconsumed input frames, starting with `HALF` frames of history.
+    buf: Vec<[f32; 2]>,
+    /// `PHASES + 1` rows of `TAPS` coefficients.
+    table: Vec<f32>,
 }
+
+const HALF: usize = 16;
+const TAPS: usize = HALF * 2;
+const PHASES: usize = 512;
 
 impl StereoResampler {
     pub fn new(src_rate: u32, dst_rate: u32) -> Self {
-        Self {
-            src_rate: src_rate.max(1),
-            dst_rate: dst_rate.max(1),
-            pos: 0.0,
-            prev: [0.0; 2],
-            has_prev: false,
+        let (src_rate, dst_rate) = (src_rate.max(1), dst_rate.max(1));
+        // cutoff as a fraction of the input's Nyquist: a little under the lower of the two
+        let fc = (dst_rate as f64 / src_rate as f64).min(1.0) * 0.92;
+        let mut table = vec![0f32; (PHASES + 1) * TAPS];
+        for p in 0..=PHASES {
+            let frac = p as f64 / PHASES as f64;
+            let row = &mut table[p * TAPS..(p + 1) * TAPS];
+            let mut sum = 0.0;
+            for (k, c) in row.iter_mut().enumerate() {
+                // tap k sits at input frame (k - HALF + 1); distance from the output point
+                let x = k as f64 - (HALF - 1) as f64 - frac;
+                let sinc = if x.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * fc * x).sin() / (std::f64::consts::PI * fc * x) };
+                let w = (x / HALF as f64).clamp(-1.0, 1.0);
+                let blackman = 0.42 + 0.5 * (std::f64::consts::PI * w).cos() + 0.08 * (2.0 * std::f64::consts::PI * w).cos();
+                *c = (fc * sinc * blackman) as f32;
+                sum += *c as f64;
+            }
+            // unity gain at DC for every phase
+            row.iter_mut().for_each(|c| *c = (*c as f64 / sum) as f32);
         }
+        Self { src_rate, dst_rate, pos: (HALF - 1) as f64, buf: vec![[0.0; 2]; HALF - 1], table }
     }
 
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
-        if self.src_rate == self.dst_rate || input.len() < 2 {
+        if self.src_rate == self.dst_rate {
             return input.to_vec();
         }
-        let in_frames = input.len() / 2;
+        self.buf.extend(input.as_chunks::<2>().0.iter().copied());
         let step = self.src_rate as f64 / self.dst_rate as f64;
-        let est = ((in_frames as f64 / step).ceil() as usize + 2) * 2;
-        let mut out = Vec::with_capacity(est);
-
-        while self.pos < (in_frames - 1) as f64 {
-            if self.pos < 0.0 {
-                let frac = (self.pos + 1.0).clamp(0.0, 1.0) as f32;
-                let (p0, p1) = if self.has_prev {
-                    (self.prev[0], self.prev[1])
-                } else {
-                    (input[0], input[1])
-                };
-                out.push(p0 + (input[0] - p0) * frac);
-                out.push(p1 + (input[1] - p1) * frac);
-            } else {
-                let idx = self.pos as usize;
-                let frac = (self.pos - idx as f64) as f32;
-                let i0 = idx * 2;
-                let i1 = i0 + 2;
-                out.push(input[i0] + (input[i1] - input[i0]) * frac);
-                out.push(input[i0 + 1] + (input[i1 + 1] - input[i0 + 1]) * frac);
+        let mut out = Vec::with_capacity(((input.len() / 2) as f64 / step) as usize * 2 + 4);
+        // each output needs HALF - 1 frames before its position and HALF after
+        while (self.pos as usize) + HALF < self.buf.len() {
+            let base = self.pos as usize;
+            let f = (self.pos - base as f64) * PHASES as f64;
+            let (p, t) = (f as usize, (f - f.floor()) as f32);
+            let (r0, r1) = (&self.table[p * TAPS..(p + 1) * TAPS], &self.table[(p + 1) * TAPS..(p + 2) * TAPS]);
+            let frames = &self.buf[base + 1 - HALF..base + 1 + HALF];
+            let (mut l, mut r) = (0f32, 0f32);
+            for k in 0..TAPS {
+                let c = r0[k] + (r1[k] - r0[k]) * t;
+                l += frames[k][0] * c;
+                r += frames[k][1] * c;
             }
+            out.push(l.clamp(-1.0, 1.0));
+            out.push(r.clamp(-1.0, 1.0));
             self.pos += step;
         }
-        // Handle exact boundary if `pos` landed inside `[in_frames - 1, in_frames)` and no lookahead yet:
-        // defer interpolation across the boundary into the next chunk using `self.prev`.
-        let last = (in_frames - 1) * 2;
-        self.prev = [input[last], input[last + 1]];
-        self.has_prev = true;
-        self.pos -= in_frames as f64;
+        // keep only what later outputs can still reach
+        let drop = (self.pos as usize).saturating_sub(HALF - 1).min(self.buf.len());
+        self.buf.drain(..drop);
+        self.pos -= drop as f64;
         out
     }
 }
@@ -613,6 +633,8 @@ struct Run {
     speed_rate: u32,
     /// The tempo the stretch stage was built for.
     speed_built: f32,
+    /// Resample in the app rather than reopening the output per rate ([`Cmd::SetOwnResampler`]).
+    own_resampler: bool,
     /// Lookahead staging tail (up to `crossfade_ms` of stereo output samples) held before `sh.buf` so track EOF
     /// can mix seamlessly with the incoming track without relying on header duration estimates.
     hold: VecDeque<f32>,
@@ -672,6 +694,7 @@ impl Run {
             pitch_rs: None,
             speed_rate: 0,
             speed_built: 1.0,
+            own_resampler: false,
             hold: VecDeque::new(),
             dec_index: 0,
             index: 0,
@@ -1036,6 +1059,7 @@ impl Run {
                     self.seek(pos);
                 }
             }
+            Cmd::SetOwnResampler(on) => self.own_resampler = on, // from the next song on
             Cmd::SetPauseFadeMs(ms) => self.pause_fade_ms = ms.clamp(50, 1000), // the output buffer holds ~1 s ahead
             Cmd::SetCrossfadeMs(ms) => {
                 self.crossfade_ms = if ms < 500 { 0 } else { ms.min(12_000) };
@@ -1288,11 +1312,14 @@ impl Run {
                 }
             }
         };
-        if self.out.as_ref().is_none_or(|o| o.rate != d.rate) {
+        // in-app resampling keeps the stream at the rate it has (48 kHz to start); otherwise the track's own rate
+        let want = if self.own_resampler { self.out.as_ref().map_or(48_000, |o| o.rate) } else { d.rate };
+        self.resamp = (want != d.rate).then(|| StereoResampler::new(d.rate, want));
+        if self.out.as_ref().is_none_or(|o| o.rate != want) {
             tail.clear(); // a new stream at another rate: the old tail would play at the wrong speed
             self.out = None;
-            log(&format!("output at {} Hz", d.rate));
-            match open_out(&self.sh, d.rate) {
+            log(&format!("output at {want} Hz"));
+            match open_out(&self.sh, want) {
                 Ok(o) => self.out = Some(o),
                 Err(e) => return self.stop(e),
             }
@@ -1593,18 +1620,9 @@ impl Run {
             incoming.extend(chunk);
         }
 
-        // no crossfade between songs of the same album (same album tag, same folder): they play on gaplessly
-        let album_of = |p: Option<&PathBuf>, d: Option<&Decoder>| {
-            d.map(|d| d.tags.album.clone()).filter(|a| !a.is_empty()).zip(p.and_then(|p| p.parent().map(std::path::Path::to_path_buf)))
-        };
-        let same_album = album_of(self.queue.get(self.dec_index), self.dec.as_ref())
-            .is_some_and(|a| Some(a) == album_of(self.queue.get(next_i), Some(&next_d)));
-        let leftover = if same_album {
-            incoming
-        } else {
-            trim_fade_silence(&mut tail, &mut incoming);
-            mix_crossfade_tail(&mut tail, &incoming).to_vec()
-        };
+        // (songs from one folder never get here: they play on gaplessly)
+        trim_fade_silence(&mut tail, &mut incoming);
+        let leftover = mix_crossfade_tail(&mut tail, &incoming).to_vec();
         let next_start = self.pushed;
         let t = Track::new(next_i, &self.queue[next_i], &next_d, next_start, next_gain);
         self.next.push_back(t);
@@ -1629,8 +1647,11 @@ impl Run {
         let Some(i) = self.next_auto_index(self.dec_index) else { return };
         let Some(p) = self.queue.get(i) else { return };
         if let Ok(d) = Decoder::open(p)
-            && self.out.as_ref().is_some_and(|o| o.rate == d.rate)
+            && let Some(out_rate) = self.out.as_ref().map(|o| o.rate)
+            && (out_rate == d.rate || self.own_resampler)
         {
+            // another rate with in-app resampling: convert it and carry on, no gap
+            self.resamp = (out_rate != d.rate).then(|| StereoResampler::new(d.rate, out_rate));
             let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
             let t = Track::new(i, p, &d, self.pushed, gain);
             self.cur_gain = t.gain_lin;

@@ -33,7 +33,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Low-power output** (AAudio deep-buffer) ✅ *(Plan)*
 - [x] **Audio focus**: pause for calls and navigation, resume afterwards ✅ *(PA, BP)*
 - [x] **Pause when headphones or Bluetooth disconnect** ✅ *(PA)*
-- [ ] **Gapless across a sample-rate change** (one 44.1 kHz and one 48 kHz track) *(PA "Prefer No Gap")*
+- [x] ✅ **Gapless across a sample-rate change** (one 44.1 kHz and one 48 kHz track) *(PA "Prefer No Gap")*
 - [x] ✅ **Crossfade**: length, style, and a separate short crossfade for manual skips *(PA, BP)*
 - [x] ✅ **Fade on play/pause/stop** and on seek, with lengths *(PA, BP)*
 - [x] ✅ **Silence between tracks** (adjustable) *(PA)*
@@ -47,7 +47,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*
 - [x] ✅ **Ignore audio focus / no ducking** options *(PA)*
 - [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*
-- [ ] **High-quality resampler** (SoX-class) instead of Android's *(PA)*
+- [x] ✅ **High-quality resampler** (SoX-class) instead of Android's *(PA)*
 - [x] ✅ **Dither / noise shaping** when reducing bit depth *(PA)*
 - [ ] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*
 - [x] ✅ **Surround downmix** (5.1 → stereo; today only front L/R plays) *(New)*

@@ -125,6 +125,7 @@ impl CoreContext {
         if let Some(db) = settings.get("untagged_db").and_then(|s| s.parse::<f32>().ok()) {
             engine.send(Cmd::SetUntaggedDb(db));
         }
+        engine.send(Cmd::SetOwnResampler(settings.get("own_resampler").is_some_and(|v| v == "1")));
         if let Some(gap) = settings.get("gapless") {
             engine.send(Cmd::SetGapless(gap != "0"));
         }
@@ -4622,6 +4623,15 @@ impl PlayerApp {
                 let mut gap = status.gapless;
                 if ui.checkbox(&mut gap, "Gapless album playback").changed() {
                     new_gapless = Some(gap);
+                }
+                let mut own = self.ensure_lib().and_then(|l| l.get_setting("own_resampler")).is_some_and(|v| v == "1");
+                if ui
+                    .checkbox(&mut own, "Resample in the app (no gap between songs at different sample rates)")
+                    .on_hover_text("Keeps one 48 kHz output and converts each song with a high-quality filter, instead of reopening the output at every song's rate")
+                    .changed()
+                {
+                    self.core.engine.send(Cmd::SetOwnResampler(own));
+                    self.save_setting("own_resampler", if own { "1" } else { "0" });
                 }
                 let mut comp = self.core.engine.compress();
                 if ui
