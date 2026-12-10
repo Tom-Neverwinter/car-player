@@ -2388,7 +2388,13 @@ impl PlayerApp {
             .strip_prefix("playlist\u{1f}")
             .filter(|pl| [".m3u", ".m3u8"].iter().any(|e| pl.to_ascii_lowercase().ends_with(e)))
             .map(str::to_string);
+        // never offered for the whole music folder
+        let is_root = cur_node.split_once('\u{1f}').is_some_and(|(_, d)| {
+            let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            real(&self.core.music_dir.lock().unwrap()).starts_with(real(Path::new(d)))
+        });
         if (cur_node.starts_with("folder\u{1f}") || cur_node.starts_with("dir\u{1f}"))
+            && !is_root
             && ui.button(RichText::new("Delete folder…").size(12.0).color(p.text_muted)).clicked()
             && let Ok(lib) = self.core.open_lib()
         {

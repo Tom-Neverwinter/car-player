@@ -228,7 +228,14 @@ fn playlists_create_edit_rename_delete() {
         encode_pcm(&pcm, 44_100, &Tags { title: t.into(), artist: "Ann".into(), ..Tags::default() }, &p, EncodeFormat::Flac).unwrap();
         songs.push(p);
     }
+    std::fs::create_dir_all(m.join("sub")).unwrap();
+    encode_pcm(&pcm, 44_100, &Tags::default(), &m.join("sub").join("lone.flac"), EncodeFormat::Flac).unwrap();
     let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    // a folder holding one song lists it
+    let sub = lib.children(&format!("dir\u{1f}{}", m.join("sub").display())).unwrap();
+    assert_eq!(sub.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["lone"]);
+    std::fs::remove_file(m.join("sub").join("lone.flac")).unwrap();
     lib.update(&m).unwrap();
     // inbox: new songs until played
     let inbox = |lib: &Library| lib.tracks("inbox").unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
