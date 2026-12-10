@@ -4266,6 +4266,14 @@ impl PlayerApp {
                 if ui.checkbox(&mut gap, "Gapless album playback").changed() {
                     new_gapless = Some(gap);
                 }
+                let mut driving = self.ensure_lib().and_then(|l| l.get_setting("driving_mode")).is_some_and(|v| v == "1");
+                if ui
+                    .checkbox(&mut driving, "Driving mode: Shuffle and mixes only pick songs you haven't been skipping")
+                    .on_hover_text("Leaves out songs whose score is below zero (skipped early or 👎 more than liked)")
+                    .changed()
+                {
+                    self.save_setting("driving_mode", if driving { "1" } else { "0" });
+                }
                 if cfg!(target_os = "android") {
                     let mut zero = self.ensure_lib().and_then(|l| l.get_setting("pause_at_zero")).is_some_and(|v| v == "1");
                     if ui.checkbox(&mut zero, "Pause when the volume is turned to zero, play when turned back up").changed() {

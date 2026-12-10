@@ -1585,7 +1585,16 @@ impl Library {
             ),
             // newly added songs show even while they're cooling down after a skip
             "recent" => (season_only, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
-            "shuffle" => (active_rotation, format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![]),
+            "shuffle" => {
+                // driving mode: only songs that have earned their place (the same score as TrackStats::score)
+                let safe = if self.get_setting("driving_mode").as_deref() == Some("1") {
+                    " AND COALESCE(s.likes, 0) * 3.0 + CASE WHEN COALESCE(s.started, 0) > 0 THEN 2.0 * s.plays / s.started ELSE 0 END
+                       - COALESCE(s.dislikes, 0) * 2.0 - COALESCE(s.early_skips, 0) / 3 >= 0"
+                } else {
+                    ""
+                };
+                (format!("{active_rotation}{safe}"), format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![])
+            }
             "all" => {
                 let order = match self.get_setting("sort_songs").as_deref() {
                     Some("artist") => format!("{WHO} = '', {} COLLATE NOCASE, t.album COLLATE NOCASE, {in_album}", no_the(WHO)),

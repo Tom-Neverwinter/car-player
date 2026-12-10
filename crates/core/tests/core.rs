@@ -1728,3 +1728,32 @@ fn tags_written_back_read_the_same_and_audio_is_untouched() {
     assert!(rewrite(&dir.join("x.ogg"), &TagEdit::default()).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn driving_mode_leaves_out_songs_with_a_negative_score() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-drive-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm: Vec<f32> = (0..22_050).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+    for n in ["good", "meh"] {
+        encode_pcm(&pcm, 44_100, &Tags { title: n.into(), ..Tags::default() }, &m.join(format!("{n}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let meh = m.join("meh.flac").to_string_lossy().into_owned();
+    // skipped early three times: a negative score, but no cooldown
+    for _ in 0..3 {
+        lib.record_outcome_at(&meh, 5_000, 200_000, true, 0).unwrap(); // long ago: its skip cooldown is over
+    }
+    assert!(lib.track_stats(&meh).unwrap().score < 0.0);
+    let pool = |lib: &Library| lib.tracks("shuffle").unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(pool(&lib).len(), 2);
+    lib.set_setting("driving_mode", "1").unwrap();
+    assert_eq!(pool(&lib), ["good"]);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -172,7 +172,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Auto-play when Android Auto or Bluetooth connects** *(BP "Bluetooth Connected Start", Plan)*
 - [x] ✅ **Auto-play when a wired headset is plugged in** *(BP "Analog Connected Start")*
 - [x] ✅ **Spoken confirmation** of 👍/👎 ("liked", "resting for a month") 📋 *(Plan)*
-- [x] **Driving mode** (only score ≥ 0, not cooling down, in season) 📋 *(Plan)*
+- [x] ✅ **Driving mode** (only score ≥ 0, not cooling down, in season) 📋 *(Plan)*
 
 ## 10. Notification, lock screen and widgets
 - [x] **Media notification** with controls ✅ *(PA, BP)*
