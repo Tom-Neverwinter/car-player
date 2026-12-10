@@ -192,6 +192,8 @@ struct Shared {
     balance_bits: AtomicU32,
     /// Fold the output to mono (one earbud, a mono speaker).
     mono: AtomicBool,
+    /// Equalizer and limiter, run on the output.
+    dsp: Mutex<crate::dsp::Dsp>,
     cv: Condvar,
 }
 
@@ -217,6 +219,7 @@ impl Default for Shared {
             bars_bits: std::array::from_fn(|_| AtomicU32::new(0)),
             balance_bits: AtomicU32::new(0f32.to_bits()),
             mono: AtomicBool::new(false),
+            dsp: Mutex::new(crate::dsp::Dsp::default()),
             cv: Condvar::new(),
         }
     }
@@ -270,6 +273,11 @@ impl Engine {
 
     pub fn set_mono(&self, on: bool) {
         self.sh.mono.store(on, Relaxed);
+    }
+
+    /// Equalizer bands, shelves and on/off; takes effect at once.
+    pub fn set_eq(&self, s: crate::dsp::EqSettings) {
+        self.sh.dsp.lock().unwrap().set(s);
     }
 
     /// Snapshot of the current play queue paths.
@@ -1441,6 +1449,7 @@ fn fill(sh: &Shared, o: &mut [f32]) {
         sh.played.fetch_add((n / 2) as u64, Relaxed);
         n
     };
+    sh.dsp.lock().unwrap().process(&mut o[..n]);
     channel_mix(&mut o[..n], f32::from_bits(sh.balance_bits.load(Relaxed)), sh.mono.load(Relaxed));
     // Lightweight multi-band envelope estimator outside the buffer lock: splits the callback slice into 12 time/frequency
     // buckets using zero-crossing + difference-filter energy so bass/mid/treble movement feels lively with zero FFT cost.
@@ -1490,6 +1499,7 @@ fn fill(sh: &Shared, o: &mut [f32]) {
 /// the phone's deep-buffer output (90 ms buffers on the Pixel 9), so the CPU sleeps between refills.
 #[cfg(target_os = "android")]
 fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
+    sh.dsp.lock().unwrap().set_rate(rate);
     use ndk::audio::*;
     let try_open = |perf: AudioPerformanceMode| -> Result<AudioStream, String> {
         let (s, l) = (sh.clone(), sh.clone());
@@ -1546,6 +1556,7 @@ impl Out {
 
 #[cfg(not(target_os = "android"))]
 fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
+    sh.dsp.lock().unwrap().set_rate(rate);
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let d = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let cfg = cpal::StreamConfig { channels: 2, sample_rate: rate, buffer_size: cpal::BufferSize::Default };

@@ -1,0 +1,265 @@
+//! Output-stage DSP: a 10-band graphic equalizer with bass and treble shelves, then a peak limiter so boosts
+//! don't clip. Runs on interleaved stereo f32 in the output callback, so changes are heard at once.
+
+use std::f32::consts::PI;
+
+/// Graphic EQ band centres in Hz.
+pub const BANDS: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+
+/// Built-in presets: name and the ten band gains in dB.
+pub const PRESETS: [(&str, [f32; 10]); 8] = [
+    ("Flat", [0.0; 10]),
+    ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 4.0, 5.0, 6.0]),
+    ("Vocal", [-2.0, -2.0, -1.0, 1.0, 3.0, 4.0, 3.0, 1.0, 0.0, -1.0]),
+    ("Rock", [4.0, 3.0, 2.0, 0.0, -1.0, -1.0, 1.0, 3.0, 4.0, 4.0]),
+    ("Pop", [-1.0, 1.0, 3.0, 4.0, 3.0, 0.0, -1.0, -1.0, 0.0, 1.0]),
+    ("Classical", [3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0]),
+    ("Road noise", [4.0, 3.0, 1.0, 0.0, 0.0, 1.0, 2.0, 2.0, 1.0, 0.0]),
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EqSettings {
+    pub on: bool,
+    /// dB per band, -12..12.
+    pub gains: [f32; 10],
+    /// Low shelf at 100 Hz and high shelf at 10 kHz, dB -12..12.
+    pub bass: f32,
+    pub treble: f32,
+}
+
+impl EqSettings {
+    /// "on;g1,..,g10;bass;treble" for the settings table.
+    pub fn to_setting(&self) -> String {
+        let g: Vec<String> = self.gains.iter().map(|g| format!("{g:.1}")).collect();
+        format!("{};{};{:.1};{:.1}", u8::from(self.on), g.join(","), self.bass, self.treble)
+    }
+
+    pub fn parse(s: &str) -> Self {
+        let mut p = s.split(';');
+        let on = p.next() == Some("1");
+        let mut gains = [0.0; 10];
+        for (g, v) in gains.iter_mut().zip(p.next().unwrap_or("").split(',')) {
+            *g = v.parse::<f32>().unwrap_or(0.0).clamp(-12.0, 12.0);
+        }
+        let mut num = || p.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0).clamp(-12.0, 12.0);
+        let (bass, treble) = (num(), num());
+        EqSettings { on, gains, bass, treble }
+    }
+
+    fn is_flat(&self) -> bool {
+        self.gains.iter().all(|g| g.abs() < 0.05) && self.bass.abs() < 0.05 && self.treble.abs() < 0.05
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    /// Per channel: x1, x2, y1, y2.
+    z: [[f32; 4]; 2],
+}
+
+enum Kind {
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+impl Biquad {
+    /// RBJ Audio EQ Cookbook coefficients; keeps the filter state so a change doesn't click.
+    fn set(&mut self, kind: Kind, f0: f32, db: f32, q: f32, rate: f32) {
+        let a = 10f32.powf(db / 40.0);
+        let w = 2.0 * PI * f0 / rate;
+        let (sn, cs) = w.sin_cos();
+        let (b0, b1, b2, a0, a1, a2) = match kind {
+            Kind::Peak => {
+                let al = sn / (2.0 * q);
+                (1.0 + al * a, -2.0 * cs, 1.0 - al * a, 1.0 + al / a, -2.0 * cs, 1.0 - al / a)
+            }
+            Kind::LowShelf | Kind::HighShelf => {
+                // shelf slope 1
+                let al = sn / 2.0 * std::f32::consts::SQRT_2;
+                let s = 2.0 * a.sqrt() * al;
+                let sign = if matches!(kind, Kind::LowShelf) { 1.0 } else { -1.0 };
+                let (ap, am) = (a + 1.0, a - 1.0);
+                (
+                    a * (ap - sign * am * cs + s),
+                    sign * 2.0 * a * (am - sign * ap * cs),
+                    a * (ap - sign * am * cs - s),
+                    ap + sign * am * cs + s,
+                    -sign * 2.0 * (am + sign * ap * cs),
+                    ap + sign * am * cs - s,
+                )
+            }
+        };
+        (self.b0, self.b1, self.b2, self.a1, self.a2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+    }
+
+    #[inline]
+    fn run(&mut self, ch: usize, x: f32) -> f32 {
+        let z = &mut self.z[ch];
+        let y = self.b0 * x + self.b1 * z[0] + self.b2 * z[1] - self.a1 * z[2] - self.a2 * z[3];
+        *z = [x, z[0], y, z[2]];
+        y
+    }
+}
+
+/// The equalizer and limiter with their running state.
+pub struct Dsp {
+    settings: EqSettings,
+    rate: u32,
+    filters: Vec<Biquad>,
+    /// Limiter gain, 1 = untouched.
+    lim_gain: f32,
+}
+
+impl Default for Dsp {
+    fn default() -> Self {
+        Dsp { settings: EqSettings::default(), rate: 48_000, filters: Vec::new(), lim_gain: 1.0 }
+    }
+}
+
+impl Dsp {
+    pub fn settings(&self) -> EqSettings {
+        self.settings
+    }
+
+    pub fn set(&mut self, s: EqSettings) {
+        self.settings = s;
+        self.rebuild();
+    }
+
+    pub fn set_rate(&mut self, rate: u32) {
+        if rate != self.rate {
+            self.rate = rate;
+            self.filters.clear(); // old state is for another rate
+            self.rebuild();
+        }
+    }
+
+    fn rebuild(&mut self) {
+        let rate = self.rate as f32;
+        let s = self.settings;
+        // bands at or past ~Nyquist would be unstable; they drop out
+        let mut want: Vec<(Kind, f32, f32, f32)> = BANDS
+            .iter()
+            .zip(s.gains)
+            .filter(|&(&f, g)| g.abs() >= 0.05 && f < rate * 0.45)
+            .map(|(&f, g)| (Kind::Peak, f, g, std::f32::consts::SQRT_2))
+            .collect();
+        if s.bass.abs() >= 0.05 {
+            want.push((Kind::LowShelf, 100.0, s.bass, 0.0));
+        }
+        if s.treble.abs() >= 0.05 && 10_000.0 < rate * 0.45 {
+            want.push((Kind::HighShelf, 10_000.0, s.treble, 0.0));
+        }
+        self.filters.resize(want.len(), Biquad::default());
+        for (f, (kind, f0, db, q)) in self.filters.iter_mut().zip(want) {
+            f.set(kind, f0, db, q, rate);
+        }
+    }
+
+    /// Filters interleaved stereo in place, then limits peaks to just under full scale.
+    pub fn process(&mut self, o: &mut [f32]) {
+        if !self.settings.on || self.settings.is_flat() {
+            return;
+        }
+        // release: about 150 ms back to unity
+        let release = 1.0 - (-1.0 / (0.15 * self.rate as f32)).exp();
+        for fr in o.as_chunks_mut::<2>().0 {
+            let (mut l, mut r) = (fr[0], fr[1]);
+            for f in &mut self.filters {
+                l = f.run(0, l);
+                r = f.run(1, r);
+            }
+            let peak = l.abs().max(r.abs());
+            let target = if peak > 0.98 { 0.98 / peak } else { 1.0 };
+            self.lim_gain = if target < self.lim_gain { target } else { self.lim_gain + (target - self.lim_gain) * release };
+            fr[0] = (l * self.lim_gain).clamp(-1.0, 1.0);
+            fr[1] = (r * self.lim_gain).clamp(-1.0, 1.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(freq: f32, amp: f32, rate: u32, secs: f32) -> Vec<f32> {
+        let n = (rate as f32 * secs) as usize;
+        (0..n).flat_map(|i| {
+            let v = (2.0 * PI * freq * i as f32 / rate as f32).sin() * amp;
+            [v, v]
+        }).collect()
+    }
+
+    /// Peak of the second half (after the filters settle).
+    fn peak(v: &[f32]) -> f32 {
+        v[v.len() / 2..].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+    }
+
+    fn eq(gains: [f32; 10], bass: f32, treble: f32) -> Dsp {
+        let mut d = Dsp::default();
+        d.set_rate(48_000);
+        d.set(EqSettings { on: true, gains, bass, treble });
+        d
+    }
+
+    #[test]
+    fn a_band_boosts_its_frequency_and_leaves_others() {
+        let mut g = [0.0; 10];
+        g[5] = 6.0; // 1 kHz
+        let mut d = eq(g, 0.0, 0.0);
+        let mut at = sine(1000.0, 0.25, 48_000, 0.5);
+        d.process(&mut at);
+        let db = 20.0 * (peak(&at) / 0.25).log10();
+        assert!((db - 6.0).abs() < 0.3, "1 kHz gain {db:.2} dB");
+
+        let mut d = eq(g, 0.0, 0.0);
+        let mut far = sine(60.0, 0.25, 48_000, 0.5);
+        d.process(&mut far);
+        let db = 20.0 * (peak(&far) / 0.25).log10();
+        assert!(db.abs() < 0.5, "60 Hz moved {db:.2} dB");
+    }
+
+    #[test]
+    fn shelves_lift_their_ends() {
+        let mut d = eq([0.0; 10], 6.0, 0.0);
+        let mut low = sine(40.0, 0.25, 48_000, 1.0);
+        d.process(&mut low);
+        assert!(20.0 * (peak(&low) / 0.25).log10() > 5.0);
+        let mut d = eq([0.0; 10], 0.0, -6.0);
+        let mut high = sine(15_000.0, 0.25, 48_000, 0.5);
+        d.process(&mut high);
+        assert!(20.0 * (peak(&high) / 0.25).log10() < -5.0);
+    }
+
+    #[test]
+    fn off_or_flat_is_bit_exact_and_the_limiter_holds_peaks() {
+        let orig = sine(440.0, 0.9, 48_000, 0.2);
+        let mut v = orig.clone();
+        eq([0.0; 10], 0.0, 0.0).process(&mut v);
+        assert_eq!(v, orig);
+        let mut d = eq([12.0; 10], 12.0, 12.0);
+        d.settings.on = false;
+        d.process(&mut v);
+        assert_eq!(v, orig);
+
+        let mut d = eq([12.0; 10], 0.0, 0.0);
+        let mut loud = sine(440.0, 0.9, 48_000, 0.5);
+        d.process(&mut loud);
+        assert!(loud.iter().all(|x| x.abs() <= 1.0));
+        assert!(peak(&loud) > 0.9, "limited, not silenced");
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let s = EqSettings { on: true, gains: PRESETS[4].1, bass: 3.0, treble: -2.5 };
+        assert_eq!(EqSettings::parse(&s.to_setting()), s);
+        assert_eq!(EqSettings::parse(""), EqSettings::default());
+    }
+}

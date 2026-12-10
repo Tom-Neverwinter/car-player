@@ -53,14 +53,14 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Surround downmix** (5.1 → stereo; today only front L/R plays) *(New)*
 
 ## 2. Sound (DSP)
-- [x] **10-band graphic EQ** 📋 *(PA, BP)*
+- [x] ✅ **10-band graphic EQ** *(PA, BP)*
 - [x] **Parametric EQ with AutoEQ headphone presets** 📋 *(PA)*
 - [x] **ReplayGain**: track/album, preamp, preamp for untagged files, clipping prevention 📋 *(PA)*
-- [x] **Limiter** 📋 *(PA)*
+- [x] ✅ **Limiter** *(PA)*
 - [x] **Car profile**: EQ and compression for road noise, switched on when Android Auto connects 📋 *(Plan)*
 - [ ] **Custom number of EQ bands** and frequency range *(PA)*
-- [ ] **Bass and treble tone controls** *(PA)*
-- [ ] **Bass boost** *(BP)*
+- [x] ✅ **Bass and treble tone controls** *(PA)*
+- [x] ✅ **Bass boost** *(BP)*
 - [ ] **Virtualizer / stereo widening** *(BP)*
 - [ ] **Reverb** with presets *(PA, BP)*
 - [x] ✅ **Balance (left/right)** *(BP "Sound balance")*

@@ -3,6 +3,7 @@
 pub mod codecs;
 pub mod decode;
 pub mod encode;
+pub mod dsp;
 pub mod engine;
 pub mod library;
 pub mod playlist;

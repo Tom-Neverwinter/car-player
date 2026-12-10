@@ -97,6 +97,7 @@ impl CoreContext {
         }
         engine.set_balance(settings.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0));
         engine.set_mono(settings.get("mono").is_some_and(|v| v == "1"));
+        engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
@@ -590,6 +591,7 @@ pub struct PlayerApp {
     /// -1 left .. 1 right (engine applies it); mono fold.
     balance: f32,
     mono: bool,
+    eq: player_core::dsp::EqSettings,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -719,6 +721,7 @@ impl PlayerApp {
             screen_on_applied: None,
             balance: cfg.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0),
             mono: cfg.get("mono").is_some_and(|v| v == "1"),
+            eq: player_core::dsp::EqSettings::parse(cfg.get("eq").map_or("", |v| v.as_str())),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -2852,6 +2855,57 @@ impl PlayerApp {
             let mut new_dislike_days = None;
             let mut do_clear_cooldowns = false;
             let mut do_restore_hidden = false;
+
+            settings_section(ui, &p, card_cr, "Equalizer", |ui| {
+                use player_core::dsp::{BANDS, PRESETS};
+                let before = self.eq;
+                let mut save = false;
+                ui.checkbox(&mut self.eq.on, "Equalizer on");
+                ui.horizontal_wrapped(|ui| {
+                    for (name, gains) in PRESETS {
+                        if ui.selectable_label(self.eq.gains == gains, name).clicked() {
+                            self.eq.gains = gains;
+                            self.eq.on = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.add_enabled_ui(self.eq.on, |ui| {
+                    ui.horizontal(|ui| {
+                        let w = ((ui.available_width() - 9.0 * 4.0) / 10.0).clamp(26.0, 56.0);
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, f) in BANDS.iter().enumerate() {
+                            ui.allocate_ui_with_layout(Vec2::new(w, 170.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{:+.0}", self.eq.gains[i])).size(11.0).color(p.text_muted));
+                                ui.spacing_mut().slider_width = 120.0;
+                                let r = ui.add(egui::Slider::new(&mut self.eq.gains[i], -12.0..=12.0).vertical().show_value(false).step_by(0.5));
+                                save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                                let lbl = if *f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f}") };
+                                ui.label(RichText::new(lbl).size(11.0).color(p.text_secondary));
+                            });
+                        }
+                    });
+                    for (name, v) in [("Bass", &mut self.eq.bass), ("Treble", &mut self.eq.treble)] {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{name}:")).size(13.0).color(p.text_secondary));
+                            let r = ui.add(egui::Slider::new(v, -12.0..=12.0).step_by(0.5).suffix(" dB"));
+                            save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                        });
+                    }
+                    if ui.small_button("Reset").clicked() {
+                        (self.eq.gains, self.eq.bass, self.eq.treble) = ([0.0; 10], 0.0, 0.0);
+                    }
+                });
+                ui.label(RichText::new("A limiter keeps boosts from clipping.").size(12.0).color(p.text_muted));
+                if self.eq != before {
+                    self.core.engine.set_eq(self.eq);
+                    // a slider saves when let go; a tap (preset, checkbox, reset) saves at once
+                    save |= !ui.ctx().input(|i| i.pointer.any_down());
+                }
+                if save {
+                    self.save_setting("eq", &self.eq.to_setting());
+                }
+            });
 
             settings_section(ui, &p, card_cr, "Shuffle & Seasonal Rules", |ui| {
                 ui.horizontal_wrapped(|ui| {
