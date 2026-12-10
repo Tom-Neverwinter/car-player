@@ -6,9 +6,8 @@ description = "The player engine: decoding, the output stream and the play queue
 
 [dependencies]
 base64 = "=0.22.1"
-flacenc = { version = "=0.5.1", default-features = false }
-mp3lame-encoder = "=0.3.0"
 opus-pure = "=0.2.6"
+player-encode = { path = "../encode" }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 sha2 = "=0.11.3"
 symphonia = { version = "=0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis", "aac", "alac", "isomp4", "aiff", "caf", "wav", "pcm"] }

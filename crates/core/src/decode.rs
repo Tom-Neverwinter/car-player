@@ -20,30 +20,17 @@ use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey};
 use symphonia::core::probe::{Hint, ProbeResult};
 use symphonia::core::units::{Time, TimeBase};
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Tags {
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub album_artist: String,
-    pub genre: String,
-    pub composer: String,
-    pub year: u32,
-    pub track: u32,
-    pub disc: u32,
-    /// ReplayGain in dB, and peaks (linear), when tagged.
-    pub rg_track: Option<f32>,
-    pub rg_album: Option<f32>,
-    pub rg_track_peak: Option<f32>,
-    pub rg_album_peak: Option<f32>,
-    /// `iTunSMPB` MP4/M4A gapless encoder delay (samples) and valid sample count, when tagged.
-    pub gapless_lead: u32,
-    pub gapless_valid: Option<u64>,
+pub use player_encode::Tags;
+
+/// Filling tags while decoding (the struct itself lives in player-encode).
+pub(crate) trait TagRead {
+    fn put(&mut self, key: &str, v: &str);
+    fn add_symphonia(&mut self, r: &MetadataRevision);
 }
 
-impl Tags {
+impl TagRead for Tags {
     /// One tag by its lower-case Vorbis comment name (other formats' tags are mapped onto these). First one wins.
-    pub(crate) fn put(&mut self, key: &str, v: &str) {
+    fn put(&mut self, key: &str, v: &str) {
         let v = v.trim();
         let num = || v.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
         // "-6.54 dB", "0.988"

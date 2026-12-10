@@ -214,7 +214,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Share a track** *(BP)*
 - [ ] **Set a track as ringtone/notification sound** *(BP)*
 - [x] ✅ **Open the file location** / show file path *(BP)*
-- [ ] **Split the encoders into their own crate** (`encode.rs`), so the SDR/trunking project can reuse them *(New)*
+- [x] ✅ **Split the encoders into their own crate** (`encode.rs`), so the SDR/trunking project can reuse them *(New)*
 
 ## 15. Left out by default (tick to bring back)
 - [ ] **Chromecast / casting**: outside your allowed integrations *(PA, BP)*

@@ -1,0 +1,10 @@
+[package]
+name = "player-encode"
+version = "0.1.0"
+edition = "2024"
+description = "Audio encoders (MP3, ALAC, FLAC, Opus, WAV, AIFF, TTA) with tags, reusable outside the player"
+
+[dependencies]
+flacenc = { version = "=0.5.1", default-features = false }
+mp3lame-encoder = "=0.3.0"
+opus-pure = "=0.2.6"

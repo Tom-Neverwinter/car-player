@@ -1816,13 +1816,21 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "cpal",
- "flacenc",
- "mp3lame-encoder",
  "ndk",
  "opus-pure",
+ "player-encode",
  "rusqlite",
  "sha2",
  "symphonia",
+]
+
+[[package]]
+name = "player-encode"
+version = "0.1.0"
+dependencies = [
+ "flacenc",
+ "mp3lame-encoder",
+ "opus-pure",
 ]
 
 [[package]]

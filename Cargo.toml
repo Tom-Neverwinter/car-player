@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/ui", "crates/android"]
+members = ["crates/core", "crates/encode", "crates/ui", "crates/android"]
 
 [profile.release]
 lto = true
