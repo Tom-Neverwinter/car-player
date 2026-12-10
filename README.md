@@ -40,6 +40,10 @@ The full checklist, with what's done and what's planned, is in [`docs/features.m
 - Android 14 or newer (minSdk 34), on a 64-bit ARM phone. It's tested on a Pixel 9 Pro XL.
 - Android Auto, if you want to use it in the car.
 
+## Download
+
+Ready-built APKs are on the [Releases](../../releases) page. They're debug-signed test builds: Android asks you to allow installs from unknown sources, and you can't update over a copy you built yourself without uninstalling it first.
+
 ## Building
 
 The APK is built without Gradle, using only the Android SDK's own tools. The script runs in Git Bash on Windows; it uses the NDK's Windows toolchain paths.

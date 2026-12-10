@@ -26,7 +26,10 @@ export CARGO_TARGET_DIR=targets/android
 # minSdk 34 / targetSdk 36: 16 KB page-size ELF segment alignment + uncompressed 16 KB ZIP alignment
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android34-clang.cmd"
 # common-page-size too: without it NDK 27's lld ends GNU_RELRO on a 4 KB boundary, which Play rejects
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+# and local paths (user name, project folder) are remapped so the published library doesn't carry them;
+# the encoded form (0x1f-separated) because the project path has a space
+US=$(printf '\037')
+export CARGO_ENCODED_RUSTFLAGS="-Clink-arg=-Wl,-z,max-page-size=16384${US}-Clink-arg=-Wl,-z,common-page-size=16384${US}--remap-path-prefix=$(cygpath -w "$HOME/.cargo")=/cargo${US}--remap-path-prefix=$(cygpath -w "$(pwd)")=/src${US}--remap-path-prefix=$(cygpath -w "$HOME/.rustup")=/rustup"
 export CC_aarch64_linux_android="$BIN/aarch64-linux-android34-clang.cmd"
 export AR_aarch64_linux_android="$BIN/llvm-ar.exe"
 cargo build --release --target $T -p player-android
