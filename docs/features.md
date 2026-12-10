@@ -21,7 +21,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Multi-select** in lists (play, queue, add to playlist, delete) *(BP)* · UI
 - [x] ✅ **Fast A–Z scroller**, localized *(PA, BP)* · UI
 - [x] ✅ **Search** across tracks, albums and artists, with category filters *(PA, BP)* · UI
-- [ ] **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI
+- [x] ✅ **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI
 - [ ] **Long-press menus** you can customize *(BP)* · UI
 - [x] ✅ **Screen always on** while open *(BP)* · UI
 - [ ] **Floating remote** (a bubble over other apps) *(BP)*
@@ -151,7 +151,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 8. Tags, album art and lyrics
 - [x] ✅ **Album art on the now-playing screen, Android Auto and the lock screen** (embedded, or `cover.jpg`/`folder.jpg`) *(PA, BP)*
-- [ ] **Prefer embedded art over folder art** (or the reverse) *(BP)*
+- [x] ✅ **Prefer embedded art over folder art** (or the reverse) *(BP)*
 - [ ] **Set an album cover by hand** from the gallery *(BP)* · UI
 - [ ] **Embed a cover into the files** *(BP)*
 - [ ] **Download missing covers** from the internet *(PA, BP)*: needs an outside service (MusicBrainz Cover Art Archive is free)

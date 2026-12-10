@@ -860,6 +860,7 @@ impl PlayerApp {
     pub fn new(core: Arc<CoreContext>) -> Self {
         // Zero-SQL startup: reuse the single batched settings map already read by CoreContext::new!
         let cfg = core.initial_settings.lock().unwrap().clone();
+        player_core::decode::FOLDER_ART_FIRST.store(cfg.get("art_folder_first").is_some_and(|v| v == "1"), Ordering::Relaxed);
         let theme = cfg.get("theme").map(|s| AppTheme::parse(s)).unwrap_or_default();
         let ui_style = cfg.get("ui_style").map(|s| UiStyle::parse(s)).unwrap_or_default();
         let default_scale = if cfg!(target_os = "android") { 1.25 } else { 1.05 };
@@ -1931,7 +1932,17 @@ impl PlayerApp {
             ui.add_space((avail_h * 0.03).clamp(4.0, 20.0));
 
             // Square Cover Art: tap when playing to open the Album (or Folder if untagged); right-click/long-press for all groups.
-            let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::click());
+            let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::click_and_drag());
+            // swipe the cover sideways: left = next track, right = previous
+            if has_track
+                && art_resp.drag_stopped()
+                && let Some((from, to)) = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()))
+            {
+                let d = to - from;
+                if d.x.abs() > 60.0 && d.x.abs() > d.y.abs() * 1.5 {
+                    self.core.engine.send(if d.x < 0.0 { Cmd::Next } else { Cmd::Prev });
+                }
+            }
             draw_cover_art(ui, art_rect, self.art.as_ref(), &p, ice, self.corner(10.0));
             if has_track {
                 if art_resp.hovered() {
@@ -3133,6 +3144,11 @@ impl PlayerApp {
                         self.save_setting("show_format", if f { "1" } else { "0" });
                     }
                 });
+                let mut folder_first = player_core::decode::FOLDER_ART_FIRST.load(Ordering::Relaxed);
+                if ui.checkbox(&mut folder_first, "Prefer the folder's cover image (cover.jpg) over art inside the file").changed() {
+                    player_core::decode::FOLDER_ART_FIRST.store(folder_first, Ordering::Relaxed);
+                    self.save_setting("art_folder_first", if folder_first { "1" } else { "0" });
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("UI Scale:").size(13.5).color(p.text_secondary));
                     for &(val, lbl) in &[(1.00f32, "100%"), (1.15, "115%"), (1.25, "125%"), (1.40, "140%")] {

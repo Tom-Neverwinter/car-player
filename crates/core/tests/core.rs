@@ -1295,3 +1295,22 @@ fn crossfade_mixer_and_streaming_resampler_are_smooth() {
     assert!((total_out_frames as i64 - 48_000).abs() <= 2, "got {total_out_frames}");
     assert!(max_step < 0.025, "discontinuity step {max_step}");
 }
+
+#[test]
+fn folder_art_found_and_preference_orders_it() {
+    use player_core::decode::{FOLDER_ART_FIRST, art};
+    use std::sync::atomic::Ordering;
+    let dir = std::env::temp_dir().join(format!("player-art-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let song = dir.join("a.flac");
+    std::fs::copy(fx("a-44k.flac"), &song).unwrap();
+    std::fs::write(dir.join("cover.jpg"), b"folder-cover").unwrap();
+    std::fs::write(dir.join("zzz.jpg"), b"other").unwrap();
+    for folder_first in [false, true] {
+        FOLDER_ART_FIRST.store(folder_first, Ordering::Relaxed);
+        // the fixture has no embedded picture, so both orders land on cover.jpg (ranked above other images)
+        assert_eq!(art(&song).as_deref(), Some(&b"folder-cover"[..]));
+    }
+    FOLDER_ART_FIRST.store(false, Ordering::Relaxed);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

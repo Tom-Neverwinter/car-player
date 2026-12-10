@@ -631,8 +631,20 @@ fn decode_metadata_block_picture(b64: &str) -> Option<Vec<u8>> {
     Some(raw[img_off..img_off + data_len].to_vec())
 }
 
-/// The track's picture as encoded bytes (JPEG/PNG): embedded art (ID3/MP4/FLAC/Vorbis/Opus), else an image in its folder.
+/// Look in the track's folder (cover.jpg…) before its embedded picture; the UI sets it from the `art_folder_first` setting.
+pub static FOLDER_ART_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The track's picture as encoded bytes (JPEG/PNG): embedded art (ID3/MP4/FLAC/Vorbis/Opus) and an image in its folder,
+/// in the order FOLDER_ART_FIRST picks.
 pub fn art(path: &Path) -> Option<Vec<u8>> {
+    if FOLDER_ART_FIRST.load(std::sync::atomic::Ordering::Relaxed) {
+        folder_art(path).or_else(|| embedded_art(path))
+    } else {
+        embedded_art(path).or_else(|| folder_art(path))
+    }
+}
+
+fn embedded_art(path: &Path) -> Option<Vec<u8>> {
     if is_opus(path) {
         if let Ok(f) = File::open(path)
             && let Ok(r) = OggOpusReader::new(BufReader::new(f))
@@ -649,11 +661,12 @@ pub fn art(path: &Path) -> Option<Vec<u8>> {
                     .and_then(|t| decode_metadata_block_picture(&t.value.to_string()))
             })
         };
-        let embedded = p.format.metadata().current().and_then(first).or_else(|| p.metadata.get().as_ref().and_then(|m| m.current()).and_then(first));
-        if embedded.is_some() {
-            return embedded;
-        }
+        return p.format.metadata().current().and_then(first).or_else(|| p.metadata.get().as_ref().and_then(|m| m.current()).and_then(first));
     }
+    None
+}
+
+fn folder_art(path: &Path) -> Option<Vec<u8>> {
     let mut imgs: Vec<_> = std::fs::read_dir(path.parent()?)
         .ok()?
         .flatten()
