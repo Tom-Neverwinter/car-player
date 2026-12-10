@@ -55,6 +55,9 @@ final class Native {
     /** A cover image (copied into the app's files) for every song in folder. */
     static native void setCover(String folder, String image);
 
+    /** n files got their new tags through the write-permission dialog (0: refused or failed). */
+    static native void filesWritten(int n);
+
     /** Imports the Last.fm CSVs copied into this folder (then removes it). */
     static native void importLastfm(String dir);
 }

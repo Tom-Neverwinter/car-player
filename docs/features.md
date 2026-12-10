@@ -156,7 +156,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Embed a cover into the files** *(BP)*
 - [ ] **Download missing covers** from the internet *(PA, BP)*: needs an outside service (MusicBrainz Cover Art Archive is free)
 - [ ] **Artist images and biographies** *(BP)*: Last.fm no longer serves artist images; bios work
-- [x] **Tag editor** 📋 *(BP)* · UI
+- [x] ✅ **Tag editor** 📋 *(BP)* · UI
 - [x] ✅ **Lyrics**: embedded tags and `.lrc` files, synced scrolling, offset *(PA, BP)* · UI
 - [x] ✅ **Edit and save lyrics** *(BP)* · UI
 - [ ] **Search the web for lyrics** *(BP)*

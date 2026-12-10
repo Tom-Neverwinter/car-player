@@ -156,7 +156,36 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44, REQ_COVER = 45;
+    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44, REQ_COVER = 45, REQ_WRITE = 46;
+    /** Files waiting for write permission: their MediaStore uri and the staged new contents. */
+    private final ArrayList<Uri> pendingWriteUris = new ArrayList<>();
+    private final ArrayList<String> pendingWriteFiles = new ArrayList<>();
+
+    /** "path\tstaged\n…": asks to change these files (one system dialog), then copies the staged contents in. */
+    public void writeFiles(String joined) {
+        runOnUiThread(() -> {
+            pendingWriteUris.clear();
+            pendingWriteFiles.clear();
+            for (String line : joined.split("\n")) {
+                String[] f = line.split("\t", 2);
+                Uri u = f.length == 2 ? mediaUri(f[0]) : null;
+                if (u != null) {
+                    pendingWriteUris.add(u);
+                    pendingWriteFiles.add(f[1]);
+                }
+            }
+            if (pendingWriteUris.isEmpty()) {
+                Native.filesWritten(0);
+                return;
+            }
+            try {
+                startIntentSenderForResult(MediaStore.createWriteRequest(getContentResolver(), pendingWriteUris).getIntentSender(),
+                        REQ_WRITE, null, 0, 0, 0);
+            } catch (Exception e) {
+                Native.filesWritten(0);
+            }
+        });
+    }
     private String pendingCoverFolder;
 
     /** Android's photo picker (no permission needed); the chosen image becomes the folder's cover. */
@@ -224,6 +253,27 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_DELETE) Native.filesDeleted(result == RESULT_OK ? pendingDeleteCount : 0);
+        if (req == REQ_WRITE) {
+            ArrayList<Uri> uris = new ArrayList<>(pendingWriteUris);
+            ArrayList<String> files = new ArrayList<>(pendingWriteFiles);
+            if (result != RESULT_OK) {
+                Native.filesWritten(0);
+                return;
+            }
+            new Thread(() -> {
+                int n = 0;
+                for (int k = 0; k < uris.size(); k++) {
+                    try (InputStream in = new FileInputStream(files.get(k)); OutputStream o = getContentResolver().openOutputStream(uris.get(k), "wt")) {
+                        copy(in, o);
+                        n++;
+                    } catch (Exception e) {
+                        Native.notice("Couldn't save tags: " + e.getMessage());
+                    }
+                }
+                Native.filesWritten(n);
+            }, "tag-write").start();
+            return;
+        }
         if (req == REQ_COVER) {
             String folder = pendingCoverFolder;
             pendingCoverFolder = null;

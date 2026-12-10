@@ -312,6 +312,12 @@ mod jni_glue {
         res.is_ok()
     }
 
+    /// `void filesWritten(int n)`: the result of a tag write that needed the user's permission.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_filesWritten<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, n: jni::sys::jint) {
+        core().files_written(n.max(0) as usize);
+    }
+
     /// `void setCover(String folder, String image)`: a cover picked from the gallery, copied into the app's files.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_setCover<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, folder: JString<'a>, image: JString<'a>) {

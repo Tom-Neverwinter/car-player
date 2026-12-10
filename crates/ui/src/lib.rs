@@ -471,6 +471,61 @@ impl CoreContext {
         self.files_deleted(gone.len());
     }
 
+    /// Writes tag changes into files, in the background: directly where the app may write, otherwise the new files
+    /// are staged in the app's cache and Android asks the user to allow the change (the result comes back through
+    /// [`Self::files_written`]).
+    pub fn write_tags(self: &Arc<Self>, jobs: Vec<(PathBuf, player_core::tagwrite::TagEdit)>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("tag-write".into()).spawn(move || {
+            let stage = me.db_path.with_file_name("tagwrite");
+            let (mut direct, mut staged, mut failed) = (0, Vec::new(), Vec::new());
+            for (path, edit) in jobs {
+                let bytes = match player_core::tagwrite::rewrite(&path, &edit) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        failed.push(format!("{}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+                        continue;
+                    }
+                };
+                // only open for writing if allowed: a refused open leaves the file as it was
+                let allowed = std::fs::OpenOptions::new().write(true).open(&path).is_ok();
+                if allowed && std::fs::write(&path, &bytes).is_ok() {
+                    direct += 1;
+                    continue;
+                }
+                let _ = std::fs::create_dir_all(&stage);
+                let tmp = stage.join(format!("{}.bin", staged.len()));
+                match std::fs::write(&tmp, &bytes) {
+                    Ok(()) => staged.push(format!("{}\t{}", path.display(), tmp.display())),
+                    Err(e) => failed.push(e.to_string()),
+                }
+            }
+            if !failed.is_empty() {
+                me.notify(format!("Couldn't write tags: {}", failed.join("; ")));
+            }
+            if !staged.is_empty() && me.platform_call("writeFiles", staged.join("\n")) {
+                if direct > 0 {
+                    me.trigger_scan();
+                }
+                return; // the rest arrive through files_written
+            }
+            me.files_written(direct);
+        });
+    }
+
+    /// `n` files got their new tags (0: refused or failed).
+    pub fn files_written(self: &Arc<Self>, n: usize) {
+        let _ = std::fs::remove_dir_all(self.db_path.with_file_name("tagwrite"));
+        self.notify(match n {
+            0 => "No tags were saved".to_string(),
+            1 => "Saved the tags".to_string(),
+            n => format!("Saved tags in {n} files"),
+        });
+        if n > 0 {
+            self.trigger_scan();
+        }
+    }
+
     /// The platform deleted `n` files (0: refused or failed).
     pub fn files_deleted(self: &Arc<Self>, n: usize) {
         self.notify(match n {
@@ -947,6 +1002,8 @@ pub struct PlayerApp {
     lyrics_offset_ms: i64,
     /// The lyrics editor: song path and the text being edited.
     lyrics_editor: Option<(String, String)>,
+    /// The tag editor: song path, each field's text as loaded, and as edited.
+    tag_editor: Option<(String, Vec<String>, Vec<String>)>,
     /// A blurred copy of the cover behind Now Playing.
     art_background: bool,
     /// Follow the system's dark mode: Daylight by day, the chosen dark theme at night. `shown_theme` is the result.
@@ -1113,6 +1170,7 @@ impl PlayerApp {
             lyrics_line: None,
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
+            tag_editor: None,
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
             follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
             pause_fade_ms: cfg.get("pause_fade_ms").and_then(|v| v.parse().ok()).unwrap_or(150),
@@ -1569,6 +1627,13 @@ impl PlayerApp {
             }
             return;
         }
+        if let Some(path) = node_id.strip_prefix("tags\u{1f}") {
+            let t = player_core::decode::Decoder::open(Path::new(path)).map(|d| d.tags).unwrap_or_default();
+            let num = |n: u32| if n == 0 { String::new() } else { n.to_string() };
+            let vals = vec![t.title, t.artist, t.album, t.album_artist, t.genre, num(t.year), num(t.track), t.composer];
+            self.tag_editor = Some((path.to_string(), vals.clone(), vals));
+            return;
+        }
         if let Some(path) = node_id.strip_prefix("lyrics\u{1f}") {
             self.open_lyrics_editor(path.to_string());
             return;
@@ -1702,6 +1767,14 @@ impl PlayerApp {
             }
             if let Some((mix, _)) = &links.mix
                 && let Some(path) = mix.strip_prefix("mix\u{1f}")
+                && player_core::tagwrite::can_write(Path::new(path))
+                && ui.button("Edit tags…").clicked()
+            {
+                *jump_out = Some((format!("tags\u{1f}{path}"), String::new()));
+                ui.close();
+            }
+            if let Some((mix, _)) = &links.mix
+                && let Some(path) = mix.strip_prefix("mix\u{1f}")
                 && ui.button("Edit lyrics…").clicked()
             {
                 *jump_out = Some((format!("lyrics\u{1f}{path}"), String::new()));
@@ -1822,6 +1895,45 @@ impl PlayerApp {
             .or_else(|| player_core::lyrics::raw_text(Path::new(&path)))
             .unwrap_or_default();
         self.lyrics_editor = Some((path, text));
+    }
+
+    /// Tag editor for one FLAC or MP3 file; only the fields changed are written.
+    fn draw_tag_editor(&mut self, ctx: &egui::Context) {
+        use player_core::tagwrite::{Field, TagEdit};
+        let Some((path, orig, mut vals)) = self.tag_editor.take() else { return };
+        let mut done: Option<bool> = None;
+        let modal = egui::Modal::new(egui::Id::unique("tag_editor")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 460.0));
+            let name = Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(RichText::new("Edit tags").size(16.0).strong());
+            ui.label(RichText::new(name).size(12.0));
+            ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.55).show(ui, |ui| {
+                for (f, v) in Field::ALL.iter().zip(vals.iter_mut()) {
+                    ui.label(RichText::new(f.label()).size(12.5));
+                    ui.add(TextEdit::singleline(v).desired_width(f32::INFINITY));
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+                if ui.add_enabled(vals != orig, egui::Button::new("Save")).clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        if modal.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        match done {
+            None => self.tag_editor = Some((path, orig, vals)),
+            Some(false) => {}
+            Some(true) => {
+                let text = Field::ALL.iter().zip(orig.iter().zip(&vals)).filter(|(_, (a, b))| a != b).map(|(f, (_, b))| (*f, b.clone())).collect();
+                self.core.write_tags(vec![(PathBuf::from(path), TagEdit { text, ..TagEdit::default() })]);
+            }
+        }
     }
 
     /// Lyrics editor: plain lines or LRC ([mm:ss.xx]line), saved to the library and as song.lrc when allowed.
@@ -5160,6 +5272,7 @@ impl eframe::App for PlayerApp {
         self.draw_playlist_dialog(&ctx);
         self.draw_delete_dialog(&ctx);
         self.draw_lyrics_editor(&ctx);
+        self.draw_tag_editor(&ctx);
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 4)))
@@ -5563,6 +5676,28 @@ mod start_page_tests {
 #[cfg(test)]
 mod import_tests {
     use super::*;
+
+    #[test]
+    fn tag_edits_are_written_into_the_file() {
+        use player_core::tagwrite::{Field, TagEdit};
+        let root = std::env::temp_dir().join(format!("player-ui-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let music = root.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let song = music.join("s.flac");
+        let pcm: Vec<f32> = (0..44_100).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+        player_core::encode::encode_pcm(&pcm, 44_100, &player_core::decode::Tags::default(), &song, EncodeFormat::Flac).unwrap();
+        let core = CoreContext::new(root.join("data"), music.clone(), None);
+        core.write_tags(vec![(song.clone(), TagEdit { text: vec![(Field::Artist, "Written".into())], ..TagEdit::default() })]);
+        let t0 = Instant::now();
+        while player_core::decode::Decoder::open(&song).unwrap().tags.artist != "Written" {
+            assert!(t0.elapsed() < Duration::from_secs(5), "not written");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(300)); // let the rescan it starts finish
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn rating_phrases_say_how_long() {

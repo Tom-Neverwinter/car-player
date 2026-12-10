@@ -9,6 +9,7 @@ pub mod library;
 pub mod loudness;
 pub mod lyrics;
 pub mod playlist;
+pub mod tagwrite;
 pub mod voice;
 
 use std::path::{Path, PathBuf};

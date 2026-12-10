@@ -1681,3 +1681,47 @@ fn a_cover_picked_by_hand_wins_and_can_be_reset() {
     drop(lib);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn tags_written_back_read_the_same_and_audio_is_untouched() {
+    use player_core::decode::{Decoder, Tags};
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::tagwrite::{Field, TagEdit, rewrite};
+    let dir = std::env::temp_dir().join(format!("player-tagw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pcm: Vec<f32> = (0..2 * 44_100).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+    let cover = b"\xff\xd8\xff\xe0fake jpeg".to_vec();
+    for (name, fmt) in [("a.flac", EncodeFormat::Flac), ("a.mp3", EncodeFormat::Mp3 { kbps: 192 }), ("fixture.mp3", EncodeFormat::Flac)] {
+        let p = dir.join(name);
+        if name == "fixture.mp3" {
+            std::fs::copy(fx("c-48k.mp3"), &p).unwrap();
+        } else {
+            let tags = Tags { title: "Old".into(), artist: "Keep Me".into(), ..Tags::default() };
+            encode_pcm(&pcm, 44_100, &tags, &p, fmt).unwrap();
+        }
+        let before: usize = { let mut d = Decoder::open(&p).unwrap(); std::iter::from_fn(|| d.next()).map(|b| b.len()).sum() };
+        let edit = TagEdit {
+            text: vec![(Field::Title, "New Title ü".into()), (Field::Year, "1999".into()), (Field::Genre, String::new())],
+            cover: Some(cover.clone()),
+            rating: Some(4),
+        };
+        std::fs::write(&p, rewrite(&p, &edit).unwrap()).unwrap();
+        let mut d = Decoder::open(&p).unwrap();
+        assert_eq!(d.tags.title, "New Title ü", "{name}");
+        assert_eq!(d.tags.year, 1999, "{name}");
+        assert_eq!(d.tags.rating, 4, "{name}");
+        if name != "fixture.mp3" {
+            assert_eq!(d.tags.artist, "Keep Me", "{name}: untouched fields stay");
+        }
+        let after: usize = std::iter::from_fn(|| d.next()).map(|b| b.len()).sum();
+        assert_eq!(before, after, "{name}: same audio");
+        assert_eq!(player_core::decode::art(&p), Some(cover.clone()), "{name}: cover");
+        // a second edit on the rewritten file works too
+        let edit = TagEdit { text: vec![(Field::Title, "Again".into())], ..TagEdit::default() };
+        std::fs::write(&p, rewrite(&p, &edit).unwrap()).unwrap();
+        assert_eq!(Decoder::open(&p).unwrap().tags.title, "Again", "{name}");
+    }
+    assert!(rewrite(&dir.join("x.ogg"), &TagEdit::default()).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
