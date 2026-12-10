@@ -6,6 +6,7 @@ pub mod encode;
 pub mod engine;
 pub mod library;
 pub mod playlist;
+pub mod voice;
 
 use std::path::{Path, PathBuf};
 

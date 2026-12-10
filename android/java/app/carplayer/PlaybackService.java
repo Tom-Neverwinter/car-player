@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.SearchManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -16,6 +17,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaDescription;
 import android.media.MediaMetadata;
+import android.media.Rating;
 import android.media.browse.MediaBrowser.MediaItem;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -23,6 +25,8 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.service.media.MediaBrowserService;
 import android.util.Log;
 import java.util.ArrayList;
@@ -32,7 +36,7 @@ import java.util.List;
  *  with Like/Dislike as custom actions and embedded/folder album art) and a SQLite-backed browse tree for Android Auto.
  *  It forwards everything to the Rust CoreContext and mirrors the engine's status back. */
 public class PlaybackService extends MediaBrowserService {
-    static final String PLAY_ALL = "app.carplayer.PLAY_ALL", LIKE = "app.carplayer.LIKE", DISLIKE = "app.carplayer.DISLIKE";
+    static final String PLAY_ALL = "app.carplayer.PLAY_ALL", PLAY_SEARCH = "app.carplayer.PLAY_SEARCH", LIKE = "app.carplayer.LIKE", DISLIKE = "app.carplayer.DISLIKE";
     private static final String TAG = "Snowbeat", CHANNEL = "playback", ROOT = "root", SHUFFLE = "shuffle";
 
     private MediaSession session;
@@ -42,6 +46,10 @@ public class PlaybackService extends MediaBrowserService {
     private boolean foreground, resumeOnGain, noisyOn, hasFocus, lastAutoHideNav = true;
     private volatile boolean pauseOnNoisy = true;
     private int state;
+    private long lastPos, lastPosAt, lastQueueId = -1;
+    private boolean showingError;
+    /** From onPrepareFromSearch: {voice id, what was asked for}, played by the next onPlay. */
+    private String[] preparedSearch;
     private String artPath = "", lastTrackPath = "";
     private Bitmap artBitmap;
 
@@ -68,6 +76,7 @@ public class PlaybackService extends MediaBrowserService {
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW));
         session = new MediaSession(this, TAG);
         session.setCallback(new Callback());
+        session.setRatingType(Rating.RATING_THUMB_UP_DOWN); // "thumbs up" by voice, next to the custom actions
         session.setSessionActivity(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
         session.setPlaybackState(playbackState(PlaybackState.STATE_NONE, 0, -1));
         session.setActive(true);
@@ -191,6 +200,7 @@ public class PlaybackService extends MediaBrowserService {
             .putString(MediaMetadata.METADATA_KEY_ARTIST, f[7])
             .putString(MediaMetadata.METADATA_KEY_ALBUM, f[8])
             .putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
+        if ("1".equals(f[10])) mb.putRating(MediaMetadata.METADATA_KEY_USER_RATING, Rating.newThumbRating(true));
         if (bmp != null) {
             mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmp);
             mb.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, bmp);
@@ -201,6 +211,10 @@ public class PlaybackService extends MediaBrowserService {
         }
         session.setMetadata(mb.build());
         long qLenActive = idx >= 0 ? idx : -1;
+        lastPos = pos;
+        lastPosAt = SystemClock.elapsedRealtime();
+        lastQueueId = qLenActive;
+        showingError = false;
         session.setPlaybackState(playbackState(state, pos, qLenActive));
         if (!f[5].equals(lastTrackPath)) {
             lastTrackPath = f[5];
@@ -248,7 +262,8 @@ public class PlaybackService extends MediaBrowserService {
         PlaybackState.Builder b = new PlaybackState.Builder()
             .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
-                | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH)
+                | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH
+                | PlaybackState.ACTION_PREPARE_FROM_SEARCH | PlaybackState.ACTION_SET_RATING)
             .setState(st, pos, st == PlaybackState.STATE_PLAYING ? 1f : 0f)
             .addCustomAction(new PlaybackState.CustomAction.Builder(LIKE, "Like", R.drawable.thumb_up).build())
             .addCustomAction(new PlaybackState.CustomAction.Builder(DISLIKE, "Dislike", R.drawable.thumb_down).build());
@@ -285,11 +300,73 @@ public class PlaybackService extends MediaBrowserService {
 
     private boolean takeFocus() {
         hasFocus = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        if (!hasFocus) Log.w(TAG, "audio focus refused (AUDIOFOCUS_REQUEST_FAILED)");
         return hasFocus;
     }
 
+    /** Android 15+ grants audio focus only to a visible app or a foreground service: become one before asking. */
+    private void ensureForeground() {
+        if (foreground) return;
+        try {
+            startForegroundService(new Intent(this, PlaybackService.class));
+            startForeground(1, notification("", "Starting", null), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            foreground = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "foreground start refused: " + t.getMessage());
+        }
+    }
+
+    private boolean startAudio() {
+        ensureForeground();
+        return takeFocus();
+    }
+
+    /** The voice id the Rust library understands: focus, artist, album, title, genre and the spoken query. */
+    static String voiceId(String query, Bundle e) {
+        String[] f = {
+            e == null ? null : e.getString(MediaStore.EXTRA_MEDIA_FOCUS),
+            e == null ? null : e.getString(MediaStore.EXTRA_MEDIA_ARTIST),
+            e == null ? null : e.getString(MediaStore.EXTRA_MEDIA_ALBUM),
+            e == null ? null : e.getString(MediaStore.EXTRA_MEDIA_TITLE),
+            e == null ? null : e.getString(MediaStore.EXTRA_MEDIA_GENRE),
+            query
+        };
+        StringBuilder b = new StringBuilder("voice");
+        for (String v : f) b.append('\u001f').append(v == null ? "" : v.replace('\u001f', ' ').replace('\u001e', ' '));
+        return b.toString();
+    }
+
+    private void playSearch(String id, String asked) {
+        if (!startAudio()) return;
+        session.setPlaybackState(playbackState(PlaybackState.STATE_CONNECTING, 0, -1));
+        new Thread(() -> {
+            if (!Native.playItem(id)) main.post(() -> showNotFound(asked));
+        }, "search").start();
+    }
+
+    /** Android Auto and Gemini read this message out; the old state comes back after a few seconds. */
+    private void showNotFound(String asked) {
+        String what = asked == null || asked.trim().isEmpty() ? "that" : "\u201c" + asked.trim() + "\u201d";
+        Log.w(TAG, "voice search found nothing for " + what);
+        showingError = true;
+        session.setPlaybackState(new PlaybackState.Builder(playbackState(state, lastPos, lastQueueId))
+            .setState(PlaybackState.STATE_ERROR, lastPos, 0f)
+            .setErrorMessage("Couldn't find " + what + " in your music")
+            .build());
+        if (state != PlaybackState.STATE_PLAYING && foreground) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            foreground = false;
+        }
+        main.postDelayed(() -> {
+            if (!showingError) return;
+            showingError = false;
+            long pos = lastPos + (state == PlaybackState.STATE_PLAYING ? SystemClock.elapsedRealtime() - lastPosAt : 0);
+            session.setPlaybackState(playbackState(state, pos, lastQueueId));
+        }, 5000);
+    }
+
     private void playNodeAsync(String nodeId) {
-        if (!takeFocus()) return;
+        if (!startAudio()) return;
         new Thread(() -> {
             if (!Native.playItem(nodeId)) {
                 Log.w(TAG, "nothing playable for " + nodeId);
@@ -299,10 +376,12 @@ public class PlaybackService extends MediaBrowserService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int id) {
-        if (intent != null && PLAY_ALL.equals(intent.getAction())) {
-            startForeground(1, notification("", "Starting", null), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-            foreground = true;
+        String action = intent == null ? null : intent.getAction();
+        if (PLAY_ALL.equals(action)) {
             playNodeAsync(SHUFFLE);
+        } else if (PLAY_SEARCH.equals(action)) {
+            String q = intent.getStringExtra(SearchManager.QUERY);
+            playSearch(voiceId(q, intent.getExtras()), q);
         }
         return START_NOT_STICKY;
     }
@@ -338,7 +417,13 @@ public class PlaybackService extends MediaBrowserService {
     private final class Callback extends MediaSession.Callback {
         @Override
         public void onPlay() {
-            if (!takeFocus()) return;
+            if (preparedSearch != null) {
+                String[] p = preparedSearch;
+                preparedSearch = null;
+                playSearch(p[0], p[1]);
+                return;
+            }
+            if (!startAudio()) return;
             if (state == PlaybackState.STATE_PAUSED) Native.cmd(Native.PLAY, 0);
             else playNodeAsync(SHUFFLE);
         }
@@ -350,13 +435,18 @@ public class PlaybackService extends MediaBrowserService {
 
         @Override
         public void onPlayFromSearch(String query, Bundle extras) {
-            if (!takeFocus()) return;
-            new Thread(() -> {
-                String q = query == null ? "" : query.trim();
-                if (q.isEmpty() || !Native.playItem("search\u001f" + q)) {
-                    Native.playItem(SHUFFLE);
-                }
-            }, "search").start();
+            preparedSearch = null;
+            playSearch(voiceId(query, extras), query);
+        }
+
+        @Override
+        public void onPrepareFromSearch(String query, Bundle extras) {
+            preparedSearch = new String[] {voiceId(query, extras), query};
+        }
+
+        @Override
+        public void onSetRating(Rating r) {
+            if (r != null && r.isRated() && r.getRatingStyle() == Rating.RATING_THUMB_UP_DOWN) Native.rate(r.isThumbUp() ? 1 : -1);
         }
 
         @Override
@@ -381,7 +471,7 @@ public class PlaybackService extends MediaBrowserService {
 
         @Override
         public void onSkipToQueueItem(long id) {
-            if (!takeFocus()) return;
+            if (!startAudio()) return;
             Native.cmd(Native.JUMP, id);
         }
 

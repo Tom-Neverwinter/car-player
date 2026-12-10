@@ -112,6 +112,12 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert_eq!(found[0].1, "Tone C");
     let path_c = found[0].0.clone();
 
+    // Voice search: "play Tone C" plays that song first, then the rest; an unknown name plays nothing
+    let voice = lib.play_at(&format!("voice{SEP}{SEP}{SEP}{SEP}{SEP}{SEP}tone c"), jul_15_2026).unwrap().unwrap();
+    assert_eq!(voice.paths[0].to_str().unwrap(), path_c);
+    assert_eq!(voice.paths.len(), 3);
+    assert!(lib.play_at(&format!("voice{SEP}{SEP}{SEP}{SEP}{SEP}{SEP}no such song"), jul_15_2026).unwrap().is_none());
+
     // Like -> Car Keepers
     let st = lib.rate_at(&path_c, 1, jul_15_2026).unwrap();
     assert_eq!(st.likes, 1);

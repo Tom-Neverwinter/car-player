@@ -7,6 +7,8 @@ import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
+import android.window.OnBackInvokedDispatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -21,6 +23,9 @@ public class MainActivity extends NativeActivity {
         Manifest.permission.POST_NOTIFICATIONS
     };
 
+    /** A voice-search intent, run in onResume: services may only start once the activity is visible. */
+    private Intent pendingSearch;
+
     private static volatile WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
 
     @Override
@@ -28,11 +33,14 @@ public class MainActivity extends NativeActivity {
         activeInstance = new WeakReference<>(this);
         String music = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getPath();
         Native.init(getFilesDir().getPath(), music);
-        // Ensure PlaybackService is created while the Activity is visible so MediaSession and status watcher are live.
-        startService(new Intent(this, PlaybackService.class));
         super.onCreate(b);
 
         setupInsetsAndBars();
+        // targetSdk 36 gets no onBackPressed or BACK key (predictive back): ask the UI, else keep playing in the background
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {
+            if (!Native.back()) moveTaskToBack(true);
+        });
+        pendingSearch = getIntent();
 
         for (String p : PERMS) {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
@@ -86,6 +94,14 @@ public class MainActivity extends NativeActivity {
         super.onResume();
         activeInstance = new WeakReference<>(this);
         applyNavMode(Native.isAutoHideNav());
+        // created while the phone was locked, onCreate counts as background (BackgroundServiceStartNotAllowedException)
+        try {
+            startService(new Intent(this, PlaybackService.class)); // MediaSession and status watcher live
+        } catch (IllegalStateException e) {
+            android.util.Log.w("Snowbeat", "service start deferred: " + e.getMessage());
+        }
+        forwardVoiceSearch(pendingSearch);
+        pendingSearch = null;
     }
 
     @Override
@@ -100,9 +116,17 @@ public class MainActivity extends NativeActivity {
     }
 
     @Override
-    @SuppressWarnings("deprecation")
-    public void onBackPressed() {
-        // Keep the GL surface and background playback intact instead of tearing down NativeActivity on Back.
-        moveTaskToBack(true);
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        pendingSearch = i; // onResume follows
+    }
+
+    /** "Play X on Snowbeat" from Gemini/Assistant on the phone arrives here; the service does the search. */
+    private void forwardVoiceSearch(Intent i) {
+        if (i == null || !MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH.equals(i.getAction())) return;
+        Intent s = new Intent(this, PlaybackService.class).setAction(PlaybackService.PLAY_SEARCH);
+        if (i.getExtras() != null) s.putExtras(i.getExtras());
+        startForegroundService(s);
+        setIntent(new Intent(this, MainActivity.class)); // a recreated activity must not search again
     }
 }

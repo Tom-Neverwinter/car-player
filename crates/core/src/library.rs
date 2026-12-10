@@ -4,7 +4,8 @@
 //!
 //! Browse nodes are strings so Android Auto and the phone/desktop UI can hand them back:
 //! `keepers`, `quiet`, `season`, `review`, `artists`, `albums`, `genres`, `folders`, `recent`, `all`,
-//! `artist␟<name>`, `album␟<artist>␟<album>`, `genre␟<g>`, `folder␟<dir>`, `search␟<query>`.
+//! `artist␟<name>`, `album␟<artist>␟<album>`, `genre␟<g>`, `folder␟<dir>`, `search␟<query>`,
+//! and (play only) `voice␟<focus>␟<artist>␟<album>␟<title>␟<genre>␟<text>` from Android's voice search.
 //! A track's id is `<node>␞<path>`: playing it queues that node's tracks from that one.
 
 use std::collections::HashMap;
@@ -1004,6 +1005,9 @@ impl Library {
     }
 
     pub fn play_at(&self, id: &str, now: i64) -> Result<Option<Play>, String> {
+        if let Some(q) = id.strip_prefix("voice").and_then(|r| r.strip_prefix(SEP)) {
+            return self.voice_play(&crate::voice::Query::parse(q), now);
+        }
         let (node, path) = id.split_once(TRACK).unwrap_or((id, ""));
         let mut paths: Vec<PathBuf> = self.tracks_at(node, now)?.into_iter().map(|t| PathBuf::from(t.0)).collect();
         if paths.is_empty() && node == "shuffle" {
@@ -1015,6 +1019,48 @@ impl Library {
         }
         let index = paths.iter().position(|p| p.as_os_str() == path).unwrap_or(0);
         Ok(Some(Play { paths, index, shuffle: node == "shuffle", album: node.starts_with("album") }))
+    }
+
+    /// A voice request: an asked-for song plays first and the shuffled rotation follows it; an album plays in order;
+    /// an artist or genre shuffles. Cooldowns don't hide what was asked for by name. `None` when nothing matches.
+    fn voice_play(&self, q: &crate::voice::Query, now: i64) -> Result<Option<Play>, String> {
+        use crate::voice::{Pick, Row, pick};
+        if q.is_empty() {
+            return self.play_at("shuffle", now);
+        }
+        let mut paths = Vec::new();
+        let mut rows = Vec::new();
+        let sql = format!(
+            "SELECT t.path, t.title, t.artist, t.album, t.album_artist, t.genre FROM tracks t ORDER BY {WHO} COLLATE NOCASE, t.album COLLATE NOCASE, t.disc, t.track, t.path"
+        );
+        let mut st = self.db.prepare(&sql).map_err(|e| e.to_string())?;
+        let mut it = st.query([]).map_err(|e| e.to_string())?;
+        while let Some(r) = it.next().map_err(|e| e.to_string())? {
+            paths.push(PathBuf::from(r.get::<_, String>(0).map_err(|e| e.to_string())?));
+            let g = |i| r.get::<_, String>(i).map_err(|e| e.to_string());
+            rows.push(Row { title: g(1)?, artist: g(2)?, album: g(3)?, album_artist: g(4)?, genre: g(5)? });
+        }
+        let lists: Vec<(String, String)> = {
+            let mut st = self.db.prepare("SELECT path, name FROM playlists ORDER BY name").map_err(|e| e.to_string())?;
+            let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+            it.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        let names: Vec<String> = lists.iter().map(|l| l.1.clone()).collect();
+        Ok(match pick(&rows, &names, q) {
+            Pick::Nothing => None,
+            Pick::Playlist(j) => return self.play_at(&format!("playlist{SEP}{}", lists[j].0), now),
+            Pick::Tracks { rows, shuffle, album } => {
+                Some(Play { paths: rows.into_iter().map(|i| paths[i].clone()).collect(), index: 0, shuffle, album })
+            }
+            Pick::Song(i) => {
+                let song = paths[i].clone();
+                let mut rest: Vec<PathBuf> =
+                    self.tracks_at("shuffle", now)?.into_iter().map(|t| PathBuf::from(t.0)).filter(|p| *p != song).collect();
+                crate::shuffle(&mut rest);
+                rest.insert(0, song);
+                Some(Play { paths: rest, index: 0, shuffle: false, album: false })
+            }
+        })
     }
 
     pub fn count(&self) -> Result<i64, String> {

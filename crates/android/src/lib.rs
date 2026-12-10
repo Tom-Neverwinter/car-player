@@ -263,6 +263,12 @@ mod jni_glue {
         core().auto_hide_nav.load(Ordering::Relaxed)
     }
 
+    /// `boolean back()`: Android Back; true if the UI steps back, false if the activity should go to the background.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_back<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) -> jboolean {
+        core().request_back()
+    }
+
     /// Entry point invoked by `android.app.NativeActivity` (`MainActivity`) to run the Rust `egui` UI.
     #[unsafe(no_mangle)]
     pub fn android_main(app: AndroidApp) {

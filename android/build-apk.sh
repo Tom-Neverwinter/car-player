@@ -25,13 +25,15 @@ cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR=targets/android
 # minSdk 34 / targetSdk 36: 16 KB page-size ELF segment alignment + uncompressed 16 KB ZIP alignment
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android34-clang.cmd"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+# common-page-size too: without it NDK 27's lld ends GNU_RELRO on a 4 KB boundary, which Play rejects
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
 export CC_aarch64_linux_android="$BIN/aarch64-linux-android34-clang.cmd"
 export AR_aarch64_linux_android="$BIN/llvm-ar.exe"
 cargo build --release --target $T -p player-android
 W=targets/android/apk; rm -rf $W; mkdir -p $W/lib $W/gen $W/classes $W/dex android/out
 "$BIN/llvm-strip" -o $W/lib/libplayer_android.so targets/android/$T/release/libplayer_android.so
-"$BIN/llvm-readelf" -l $W/lib/libplayer_android.so | grep LOAD
+# Play's 16 KB rule: every LOAD aligned to 16 KB and GNU_RELRO ending on a 16 KB boundary, else stop here
+"$BIN/llvm-readelf" -lW $W/lib/libplayer_android.so | python -I android/check-16k.py
 # resources (drawables for Like/Dislike, the Android Auto declaration) and the R class the Java code uses
 "$BT/aapt2.exe" compile --dir android/res -o $W/res.zip
 "$BT/aapt2.exe" link -o $W/base.apk --manifest android/AndroidManifest.xml -I "$JAR" --java $W/gen --debug-mode $W/res.zip

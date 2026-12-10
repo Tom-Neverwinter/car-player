@@ -29,4 +29,6 @@ final class Native {
     static native void setSystemInsets(int topPx, int bottomPx);
     /** Whether the user enabled auto-hiding the bottom Android navigation bar (immersive transient swipe). */
     static native boolean isAutoHideNav();
+    /** Android Back: true if the UI steps back itself, false if the activity should go to the background. */
+    static native boolean back();
 }

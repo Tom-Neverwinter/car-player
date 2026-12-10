@@ -165,7 +165,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Android Auto media app** with a browse tree ✅ (DHU test still to do) *(Plan)*
 - [x] **Steering-wheel next/prev/play** (via the media session) ✅
 - [x] **Voice: "play music on Car Player"** ✅ (shuffles all for now)
-- [ ] **Voice search for a song, artist or album** ("play Skyfall on Car Player") *(BP "Voice Play")*
+- [x] **Voice search for a song, artist or album** ("play Skyfall on Car Player") ✅ *(BP "Voice Play")*
 - [x] **Bluetooth gesture fallback** (double-tap = 👍, next twice = 👎, prev→next = undo) 📋 *(Plan)*
 - [ ] **Headset button presses**: double/triple for next/previous, long press *(PA, BP)*
 - [ ] **Long-press volume keys to change track** *(PA)*
@@ -226,10 +226,10 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Loading custom native libraries** *(PA)*
 
 ## 16. Android platform (Google changes, 2024–2026)
-- [ ] **Predictive back breaks Back on Android 16+** (`onBackPressed` is never called at targetSdk 36): use `OnBackInvokedCallback` and forward Back to egui *(Google)*
+- [x] ✅ **Predictive back breaks Back on Android 16+** (`onBackPressed` is never called at targetSdk 36): use `OnBackInvokedCallback` and forward Back to egui *(Google)*
 - [ ] **Android 17 background-audio hardening**: start playback only from a user action or with the foreground service running; test with `cmd audio set-enable-hardening throw` *(Google)*
-- [ ] **Start the foreground service before requesting audio focus** on every path (Android Auto starting playback in the background) *(Google)*
-- [ ] **16 KB page size: check the GNU_RELRO alignment** in `build-apk.sh` and smoke-test the Pixel in 16 KB mode *(Google)*
+- [x] ✅ **Start the foreground service before requesting audio focus** on every path (Android Auto starting playback in the background) *(Google)*
+- [x] ✅ **16 KB page size: check the GNU_RELRO alignment** in `build-apk.sh` and smoke-test the Pixel in 16 KB mode *(Google)*
 - [ ] **targetSdk 37 prep**: `ACCESS_LOCAL_NETWORK` permission for Kodi/Home Assistant; no `System.load` from writable paths *(Google)*
 - [ ] **Sideloading under developer verification (2027)**: keep ADB installs or register a free limited-distribution package *(Google)*
 - [ ] **Gemini/Assistant voice (Android Auto VC-1)**: `MEDIA_PLAY_FROM_SEARCH` intent filter, `onPrepareFromSearch`, artist/album/title extras, connecting/error states *(Google)*

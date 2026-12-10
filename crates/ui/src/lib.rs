@@ -45,6 +45,10 @@ pub struct CoreContext {
     pub sys_bottom_px: AtomicU32,
     pub initial_settings: Mutex<std::collections::HashMap<String, String>>,
     pub db_rev: AtomicU64,
+    /// Android Back (predictive back gives no key event): the UI can step back itself; one is waiting.
+    pub ui_can_back: AtomicBool,
+    pub back_pending: AtomicBool,
+    ui_ctx: Mutex<Option<egui::Context>>,
     on_play_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -121,6 +125,9 @@ impl CoreContext {
             sys_bottom_px: AtomicU32::new(0),
             initial_settings: Mutex::new(settings),
             db_rev: AtomicU64::new(1),
+            ui_can_back: AtomicBool::new(false),
+            back_pending: AtomicBool::new(false),
+            ui_ctx: Mutex::new(None),
             on_play_hook: Mutex::new(None),
         });
 
@@ -265,6 +272,18 @@ impl CoreContext {
                 me.converting.store(false, Ordering::SeqCst);
             })
             .ok();
+    }
+
+    /// Android Back: true if the UI steps back itself, false if the app should go to the background.
+    pub fn request_back(&self) -> bool {
+        if !self.ui_can_back.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.back_pending.store(true, Ordering::Relaxed);
+        if let Some(c) = self.ui_ctx.lock().unwrap().as_ref() {
+            c.request_repaint();
+        }
+        true
     }
 
     pub fn play_item(&self, id: &str) -> Result<bool, String> {
@@ -1958,7 +1977,7 @@ impl PlayerApp {
         }).inner;
 
         // Detect normal finger/wheel scrolling and update the floating big-letter indicator (`A`, `B`, `C`...)
-        let cur_scroll_y = scroll_out.state.offset.y;
+        let cur_scroll_y = scroll_out.state.unclamped_offset().y;
         let top_slot = alpha_slot(&self.cached_items[first_visible_idx].title);
         if self.lib_scroll_tracked_node != cur_node {
             self.lib_scroll_tracked_node = cur_node.clone();
@@ -3009,9 +3028,12 @@ impl eframe::App for PlayerApp {
         let ctx = ui.ctx().clone();
         self.sync_theme(&ctx);
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        self.core.ui_ctx.lock().unwrap().get_or_insert_with(|| ctx.clone());
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || self.core.back_pending.swap(false, Ordering::Relaxed) {
             let _ = self.handle_back();
         }
+        // handle_back only declines on Now Playing; a tab change later in this frame repaints, refreshing this
+        self.core.ui_can_back.store(self.tab != Tab::Playing, Ordering::Relaxed);
 
         let status = self.core.engine.status();
         self.sync_caches(&ctx, &status);
