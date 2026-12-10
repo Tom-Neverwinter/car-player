@@ -278,6 +278,8 @@ fn engine_plays_a_queue_through_to_the_end() {
     assert_eq!(seen, [0, 1, 2]);
     // 3 s of audio, plus the stream startups; well under the 6 s it would take with a stall
     assert!(took > Duration::from_millis(2800) && took < Duration::from_secs(5), "{took:?}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(e.status().queue_ended, 1, "running off the end is reported once");
 }
 
 #[test]
@@ -404,6 +406,7 @@ fn engine_sleep_timer_end_of_track_stops_there() {
         }
     };
     assert!(!s.stop_after_current, "used up by the stop");
+    assert_eq!(s.queue_ended, 0, "a sleep-timer stop is not the queue running out");
 }
 
 /// 0.5 s silence, 0.5 s tone, 0.5 s silence: with skip silence on only the tone plays.

@@ -167,10 +167,19 @@ impl CoreContext {
     fn save_session_loop(&self) {
         let queue_file = self.queue_file();
         let (mut seq, mut queue_seq, mut path, mut state) = (0, u64::MAX, String::new(), State::Stopped);
+        let mut queue_ended = self.engine.status().queue_ended;
         let mut saved_at = Instant::now();
         loop {
             let st = self.engine.wait(seq, Duration::from_secs(10));
             seq = st.seq;
+            if st.queue_ended != queue_ended {
+                queue_ended = st.queue_ended;
+                // what to do when the queue runs out: stop (default), or keep going with a shuffle
+                let next = self.open_lib().ok().and_then(|l| l.get_setting("queue_end"));
+                if let Some(id @ ("shuffle" | "shuffle_albums")) = next.as_deref() {
+                    let _ = self.play_item(id);
+                }
+            }
             let due = st.path != path || st.state != state || (st.state == State::Playing && saved_at.elapsed() >= Duration::from_secs(10));
             if st.state != state
                 && let Some(c) = self.ui_ctx.lock().unwrap().as_ref()
@@ -2806,6 +2815,15 @@ impl PlayerApp {
                     self.core.engine.set_mono(self.mono);
                     self.save_setting("mono", if self.mono { "1" } else { "0" });
                 }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("At the end of the queue:").size(13.0).color(p.text_secondary));
+                    let cur = self.ensure_lib().and_then(|l| l.get_setting("queue_end")).unwrap_or_default();
+                    for (v, lbl) in [("stop", "Stop"), ("shuffle", "Shuffle all songs"), ("shuffle_albums", "Shuffle albums")] {
+                        if ui.selectable_label(cur == v || (cur.is_empty() && v == "stop"), lbl).clicked() {
+                            self.save_setting("queue_end", v);
+                        }
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Silence between tracks:").size(13.0).color(p.text_secondary));
                     for (ms, lbl) in [(0u32, "Off"), (1000, "1 s"), (2000, "2 s"), (3000, "3 s"), (5000, "5 s")] {

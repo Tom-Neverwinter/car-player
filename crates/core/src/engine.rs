@@ -115,6 +115,8 @@ pub struct Status {
     pub untagged_db: f32,
     /// Silence added between tracks, ms.
     pub gap_ms: u32,
+    /// Bumped each time playback runs off the end of the queue (not a sleep-timer stop).
+    pub queue_ended: u64,
     pub gapless: bool,
     pub skip_silence: bool,
     /// Sleep timer "end of track": stop when the current track ends.
@@ -218,6 +220,7 @@ impl Default for Shared {
                 preamp_db: 0.0,
                 untagged_db: 0.0,
                 gap_ms: 0,
+                queue_ended: 0,
                 gapless: true,
                 skip_silence: false,
                 stop_after_current: false,
@@ -1144,7 +1147,14 @@ impl Run {
             if let Some(next_i) = self.next_auto_index(self.dec_index) {
                 self.start(next_i);
             } else {
+                let ran_out = !self.stop_after_current;
                 self.stop(String::new());
+                if ran_out {
+                    let mut s = self.sh.status.lock().unwrap();
+                    s.queue_ended += 1;
+                    s.seq += 1;
+                    self.sh.cv.notify_all();
+                }
             }
         }
     }
