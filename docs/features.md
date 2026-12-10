@@ -18,7 +18,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Start page**: the page shown when the app opens *(BP)* · UI
 - [ ] **XMB-style "big mode"** (PSP: one axis for categories, one for items) *(Plan)* · UI
 - [x] ✅ **Landscape layout** and a screen-rotation lock *(PA, BP)* · UI
-- [ ] **Multi-select** in lists (play, queue, add to playlist, delete) *(BP)* · UI
+- [x] ✅ **Multi-select** in lists (play, queue, add to playlist, delete) *(BP)* · UI
 - [x] ✅ **Fast A–Z scroller**, localized *(PA, BP)* · UI
 - [x] ✅ **Search** across tracks, albums and artists, with category filters *(PA, BP)* · UI
 - [x] ✅ **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI

@@ -1207,6 +1207,9 @@ pub struct PlayerApp {
     pl_confirm_delete: Option<String>,
     /// Files waiting for "Delete?" (platforms without their own confirmation).
     confirm_delete: Option<Vec<String>>,
+    /// Multi-select: the songs picked (paths) and the list they were picked in.
+    selected: Vec<String>,
+    selected_node: String,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -1390,6 +1393,8 @@ impl PlayerApp {
             pl_dialog: None,
             pl_confirm_delete: None,
             confirm_delete: None,
+            selected: Vec::new(),
+            selected_node: String::new(),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -1508,6 +1513,10 @@ impl PlayerApp {
             return true;
         }
         if self.tab == Tab::Library {
+            if !self.selected.is_empty() {
+                self.selected.clear();
+                return true;
+            }
             if self.search_open {
                 self.search_open = false;
                 self.search_query.clear();
@@ -2213,6 +2222,64 @@ impl PlayerApp {
                 });
             }
         });
+    }
+
+    /// The bar over a list while songs are picked: play, queue, add to a playlist or delete them all at once.
+    fn draw_selection_bar(&mut self, ui: &mut Ui) {
+        let p = self.pal();
+        let n = self.selected.len();
+        let mut done = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{n} selected")).size(14.0).strong().color(p.text_primary));
+            if ui.button("Play").clicked() {
+                self.core.notify_user_play();
+                self.core.engine.send(Cmd::Queue(self.selected.iter().map(PathBuf::from).collect(), 0));
+                done = true;
+            }
+            if ui.button("Queue").on_hover_text("Add them to the end of the queue").clicked() {
+                self.core.notify_user_play();
+                for pt in &self.selected {
+                    self.core.engine.send(Cmd::Enqueue { path: PathBuf::from(pt), play_next: false });
+                }
+                self.show_toast(format!("Added {n} to the queue"), None);
+                done = true;
+            }
+            let pls = self.core.open_lib().map(|l| l.editable_playlists()).unwrap_or_default();
+            ui.add_enabled_ui(!pls.is_empty(), |ui| {
+                ui.menu_button("Add to playlist", |ui| {
+                    for (pl, name) in &pls {
+                        if ui.button(truncate_str(name, 30)).clicked() {
+                            let res = self.core.open_lib().and_then(|l| {
+                                self.selected.iter().try_for_each(|s| l.add_to_playlist(Path::new(pl), Path::new(s)))
+                            });
+                            match res {
+                                Ok(()) => self.show_toast(format!("Added {n} to {}", truncate_str(name, 30)), None),
+                                Err(e) => self.show_toast(format!("Could not add: {}", truncate_str(&e, 40)), None),
+                            }
+                            self.core.bump_rev();
+                            done = true;
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if ui.button("Delete…").clicked() {
+                let paths = std::mem::take(&mut self.selected);
+                self.ask_delete(paths);
+            }
+            if ui.button("All").on_hover_text("Select every song in this list").clicked() {
+                let all: Vec<String> =
+                    self.cached_items.iter().filter(|it| it.playable).filter_map(|it| it.id.split_once(TRACK).map(|(_, pt)| pt.to_string())).collect();
+                self.selected = all;
+            }
+            if ui.button("✕").on_hover_text("Stop selecting").clicked() {
+                done = true;
+            }
+        });
+        ui.add_space(4.0);
+        if done {
+            self.selected.clear();
+        }
     }
 
     /// Deletes files: Android shows its own confirmation; elsewhere the app asks first.
@@ -3711,6 +3778,13 @@ impl PlayerApp {
         let show_thumb = !show_az_rail && total_rows >= 40;
         let rail_w = if show_az_rail || show_thumb { 24.0 } else { 0.0 };
 
+        if self.selected_node != cur_node {
+            self.selected.clear();
+        }
+        if !self.selected.is_empty() {
+            self.draw_selection_bar(ui);
+        }
+
         let outer_rect = ui.available_rect_before_wrap();
         let rail_rect = Rect::from_min_max(
             Pos2::new((outer_rect.right() - rail_w).max(outer_rect.left()), outer_rect.top()),
@@ -3765,6 +3839,8 @@ impl PlayerApp {
         let mut pl_edit: Option<(usize, i32)> = None;
         let mut delete_path: Option<String> = None;
         let mut first_visible_idx: usize = 0;
+        let mut toggle_sel: Option<String> = None;
+        let selecting = !self.selected.is_empty();
 
         let list_rect = Rect::from_min_size(outer_rect.min, Vec2::new(list_w, outer_rect.height()));
         let scroll_out = ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
@@ -3796,6 +3872,10 @@ impl PlayerApp {
                     let (row_rect, row_resp) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::click());
                     let rp = ui.painter();
 
+                    let is_sel = selecting && !item_path.is_empty() && self.selected.iter().any(|s| s == item_path);
+                    if is_sel {
+                        rp.rect_filled(row_rect, 0.0, with_alpha(ice, 46));
+                    }
                     if is_playing {
                         rp.rect_filled(row_rect, 0.0, with_alpha(ice, 18));
                         rp.rect_filled(
@@ -3891,7 +3971,12 @@ impl PlayerApp {
                         && (row_resp.long_touched() || row_resp.secondary_clicked())
                         && ui.ctx().input(|i| i.pointer.interact_pos()).is_some_and(|pt| action_rect.contains(pt));
                     let bookmark_id = item.id.strip_prefix("bm\u{1f}").and_then(|n| n.parse::<i64>().ok());
-                    if held_on_action && item.playable && !item_path.is_empty() && !is_hidden_view {
+                    let can_select = item.playable && !item_path.is_empty() && edit_pl.is_none() && cur_node != "duplicates" && bookmark_id.is_none();
+                    if can_select && selecting && row_resp.clicked() {
+                        toggle_sel = Some(item_path.to_string());
+                    } else if can_select && !held_on_action && (row_resp.long_touched() || row_resp.secondary_clicked()) {
+                        toggle_sel = Some(item_path.to_string()); // long-press starts picking several songs
+                    } else if held_on_action && item.playable && !item_path.is_empty() && !is_hidden_view {
                         enqueue_path = Some((item_path.to_string(), false));
                     } else if bookmark_id.is_some() && (row_resp.long_touched() || row_resp.secondary_clicked()) {
                         delete_bookmark = bookmark_id; // long-press removes a bookmark
@@ -4043,6 +4128,15 @@ impl PlayerApp {
         }
         if let Some(path) = delete_path {
             self.ask_delete(vec![path]);
+        }
+        if let Some(pt) = toggle_sel {
+            self.selected_node = cur_node.clone();
+            match self.selected.iter().position(|s| *s == pt) {
+                Some(i) => {
+                    self.selected.remove(i);
+                }
+                None => self.selected.push(pt),
+            }
         }
         if let Some(id) = delete_bookmark
             && let Ok(lib) = self.core.open_lib()
