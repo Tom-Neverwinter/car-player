@@ -258,7 +258,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Android Auto custom browse actions** (Play next, Add to Car Keepers on list items) *(Research)*
 - [ ] **Android Auto configurable tabs/rows and A–Z splits** for long lists *(Research)*
 - [x] ✅ **Spoken track announcements** on track change *(Research)*
-- [x] ✅ **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI
+- [ ] **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI — enhanced LRC done; TTML and SYLT not yet
 - [ ] **Waveform seekbar** *(Research)* · UI
 - [x] ✅ **Crossfeed** for headphones *(Research)*
 - [ ] **Per-track volume/speed/EQ offsets** *(Research)*
