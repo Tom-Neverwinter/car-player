@@ -131,6 +131,15 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert!(!unknown(&lib));
     lib.set_setting("hide_unknown", "0").unwrap();
 
+    // Hide small groups: every fixture artist has 1 or 2 songs, so a 3-song minimum empties the list
+    assert!(!lib.children("artists").unwrap().is_empty());
+    lib.set_setting("min_group_songs", "3").unwrap();
+    assert!(lib.children("artists").unwrap().is_empty());
+    lib.set_setting("min_group_songs", "0").unwrap();
+    // Recently added albums open to their songs
+    let recent_albums = lib.children("recent_albums").unwrap();
+    assert!(!recent_albums.is_empty() && recent_albums.iter().all(|a| !lib.tracks(&a.id).unwrap().is_empty()));
+
     // Never played, then Years
     assert_eq!(lib.tracks_at("never", jul_15_2026).unwrap().len(), 3);
     let years = lib.children("years").unwrap();

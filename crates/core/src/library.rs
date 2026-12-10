@@ -810,6 +810,8 @@ impl Library {
         let dir = |id: &str, title: &str, sub: &str| Item { id: id.into(), title: title.into(), subtitle: sub.into(), playable: false };
         let (kind, rest) = node.split_once(SEP).unwrap_or((node, ""));
         let hide_unknown = self.get_setting("hide_unknown").is_some_and(|v| v == "1");
+        // "Hide small artists/albums/genres": fewer songs than this and the entry is left out
+        let min_songs = self.get_setting("min_group_songs").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
         let list = |sql: &str, kind: &str, args: &[&str]| -> Result<Vec<Item>, String> {
             let mut q = self.db.prepare(sql).map_err(|e| e.to_string())?;
             let rows = q
@@ -821,8 +823,8 @@ impl Library {
             let mut out = Vec::new();
             for row in rows {
                 let (a, b, n) = row.map_err(|e| e.to_string())?;
-                if hide_unknown && a.is_empty() && matches!(kind, "artist" | "album" | "genre") {
-                    continue; // the "Unknown Artist/Album/Genre" entry
+                if matches!(kind, "artist" | "album" | "genre") && ((hide_unknown && a.is_empty()) || n < min_songs) {
+                    continue; // the "Unknown Artist/Album/Genre" entry, or a small one
                 }
                 let songs = format!("{n} song{}", if n == 1 { "" } else { "s" });
                 out.push(match kind {
@@ -945,6 +947,7 @@ impl Library {
                     out
                 }
             }
+            "recent_albums" => list(&format!("{albums} GROUP BY t.album, w ORDER BY MAX(t.mtime) DESC LIMIT 100"), "album", &[])?,
             "years" => list("SELECT CAST(t.year AS TEXT), '', COUNT(*) FROM tracks t WHERE t.year > 0 GROUP BY t.year ORDER BY t.year DESC", "year", &[])?,
             "genres" => list("SELECT t.genre, '', COUNT(*) FROM tracks t GROUP BY t.genre ORDER BY t.genre = '', t.genre COLLATE NOCASE", "genre", &[])?,
             // folders named by their path under the music root, so "Disc 1" folders stay distinguishable
@@ -1015,7 +1018,8 @@ impl Library {
             "artist" | "artist_all" => (format!("{WHO} = ?1"), format!("t.year, t.album, {in_album}"), vec![rest.into()]),
             "genre" => ("t.genre = ?1".into(), format!("{WHO}, t.album, {in_album}"), vec![rest.into()]),
             "folder" => ("t.folder = ?1".into(), "t.path".into(), vec![rest.into()]),
-            "recent" => (active_rotation, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
+            // newly added songs show even while they're cooling down after a skip
+            "recent" => (season_only, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
             "shuffle" => (active_rotation, format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![]),
             "all" => (
                 season_only,

@@ -866,6 +866,12 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
+                    id: "recent_albums".into(),
+                    title: "Recently Added Albums".into(),
+                    subtitle: "Newest first".into(),
+                    playable: false,
+                },
+                Item {
                     id: "never".into(),
                     title: "Never Played".into(),
                     subtitle: "Not heard yet".into(),
@@ -2038,7 +2044,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "recent" | "played" | "most" | "never" | "years" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "recent" | "recent_albums" | "played" | "most" | "never" | "years" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {
@@ -2949,6 +2955,16 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Hide artists, albums and genres with fewer songs than:").size(13.0).color(p.text_secondary));
+                    let cur = self.ensure_lib().and_then(|l| l.get_setting("min_group_songs")).unwrap_or_default();
+                    for (n, lbl) in [("0", "Off"), ("2", "2"), ("3", "3"), ("5", "5")] {
+                        if ui.selectable_label(cur == n || (cur.is_empty() && n == "0"), lbl).clicked() {
+                            self.save_setting("min_group_songs", n);
+                            self.core.bump_rev();
+                        }
+                    }
+                });
                 let mut hide = self.ensure_lib().and_then(|l| l.get_setting("hide_unknown")).is_some_and(|v| v == "1");
                 if ui.checkbox(&mut hide, "Hide \"Unknown\" artist, album and genre entries").changed() {
                     self.save_setting("hide_unknown", if hide { "1" } else { "0" });

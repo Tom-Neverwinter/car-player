@@ -100,7 +100,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Album artist** used for grouping *(PA, BP)*
 - [ ] **Merge albums with the same title** *(BP)*
 - [x] ✅ **Hide "Unknown" artist/album** *(PA, BP)*
-- [ ] **Hide small albums/artists/genres** *(BP)*
+- [x] ✅ **Hide small albums/artists/genres** *(BP)*
 - [x] ✅ **Sort ignoring "The"** *(PA)*
 - [ ] **Filename as title** when there's no tag (✅ built as a fallback) *(PA, BP)*
 - [ ] **Tag text encoding** option for old non-UTF-8 files *(PA)*
@@ -114,7 +114,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Years** *(PA, BP)*
 - [ ] **Folders**, flat and as a hierarchy *(PA, BP)*
 - [x] ✅ **All tracks** *(PA, BP)*
-- [ ] **Recently added** (tracks and albums) *(PA, BP)*
+- [x] ✅ **Recently added** (tracks and albums) *(PA, BP)*
 - [x] ✅ **Recently played** *(BP)*
 - [ ] **Most played** (all time / this month) *(PA, BP)*
 - [x] ✅ **Never played** *(BP)*
