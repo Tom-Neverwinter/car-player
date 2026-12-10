@@ -280,6 +280,42 @@ mod jni_glue {
         core().files_deleted(n.max(0) as usize);
     }
 
+    /// `String backupSnapshot()`: a fresh copy of the library to save; "" if it failed.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_backupSnapshot<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>) -> JObject<'a> {
+        env.with_env(|env| -> Result<JObject<'a>, Error> {
+            let p = core().backup_snapshot().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            Ok(env.new_string(p)?.into())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// `void stageRestore(String path)`: checks a picked backup and stages it for the next start; tells the user.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_stageRestore<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, path: JString<'a>) {
+        env.with_env(|env| -> Result<(), Error> {
+            let p = path.try_to_string(env)?;
+            let msg = match core().stage_restore(std::path::Path::new(&p)) {
+                Ok(()) => "Backup loaded: close and reopen Snowbeat to finish restoring".to_string(),
+                Err(e) => format!("Could not restore: {e}"),
+            };
+            let _ = std::fs::remove_file(&p);
+            core().notify(msg);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// `void notice(String text)`: a toast in the UI.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_notice<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, text: JString<'a>) {
+        env.with_env(|env| -> Result<(), Error> {
+            core().notify(text.try_to_string(env)?);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `boolean back()`: Android Back; true if the UI steps back, false if the activity should go to the background.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_back<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) -> jboolean {
@@ -301,18 +337,27 @@ mod jni_glue {
         }));
         // deleting goes through MainActivity.requestDelete (the system's confirmation for files the app didn't create)
         let (vm_ptr, act_ptr) = (app.vm_as_ptr() as usize, app.activity_as_ptr() as usize);
-        ctx.set_delete_hook(Arc::new(move |paths: Vec<String>| {
+        // calls `void <method>(String)` on MainActivity
+        let call = move |method: &'static str, arg: String| -> Result<(), Error> {
             // SAFETY: the VM and the activity's global ref live as long as the process / NativeActivity
             let vm = unsafe { jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) };
-            let res = vm.attach_current_thread(|env| -> Result<(), Error> {
+            vm.attach_current_thread(|env| -> Result<(), Error> {
                 let act = unsafe { JObject::from_raw(env, act_ptr as jni::sys::jobject) };
-                let s = env.new_string(paths.join("\n"))?;
-                env.call_method(&act, jni::jni_str!("requestDelete"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::objects::JValue::Object(&s)])?;
+                let s = env.new_string(arg)?;
+                let name = jni::strings::JNIString::from(method);
+                env.call_method(&act, &name, jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::objects::JValue::Object(&s)])?;
                 Ok(())
-            });
-            if let Err(e) = res {
+            })
+        };
+        ctx.set_delete_hook(Arc::new(move |paths: Vec<String>| {
+            if let Err(e) = call("requestDelete", paths.join("\n")) {
                 log(&format!("delete request failed: {e}"));
                 core().files_deleted(0);
+            }
+        }));
+        ctx.set_file_hook(Arc::new(move |mode: &str| {
+            if let Err(e) = call("pickBackupFile", mode.to_string()) {
+                log(&format!("backup picker failed: {e}"));
             }
         }));
         log("starting egui NativeActivity UI");

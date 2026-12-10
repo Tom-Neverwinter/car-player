@@ -353,6 +353,15 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     lib.delete_bookmark(id).unwrap();
     assert_eq!(lib.bookmarks(Some(&path_c)).len(), 1);
 
+    // Backup: a full copy that opens with the same data; other files are refused
+    let bak = std::env::temp_dir().join(format!("player-bak-{}.sqlite", std::process::id()));
+    lib.backup_to(&bak).unwrap();
+    Library::check_backup(&bak).unwrap();
+    assert_eq!(Library::open(&bak).unwrap().bookmarks(Some(&path_c)).len(), 1);
+    std::fs::write(&bak, b"not a database").unwrap();
+    assert!(Library::check_backup(&bak).is_err());
+    std::fs::remove_file(&bak).ok();
+
     // Start and end markers
     assert_eq!(lib.markers(&path_c), (0, 0));
     lib.set_markers(&path_c, 1500, 0).unwrap();

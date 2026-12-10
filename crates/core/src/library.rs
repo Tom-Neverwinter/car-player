@@ -207,6 +207,21 @@ pub fn detect_holiday(genre: &str, folder: &str, title: &str, album: &str) -> bo
 }
 
 impl Library {
+    /// Writes a consistent copy of the whole library (settings, stats, playlists index, bookmarks, markers) to `out`.
+    pub fn backup_to(&self, out: &Path) -> Result<(), String> {
+        let _ = std::fs::remove_file(out);
+        self.db.execute("VACUUM INTO ?1", [out.to_string_lossy()]).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Checks that `path` is a Snowbeat library (a backup to restore), without changing it.
+    pub fn check_backup(path: &Path) -> Result<(), String> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
+        let n: i64 = db
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tracks', 'settings', 'stats')", [], |r| r.get(0))
+            .map_err(|_| "not a Snowbeat backup".to_string())?;
+        if n == 3 { Ok(()) } else { Err("not a Snowbeat backup".into()) }
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         static SCHEMA_READY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
             std::sync::OnceLock::new();

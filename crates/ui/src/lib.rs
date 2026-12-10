@@ -58,6 +58,8 @@ pub struct CoreContext {
     screen_on_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
     /// Asks the platform to delete these files (Android: the system's delete confirmation). None: delete directly.
     delete_hook: Mutex<Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>>,
+    /// Opens the platform's file picker to save ("backup") or load ("restore") a library backup.
+    file_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     /// A message for the UI's toast from another thread (e.g. the result of a delete).
     pub notice: Mutex<Option<String>>,
 }
@@ -66,6 +68,14 @@ impl CoreContext {
     pub fn new(data_dir: PathBuf, default_music_dir: PathBuf, lastfm_dir: Option<PathBuf>) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&data_dir);
         let db_path = data_dir.join("library.sqlite");
+        // a restore staged last run replaces the library before anything opens it
+        let pending = data_dir.join("restore-pending.sqlite");
+        if pending.exists() && Library::check_backup(&pending).is_ok() {
+            for ext in ["sqlite-wal", "sqlite-shm"] {
+                let _ = std::fs::remove_file(db_path.with_extension(ext));
+            }
+            let _ = std::fs::rename(&pending, &db_path);
+        }
 
         // Open SQLite ONCE and load all settings in a single <0.5 ms query so cold boot is instantaneous.
         let settings = Library::open(&db_path)
@@ -148,6 +158,7 @@ impl CoreContext {
             on_play_hook: Mutex::new(None),
             screen_on_hook: Mutex::new(None),
             delete_hook: Mutex::new(None),
+            file_hook: Mutex::new(None),
             notice: Mutex::new(None),
         });
 
@@ -290,6 +301,49 @@ impl CoreContext {
         true
     }
 
+    /// A consistent snapshot of the library to hand to the platform's "save as" (or keep, on the desktop).
+    pub fn backup_snapshot(&self) -> Result<PathBuf, String> {
+        let out = self.db_path.with_file_name("snowbeat-backup.sqlite");
+        self.open_lib()?.backup_to(&out)?;
+        Ok(out)
+    }
+
+    /// Checks a backup and stages it; it replaces the library the next time the app starts.
+    pub fn stage_restore(&self, file: &Path) -> Result<(), String> {
+        Library::check_backup(file)?;
+        std::fs::copy(file, self.db_path.with_file_name("restore-pending.sqlite")).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    pub fn set_file_hook(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+        *self.file_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Shows `text` as a toast (from any thread).
+    pub fn notify(&self, text: impl Into<String>) {
+        *self.notice.lock().unwrap() = Some(text.into());
+        if let Some(c) = self.ui_ctx.lock().unwrap().as_ref() {
+            c.request_repaint();
+        }
+    }
+
+    /// "backup" or "restore": the platform's picker; on the desktop a fixed file next to the library.
+    pub fn backup_or_restore(&self, mode: &str) {
+        if let Some(h) = self.file_hook.lock().unwrap().clone() {
+            return h(mode);
+        }
+        let file = self.db_path.with_file_name("snowbeat-backup.sqlite");
+        self.notify(match mode {
+            "backup" => match self.backup_snapshot() {
+                Ok(p) => format!("Backed up to {}", p.display()),
+                Err(e) => format!("Backup failed: {e}"),
+            },
+            _ => match self.stage_restore(&file) {
+                Ok(()) => "Backup loaded: restart Snowbeat to finish restoring".into(),
+                Err(e) => format!("Could not restore {}: {e}", file.display()),
+            },
+        });
+    }
+
     pub fn set_delete_hook(&self, hook: Arc<dyn Fn(Vec<String>) + Send + Sync>) {
         *self.delete_hook.lock().unwrap() = Some(hook);
     }
@@ -313,16 +367,13 @@ impl CoreContext {
 
     /// The platform deleted `n` files (0: refused or failed).
     pub fn files_deleted(self: &Arc<Self>, n: usize) {
-        *self.notice.lock().unwrap() = Some(match n {
+        self.notify(match n {
             0 => "Nothing was deleted".to_string(),
             1 => "Deleted 1 file".to_string(),
             n => format!("Deleted {n} files"),
         });
         if n > 0 {
             self.trigger_scan();
-        }
-        if let Some(c) = self.ui_ctx.lock().unwrap().as_ref() {
-            c.request_repaint();
         }
     }
 
@@ -3701,6 +3752,21 @@ impl PlayerApp {
             let mut do_export_liked = false;
             let mut do_import = None;
             let mut open_converter = false;
+            settings_section(ui, &p, card_cr, "Backup", |ui| {
+                ui.label(
+                    RichText::new("Settings, play counts, ratings, bookmarks and the playlist list, in one file. Android also backs this up to your Google account automatically.")
+                        .size(12.5)
+                        .color(p.text_muted),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Back up now…").clicked() {
+                        self.core.backup_or_restore("backup");
+                    }
+                    if ui.button("Restore from a backup…").clicked() {
+                        self.core.backup_or_restore("restore");
+                    }
+                });
+            });
             settings_section(ui, &p, card_cr, "Listening Stats", |ui| {
                 if self.cached_stats.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60))
                     && let Some(lib) = self.ensure_lib()

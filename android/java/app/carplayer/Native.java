@@ -35,4 +35,13 @@ final class Native {
 
     /** The system delete dialog's answer: how many files went (0 = refused). */
     static native void filesDeleted(int n);
+
+    /** A fresh copy of the library to save as a backup; "" if it failed. */
+    static native String backupSnapshot();
+
+    /** Checks a picked backup file and stages it to replace the library at the next start. */
+    static native void stageRestore(String path);
+
+    /** Shows a short message in the app. */
+    static native void notice(String text);
 }

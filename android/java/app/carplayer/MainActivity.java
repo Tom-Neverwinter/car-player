@@ -15,6 +15,11 @@ import android.window.OnBackInvokedDispatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 
@@ -64,10 +69,58 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43;
+
+    /** Called from Rust: "backup" opens Save as, "restore" opens a file to load. Answers through Native. */
+    public void pickBackupFile(String mode) {
+        runOnUiThread(() -> {
+            Intent i;
+            if ("backup".equals(mode)) {
+                i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, "snowbeat-backup-" + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date()) + ".sqlite");
+            } else {
+                i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            }
+            try {
+                startActivityForResult(i, "backup".equals(mode) ? REQ_BACKUP : REQ_RESTORE);
+            } catch (Exception e) {
+                Native.notice("No file picker available");
+            }
+        });
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] buf = new byte[1 << 16];
+        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+    }
+
     @Override
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_DELETE) Native.filesDeleted(result == RESULT_OK ? pendingDeleteCount : 0);
+        if ((req != REQ_BACKUP && req != REQ_RESTORE) || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        new Thread(() -> {
+            try {
+                if (req == REQ_BACKUP) {
+                    String snap = Native.backupSnapshot();
+                    if (snap.isEmpty()) throw new java.io.IOException("snapshot failed");
+                    try (InputStream in = new FileInputStream(snap); OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                        copy(in, out);
+                    }
+                    new File(snap).delete();
+                    Native.notice("Backup saved");
+                } else {
+                    File tmp = new File(getCacheDir(), "restore-in.sqlite");
+                    try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(tmp)) {
+                        copy(in, out);
+                    }
+                    Native.stageRestore(tmp.getPath());
+                }
+            } catch (Exception e) {
+                Native.notice((req == REQ_BACKUP ? "Backup failed: " : "Could not read the backup: ") + e.getMessage());
+            }
+        }, "backup-copy").start();
     }
 
     @Override
