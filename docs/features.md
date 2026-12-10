@@ -133,7 +133,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Playlists**: create, rename, delete, reorder, add/remove tracks *(PA, BP)*
 - [x] ✅ **No duplicates when adding** *(PA)*
 - [x] ✅ **Import/export playlists** (M3U), import Android's system playlists *(PA, BP)*
-- [ ] **Synchronized playlists** (kept in step with an .m3u file) *(BP)*
+- [x] ✅ **Synchronized playlists** (kept in step with an .m3u file) *(BP)*
 - [x] ✅ **Auto-backup of playlists** *(BP)*
 - [x] ✅ **Smart playlists** (`score ≥ 3 AND not played in 30 days AND in season…`) 📋 *(Plan)*
 

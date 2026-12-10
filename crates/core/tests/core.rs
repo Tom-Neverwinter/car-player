@@ -1907,3 +1907,32 @@ fn smart_playlist_picks_songs_by_its_rules() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn playlists_stay_in_step_with_their_m3u_file() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-plsync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm: Vec<f32> = (0..22_050).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+    for n in ["one", "two"] {
+        encode_pcm(&pcm, 44_100, &Tags { title: n.into(), ..Tags::default() }, &m.join(format!("{n}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let pl = lib.create_playlist(&m, "Mine", &[m.join("one.flac")]).unwrap();
+    let node = format!("playlist\u{1f}{}", pl.to_string_lossy());
+    let titles = |lib: &Library| lib.tracks(&node).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(titles(&lib), ["one"]);
+    // another app (or a PC over USB) rewrites the file: the app follows it
+    std::fs::write(&pl, "#EXTM3U\ntwo.flac\none.flac\n").unwrap();
+    assert_eq!(titles(&lib), ["two", "one"]);
+    // and an edit in the app lands in the file
+    lib.add_to_playlist(&pl, &m.join("two.flac")).unwrap();
+    assert!(std::fs::read_to_string(&pl).unwrap().matches("two.flac").count() == 2);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
