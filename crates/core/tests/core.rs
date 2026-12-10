@@ -1545,3 +1545,35 @@ fn saved_queues_keep_their_place() {
     drop(lib);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn multi_value_artists_and_genres_are_split() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::{Library, split_names};
+    assert_eq!(split_names("A feat. B; C", false), ["A", "B", "C"]);
+    assert_eq!(split_names("Rock/Pop, rock", true), ["Rock", "Pop"]);
+    assert_eq!(split_names("AC/DC", false), ["AC/DC"], "a slash without spaces is part of the name");
+    assert_eq!(split_names("", false), [""]);
+    let root = std::env::temp_dir().join(format!("player-split-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+    let duet = Tags { title: "Duet".into(), artist: "Ann feat. Bob".into(), genre: "Rock/Pop".into(), ..Tags::default() };
+    let solo = Tags { title: "Solo".into(), artist: "Bob".into(), genre: "Pop".into(), ..Tags::default() };
+    encode_pcm(&pcm, 44_100, &duet, &m.join("duet.flac"), EncodeFormat::Flac).unwrap();
+    encode_pcm(&pcm, 44_100, &solo, &m.join("solo.flac"), EncodeFormat::Flac).unwrap();
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let titles = |items: Vec<player_core::library::Item>| items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+    assert_eq!(titles(lib.children("artists").unwrap()), ["Ann", "Bob"]);
+    assert_eq!(titles(lib.children("genres").unwrap()), ["Pop", "Rock"]);
+    let bob: Vec<String> = lib.tracks("artist_all\u{1f}Bob").unwrap().into_iter().map(|t| t.1).collect();
+    assert_eq!(bob.len(), 2, "Bob's own song and the one he's featured on");
+    assert_eq!(lib.tracks("genre\u{1f}Pop").unwrap().len(), 2);
+    let links = lib.links_for_path(&m.join("duet.flac").to_string_lossy()).unwrap();
+    assert_eq!(links.artist.unwrap().1, "Ann");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

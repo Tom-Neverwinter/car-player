@@ -96,7 +96,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Auto-rescan** when files change, when charging, on SD card mount *(PA, BP, Plan)*
 - [x] ✅ **Full rescan / reload tags** by hand *(PA, BP)*
 - [x] ✅ **Remove deleted files automatically** *(BP)*
-- [ ] **Split multiple artists/genres/composers** ("A; B", "A feat. B") *(PA, BP "Multi Artist Support")*
+- [x] ✅ **Split multiple artists/genres/composers** ("A; B", "A feat. B") *(PA, BP "Multi Artist Support")*
 - [x] ✅ **Album artist** used for grouping *(PA, BP)*
 - [x] ✅ **Merge albums with the same title** *(BP)*
 - [x] ✅ **Hide "Unknown" artist/album** *(PA, BP)*

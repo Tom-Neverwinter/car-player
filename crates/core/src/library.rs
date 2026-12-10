@@ -345,6 +345,18 @@ impl Library {
                 // older rows never read the composer tag: the next scan re-reads every file once
                 let _ = db.execute("UPDATE tracks SET mtime = -1", []);
             }
+            let has_credits: bool = db
+                .prepare("SELECT 1 FROM sqlite_master WHERE name = 'credits'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_credits {
+                // each artist/genre/composer named in a multi-value tag, for the lists: filled by one full re-scan
+                let _ = db.execute_batch(
+                    "CREATE TABLE credits(path TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(path, kind, name));
+                     CREATE INDEX credits_name ON credits(kind, name);
+                     UPDATE tracks SET mtime = -1;",
+                );
+            }
             let has_imported: bool = db
                 .prepare("SELECT 1 FROM sqlite_master WHERE name = 'rating_imported'")
                 .and_then(|mut q| q.exists([]))
@@ -474,6 +486,21 @@ impl Library {
                         params![key, folder, mtime, size, t.title, t.artist, t.album, t.album_artist, t.genre, t.year, t.track, t.disc, dur, hol, t.composer, t.lyrics],
                     )
                     .map_err(e)?;
+                    tx.execute("DELETE FROM credits WHERE path = ?1", [&key]).map_err(e)?;
+                    let who = if t.album_artist.is_empty() { &t.artist } else { &t.album_artist };
+                    let mut artists = split_names(who, false);
+                    let featured = split_names(&t.artist, false);
+                    if featured.len() > 1 {
+                        artists.extend(featured);
+                    }
+                    let credits = [("artist", artists), ("genre", split_names(&t.genre, true)), ("composer", split_names(&t.composer, false))];
+                    for (kind, names) in credits {
+                        for n in names {
+                            if kind != "composer" || !n.is_empty() {
+                                tx.execute("INSERT OR IGNORE INTO credits(path, kind, name) VALUES(?1, ?2, ?3)", params![key, kind, n]).map_err(e)?;
+                            }
+                        }
+                    }
                     changed += 1;
                 }
                 tx.commit().map_err(e)?;
@@ -485,6 +512,7 @@ impl Library {
             let tx = self.db.transaction().map_err(e)?;
             for g in &gone {
                 tx.execute("DELETE FROM tracks WHERE path = ?1", [g]).map_err(e)?;
+                tx.execute("DELETE FROM credits WHERE path = ?1", [g]).map_err(e)?;
                 changed += 1;
             }
             tx.commit().map_err(e)?;
@@ -1117,9 +1145,10 @@ impl Library {
 
         Some(TrackLinks {
             album: (!album.is_empty()).then(|| (format!("album{SEP}{who}{SEP}{album}"), album)),
-            artist: (!who.is_empty()).then(|| (format!("artist{SEP}{who}"), who)),
+            // the first of several names, matching the split Artists/Genres lists
+            artist: (!who.is_empty()).then(|| split_names(&who, false).swap_remove(0)).map(|a| (format!("artist{SEP}{a}"), a)),
             folder: (!folder.is_empty()).then(|| (format!("folder{SEP}{folder}"), folder_name)),
-            genre: (!genre.is_empty()).then(|| (format!("genre{SEP}{genre}"), genre)),
+            genre: (!genre.is_empty()).then(|| split_names(&genre, true).swap_remove(0)).map(|g| (format!("genre{SEP}{g}"), g)),
             mix: Some((format!("mix{SEP}{path}"), "Instant Mix".into())),
             add_to: self
                 .editable_playlists()
@@ -1233,7 +1262,11 @@ impl Library {
                 }
                 out
             }
-            "artists" => list(&format!("SELECT {WHO} AS w, '', COUNT(*) FROM tracks t GROUP BY w ORDER BY w = '', {} COLLATE NOCASE", no_the("w")), "artist", &[])?,
+            "artists" => list(
+                &format!("SELECT c.name AS w, '', COUNT(*) FROM credits c WHERE c.kind = 'artist' GROUP BY w ORDER BY w = '', {} COLLATE NOCASE", no_the("w")),
+                "artist",
+                &[],
+            )?,
             "albums" => {
                 let order = match self.get_setting("sort_albums").as_deref() {
                     Some("artist") => format!("w = '', {} COLLATE NOCASE, MAX(t.year), t.album COLLATE NOCASE", no_the("w")),
@@ -1252,11 +1285,9 @@ impl Library {
                 }
             }
             "artist" => {
-                let mut albs = list(&format!("{albums} WHERE w = ?1 GROUP BY t.album ORDER BY MAX(t.year), t.album COLLATE NOCASE"), "album", &[rest])?;
-                let total_songs: i64 = self
-                    .db
-                    .query_row(&format!("SELECT COUNT(*) FROM tracks t WHERE {WHO} = ?1"), [rest], |r| r.get(0))
-                    .unwrap_or(0);
+                let by = "t.path IN (SELECT path FROM credits WHERE kind = 'artist' AND name = ?1)";
+                let mut albs = list(&format!("{albums} WHERE {by} GROUP BY t.album, w ORDER BY MAX(t.year), t.album COLLATE NOCASE"), "album", &[rest])?;
+                let total_songs: i64 = self.db.query_row(&format!("SELECT COUNT(*) FROM tracks t WHERE {by}"), [rest], |r| r.get(0)).unwrap_or(0);
                 if albs.len() <= 1 {
                     // Single-album or untagged-album artist: show all their songs directly so 1 click reaches the tracks!
                     self.track_items(&format!("artist_all{SEP}{rest}"))?
@@ -1315,11 +1346,15 @@ impl Library {
                 })
                 .collect(),
             "composers" => list(
-                "SELECT t.composer, '', COUNT(*) FROM tracks t WHERE t.composer != '' GROUP BY t.composer ORDER BY t.composer COLLATE NOCASE",
+                "SELECT c.name, '', COUNT(*) FROM credits c WHERE c.kind = 'composer' GROUP BY c.name ORDER BY c.name COLLATE NOCASE",
                 "composer",
                 &[],
             )?,
-            "genres" => list("SELECT t.genre, '', COUNT(*) FROM tracks t GROUP BY t.genre ORDER BY t.genre = '', t.genre COLLATE NOCASE", "genre", &[])?,
+            "genres" => list(
+                "SELECT c.name, '', COUNT(*) FROM credits c WHERE c.kind = 'genre' GROUP BY c.name ORDER BY c.name = '', c.name COLLATE NOCASE",
+                "genre",
+                &[],
+            )?,
             // folders named by their path under the music root, so "Disc 1" folders stay distinguishable
             "folders" if self.get_setting("folders_flat").as_deref() == Some("1") => {
                 let mut f = list("SELECT t.folder, t.folder, COUNT(*) FROM tracks t GROUP BY t.folder ORDER BY t.folder COLLATE NOCASE", "folder", &[])?;
@@ -1512,8 +1547,16 @@ impl Library {
                 (format!("t.album = ?1 AND {WHO} = ?2"), in_album.into(), vec![album.into(), who.into()])
             }
             "album_any" => ("t.album = ?1".into(), in_album.into(), vec![rest.into()]),
-            "artist" | "artist_all" => (format!("{WHO} = ?1"), format!("t.year, t.album, {in_album}"), vec![rest.into()]),
-            "genre" => ("t.genre = ?1".into(), format!("{WHO}, t.album, {in_album}"), vec![rest.into()]),
+            "artist" | "artist_all" => (
+                "t.path IN (SELECT path FROM credits WHERE kind = 'artist' AND name = ?1)".into(),
+                format!("t.year, t.album, {in_album}"),
+                vec![rest.into()],
+            ),
+            "genre" => (
+                "t.path IN (SELECT path FROM credits WHERE kind = 'genre' AND name = ?1)".into(),
+                format!("{WHO}, t.album, {in_album}"),
+                vec![rest.into()],
+            ),
             "folder" => ("t.folder = ?1".into(), "t.path".into(), vec![rest.into()]),
             // a folder and everything under it
             "dir" => (
@@ -1582,7 +1625,7 @@ impl Library {
                 format!("{WHO} COLLATE NOCASE, t.album, {in_album}"),
                 vec![],
             ),
-            "composer" => ("t.composer = ?1".into(), format!("t.album COLLATE NOCASE, {in_album}"), vec![rest.into()]),
+            "composer" => ("t.path IN (SELECT path FROM credits WHERE kind = 'composer' AND name = ?1)".into(), format!("t.album COLLATE NOCASE, {in_album}"), vec![rest.into()]),
             "year" => ("t.year = ?1".into(), format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![rest.into()]),
             "most_month" => {
                 let since = now - 30 * 86_400;
@@ -2123,6 +2166,28 @@ impl Library {
 }
 
 /// SQL for sorting `col` as if it had no leading "The " ("The Beatles" files under B).
+/// The names in a multi-value tag: "A; B", "A / B", "A feat. B", ID3's NUL-separated values. Genres also split
+/// on "/" and "," ("Rock/Pop"). Always at least one name, possibly "".
+pub fn split_names(v: &str, genre: bool) -> Vec<String> {
+    let mut s = v.replace('\0', ";");
+    for sep in [" feat. ", " feat ", " ft. ", " featuring ", " Feat. ", " Feat ", " Ft. ", " Featuring ", " FEAT. ", " / "] {
+        s = s.replace(sep, ";");
+    }
+    if genre {
+        s = s.replace(['/', ','], ";");
+    }
+    let mut out: Vec<String> = Vec::new();
+    for n in s.split(';').map(str::trim).filter(|n| !n.is_empty()) {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
+            out.push(n.to_string());
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
 fn no_the(col: &str) -> String {
     format!("CASE WHEN {col} LIKE 'the %' THEN substr({col}, 5) ELSE {col} END")
 }
