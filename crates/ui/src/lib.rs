@@ -895,6 +895,7 @@ impl PlayerApp {
         // Zero-SQL startup: reuse the single batched settings map already read by CoreContext::new!
         let cfg = core.initial_settings.lock().unwrap().clone();
         player_core::decode::FOLDER_ART_FIRST.store(cfg.get("art_folder_first").is_some_and(|v| v == "1"), Ordering::Relaxed);
+        theme::ACCENT.store(cfg.get("accent").and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0), Ordering::Relaxed);
         let theme = cfg.get("theme").map(|s| AppTheme::parse(s)).unwrap_or_default();
         let ui_style = cfg.get("ui_style").map(|s| UiStyle::parse(s)).unwrap_or_default();
         let default_scale = if cfg!(target_os = "android") { 1.25 } else { 1.05 };
@@ -1049,7 +1050,7 @@ impl PlayerApp {
 
     fn sync_theme(&mut self, ctx: &Context) {
         let scale_key = (self.ui_scale * 100.0).round() as u32;
-        let want = (self.theme, self.ui_style, scale_key);
+        let want = (self.theme, self.ui_style, scale_key ^ theme::ACCENT.load(Ordering::Relaxed)); // re-applies on an accent change too
         if self.applied_theme != Some(want) {
             theme::apply_theme(ctx, self.theme, self.ui_style, self.ui_scale);
             self.applied_theme = Some(want);
@@ -3492,6 +3493,26 @@ impl PlayerApp {
                     }
                 });
 
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Accent:").size(13.0).color(p.text_secondary));
+                    let cur = theme::ACCENT.load(Ordering::Relaxed);
+                    if ui.selectable_label(cur == 0, "Theme's own").clicked() {
+                        theme::ACCENT.store(0, Ordering::Relaxed);
+                        self.save_setting("accent", "");
+                    }
+                    for (name, c) in theme::ACCENTS {
+                        let v = u32::from_be_bytes([c.r(), c.g(), c.b(), 0xff]);
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        ui.painter().circle_filled(rect.center(), 10.0, c);
+                        if cur == v {
+                            ui.painter().circle_stroke(rect.center(), 12.5, Stroke::new(2.0, p.text_primary));
+                        }
+                        if resp.on_hover_text(name).clicked() {
+                            theme::ACCENT.store(v, Ordering::Relaxed);
+                            self.save_setting("accent", &format!("{v:08x}"));
+                        }
+                    }
+                });
                 let mut tint = self.album_tint;
                 if ui.checkbox(&mut tint, "Match accent to embedded cover art").changed() {
                     toggled_tint = Some(tint);

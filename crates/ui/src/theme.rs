@@ -140,7 +140,21 @@ impl AppTheme {
         self == Self::Daylight
     }
 
+    /// The theme's colors with the user's accent (setting `accent`) in place of its own.
     pub fn palette(self) -> Palette {
+        let mut p = self.base_palette();
+        let a = ACCENT.load(std::sync::atomic::Ordering::Relaxed);
+        if a != 0 {
+            let [r, g, b, _] = a.to_be_bytes();
+            // on the light theme a darker shade keeps text in the accent readable
+            let k = if self.is_light() { 0.62 } else { 1.0 };
+            let c = Color32::from_rgb((r as f32 * k) as u8, (g as f32 * k) as u8, (b as f32 * k) as u8);
+            (p.ice, p.primary) = (c, c);
+        }
+        p
+    }
+
+    fn base_palette(self) -> Palette {
         match self {
             // Ink on paper-white with a deeper ice blue that reads in sunlight
             Self::Daylight => Palette {
@@ -263,6 +277,19 @@ impl AppTheme {
     }
 }
 
+/// The user's accent as 0xRRGGBBFF, or 0 for the theme's own.
+pub static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Accent choices: name and color.
+pub const ACCENTS: [(&str, Color32); 6] = [
+    ("Teal", Color32::from_rgb(64, 214, 190)),
+    ("Amber", Color32::from_rgb(255, 184, 64)),
+    ("Rose", Color32::from_rgb(255, 110, 150)),
+    ("Violet", Color32::from_rgb(170, 140, 255)),
+    ("Lime", Color32::from_rgb(160, 230, 90)),
+    ("Coral", Color32::from_rgb(255, 128, 96)),
+];
+
 pub fn apply_theme(ctx: &Context, theme: AppTheme, ui_style: UiStyle, ui_scale: f32) {
     ctx.set_zoom_factor(ui_scale.clamp(0.80, 1.75));
     let p = theme.palette();
@@ -329,6 +356,19 @@ pub fn apply_theme(ctx: &Context, theme: AppTheme, ui_style: UiStyle, ui_scale: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accent_replaces_ice_and_darkens_on_light() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (_, teal) = ACCENTS[0];
+        ACCENT.store(u32::from_be_bytes([teal.r(), teal.g(), teal.b(), 0xff]), Relaxed);
+        let dark = AppTheme::default().palette();
+        let light = AppTheme::Daylight.palette();
+        ACCENT.store(0, Relaxed);
+        assert_eq!(dark.ice, teal);
+        assert!(light.ice.g() < teal.g());
+        assert_ne!(AppTheme::default().palette().ice, teal, "back to the theme's own");
+    }
 
     #[test]
     fn all_themes_round_trip_and_keep_roles_distinct() {
