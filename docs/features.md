@@ -141,7 +141,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **👍/👎 in Android Auto and the notification** ✅ buttons (they write a log only) 📋 full model *(Plan)*
 - [x] ✅ **Skip ≠ dislike cooldowns** (2 days / 30 / 90 / review) *(Plan)*
 - [x] ✅ **Car Keepers, Quiet Favorites, Review list** *(Plan)*
-- [x] **Seasonal/holiday rules** on every queue 📋 *(Plan)*
+- [x] ✅ **Seasonal/holiday rules** on every queue 📋 *(Plan)*
 - [x] ✅ **Ratings written to file tags** (POPM, FMPS, APE, MP4) when idle 📋 *(Plan)*
 - [x] ✅ **Import ratings already in tags** (from BlackPlayer/Poweramp/MusicBee) 📋 *(PA, Plan)*
 - [x] ✅ **5-star ratings** as well as 👍/👎 *(PA, BP)*

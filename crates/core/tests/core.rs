@@ -1757,3 +1757,32 @@ fn driving_mode_leaves_out_songs_with_a_negative_score() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn holiday_rules_apply_to_folders_unless_the_folder_is_all_holiday() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::{Library, SeasonMode};
+    let root = std::env::temp_dir().join(format!("player-season-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (mixed, xmas) = (root.join("m").join("mixed"), root.join("m").join("xmas"));
+    std::fs::create_dir_all(&mixed).unwrap();
+    std::fs::create_dir_all(&xmas).unwrap();
+    let pcm: Vec<f32> = (0..22_050).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+    for (dir, n) in [(&mixed, "a"), (&mixed, "b"), (&xmas, "c")] {
+        encode_pcm(&pcm, 44_100, &Tags { title: n.into(), ..Tags::default() }, &dir.join(format!("{n}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&root.join("m")).unwrap();
+    let p = |d: &std::path::Path, n: &str| d.join(format!("{n}.flac")).to_string_lossy().into_owned();
+    lib.set_holiday_override(&p(&mixed, "b"), Some(true), false).unwrap();
+    lib.set_holiday_override(&p(&xmas, "c"), Some(true), false).unwrap();
+    lib.set_season_mode(SeasonMode::HideHoliday).unwrap();
+    let titles = |dir: &std::path::Path| {
+        lib.tracks(&format!("folder\u{1f}{}", dir.to_string_lossy())).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&mixed), ["a"], "holiday song left out of a mixed folder");
+    assert_eq!(titles(&xmas), ["c"], "an all-holiday folder still plays");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

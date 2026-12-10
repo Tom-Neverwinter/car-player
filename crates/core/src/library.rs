@@ -1712,6 +1712,18 @@ impl Library {
         // "Hide short tracks" (jingles, intros, voice memos)
         let min_ms = self.get_setting("min_track_secs").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).max(0) * 1000;
         let filter = if min_ms > 0 { format!("({filter}) AND t.dur_ms >= {min_ms}") } else { filter };
+        // seasonal rules on the big lists too (an artist, genre or folder), unless the list is all holiday songs
+        // (a Christmas genre or folder still plays); albums and playlists you open play as they are
+        if !allow_hol && matches!(kind, "artist" | "artist_all" | "genre" | "folder" | "dir") {
+            let in_season = self.run_tracks(&format!("({filter}) AND ({is_hol_expr}) = 0"), &order, &args)?;
+            if !in_season.is_empty() {
+                return Ok(in_season);
+            }
+        }
+        self.run_tracks(&filter, &order, &args)
+    }
+
+    fn run_tracks(&self, filter: &str, order: &str, args: &[String]) -> Result<Vec<(String, String, String)>, String> {
         let sql = format!("SELECT t.path, t.title, t.artist FROM tracks t LEFT JOIN stats s ON s.path = t.path WHERE {filter} ORDER BY {order}");
         let mut q = self.db.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = q.query_map(rusqlite::params_from_iter(args.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|e| e.to_string())?;
