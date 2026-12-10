@@ -1242,7 +1242,9 @@ impl Library {
             }
             // artists and albums whose names hold every word, then the matching tracks
             "search" => {
-                let words: Vec<String> = rest.split_whitespace().map(|w| format!("%{w}%")).collect();
+                let fixed = self.fix_search(rest);
+                let node = &format!("search{SEP}{fixed}");
+                let words: Vec<String> = fixed.split_whitespace().map(|w| format!("%{w}%")).collect();
                 let args: Vec<&str> = words.iter().map(String::as_str).collect();
                 let like = |col: &str| (1..=args.len()).map(|i| format!("{col} LIKE ?{i}")).collect::<Vec<_>>().join(" AND ");
                 if args.is_empty() {
@@ -1588,7 +1590,7 @@ impl Library {
             "playlist" => return self.resolve_playlist_tracks(Path::new(rest)),
             "search" => {
                 // every word somewhere in title, artist or album: "adele skyfall" finds Skyfall by Adele
-                let words: Vec<String> = rest.split_whitespace().map(|w| format!("%{w}%")).collect();
+                let words: Vec<String> = self.fix_search(rest).split_whitespace().map(|w| format!("%{w}%")).collect();
                 if words.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -1607,6 +1609,51 @@ impl Library {
         let mut q = self.db.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = q.query_map(rusqlite::params_from_iter(args.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|e| e.to_string())?;
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Typo tolerance: when no song matches every word, each word found nowhere in the library is swapped for the
+    /// closest library word (one edit for short words, two for longer), so "adlee skyfll" searches "adele skyfall".
+    fn fix_search(&self, q: &str) -> String {
+        let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return q.into();
+        }
+        let hay = "lower(t.title || ' ' || t.artist || ' ' || t.album || ' ' || t.album_artist)";
+        let cond = (1..=words.len()).map(|i| format!("{hay} LIKE ?{i}")).collect::<Vec<_>>().join(" AND ");
+        let pats: Vec<String> = words.iter().map(|w| format!("%{w}%")).collect();
+        let found = self
+            .db
+            .query_row(&format!("SELECT EXISTS(SELECT 1 FROM tracks t WHERE {cond})"), rusqlite::params_from_iter(&pats), |r| r.get::<_, bool>(0))
+            .unwrap_or(true);
+        if found {
+            return q.into();
+        }
+        let mut vocab = std::collections::HashSet::new();
+        if let Ok(mut st) = self.db.prepare(&format!("SELECT {hay} FROM tracks t"))
+            && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+        {
+            for line in rows.flatten() {
+                vocab.extend(line.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(str::to_string));
+            }
+        }
+        words
+            .iter()
+            .map(|w| {
+                let n = w.chars().count();
+                if n < 3 || vocab.iter().any(|v| v.contains(w.as_str())) {
+                    return w.clone();
+                }
+                let max = if n <= 4 { 1 } else { 2 };
+                vocab
+                    .iter()
+                    .filter(|v| v.chars().count().abs_diff(n) <= max)
+                    .map(|v| (edit_distance(w, v), v))
+                    .filter(|(d, _)| *d <= max)
+                    .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+                    .map_or_else(|| w.clone(), |(_, v)| v.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Fills the temp table `hits(path, n)`: how often each track was played (our log plus Last.fm scrobbles matched by
@@ -2029,4 +2076,20 @@ mod utc_tests {
         assert_eq!(super::parse_utc("2000-02-29 12:00:00"), Some(951_825_600));
         assert_eq!(super::parse_utc("garbage"), None);
     }
+}
+
+/// Levenshtein distance by characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
 }

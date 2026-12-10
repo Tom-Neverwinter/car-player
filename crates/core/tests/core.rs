@@ -1403,3 +1403,30 @@ fn endless_mix_follows_without_the_seed() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn search_forgives_typos() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-typo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm = vec![0.1f32; 44_100 * 2 * 40];
+    for (t, a) in [("Skyfall", "Adele"), ("Hello", "Adele"), ("Numb", "Linkin Park")] {
+        let tags = Tags { title: t.into(), artist: a.into(), ..Tags::default() };
+        encode_pcm(&pcm, 44_100, &tags, &m.join(format!("{t}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let titles = |q: &str| lib.tracks(&format!("search\u{1f}{q}")).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(titles("adele sky"), ["Skyfall"], "exact words still work");
+    assert_eq!(titles("adlee skyfll"), ["Skyfall"]);
+    assert_eq!(titles("linkn"), ["Numb"]);
+    assert!(titles("zzzzzz").is_empty());
+    let items = lib.children("search\u{1f}lnkin park").unwrap();
+    assert!(items.iter().any(|i| i.title == "Numb"), "{:?}", items.iter().map(|i| &i.title).collect::<Vec<_>>());
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
