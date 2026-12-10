@@ -331,6 +331,11 @@ impl Engine {
         self.sh.dsp.lock().unwrap().set(s);
     }
 
+    /// Live level at each EQ band (0..1); measuring runs only while this keeps being asked for.
+    pub fn spectrum(&self) -> [f32; 10] {
+        self.sh.dsp.lock().unwrap().spectrum()
+    }
+
     pub fn set_reverb(&self, p: crate::dsp::ReverbPreset) {
         self.sh.dsp.lock().unwrap().set_reverb(p);
     }

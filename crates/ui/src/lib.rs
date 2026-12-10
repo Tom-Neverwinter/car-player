@@ -4656,12 +4656,18 @@ impl PlayerApp {
                     self.save_setting("eq_presets", &player_core::dsp::format_presets(&self.eq_presets));
                 }
                 ui.add_space(4.0);
+                let spectrum = if status.state == State::Playing { self.core.engine.spectrum() } else { [0.0; 10] };
                 ui.add_enabled_ui(self.eq.on, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let w = ((ui.available_width() - 9.0 * 4.0) / 10.0).clamp(26.0, 56.0);
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (i, f) in BANDS.iter().enumerate() {
                             ui.allocate_ui_with_layout(Vec2::new(w, 170.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                                // the music's level in this band, behind its slider
+                                let col = ui.max_rect();
+                                let h = (col.height() - 40.0) * spectrum[i];
+                                let bar = Rect::from_min_max(Pos2::new(col.left() + 2.0, col.bottom() - 20.0 - h), Pos2::new(col.right() - 2.0, col.bottom() - 20.0));
+                                ui.painter().rect_filled(bar, 3.0, with_alpha(p.ice, 40));
                                 ui.label(RichText::new(format!("{:+.0}", self.eq.gains[i])).size(11.0).color(p.text_muted));
                                 ui.spacing_mut().slider_width = 120.0;
                                 let r = ui.add(egui::Slider::new(&mut self.eq.gains[i], -12.0..=12.0).vertical().show_value(false).step_by(0.5));

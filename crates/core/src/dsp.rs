@@ -87,6 +87,8 @@ enum Kind {
     Peak,
     LowShelf,
     HighShelf,
+    /// Band-pass with 0 dB at the centre (for measuring).
+    BandPass,
 }
 
 impl Biquad {
@@ -99,6 +101,10 @@ impl Biquad {
             Kind::Peak => {
                 let al = sn / (2.0 * q);
                 (1.0 + al * a, -2.0 * cs, 1.0 - al * a, 1.0 + al / a, -2.0 * cs, 1.0 - al / a)
+            }
+            Kind::BandPass => {
+                let al = sn / (2.0 * q);
+                (al, 0.0, -al, 1.0 + al, -2.0 * cs, 1.0 - al)
             }
             Kind::LowShelf | Kind::HighShelf => {
                 // shelf slope 1
@@ -181,6 +187,10 @@ pub struct Dsp {
     comp: bool,
     comp_env: f32,
     reverb: Option<Reverb>,
+    /// The spectrum at the EQ's bands, measured only while someone looks (asked within the last second).
+    analyzer: Vec<Biquad>,
+    levels: [f32; 10],
+    asked: Option<std::time::Instant>,
 }
 
 impl Default for Dsp {
@@ -195,6 +205,9 @@ impl Default for Dsp {
             comp: false,
             comp_env: 0.0,
             reverb: None,
+            analyzer: Vec::new(),
+            levels: [0.0; 10],
+            asked: None,
         }
     }
 }
@@ -240,6 +253,7 @@ impl Dsp {
             if let Some(r) = &self.reverb {
                 self.reverb = Some(Reverb::new(r.preset, rate));
             }
+            self.analyzer.clear();
             self.filters.clear(); // old state is for another rate
             self.rebuild();
         }
@@ -277,6 +291,41 @@ impl Dsp {
             r.process(o);
         }
         self.process_stereo(o);
+        if self.asked.is_some_and(|t| t.elapsed().as_secs_f32() < 1.0) {
+            self.analyze(o);
+        }
+    }
+
+    /// The level at each EQ band, 0..1 (−60..0 dB), and keeps measuring for another second.
+    pub fn spectrum(&mut self) -> [f32; 10] {
+        self.asked = Some(std::time::Instant::now());
+        self.levels
+    }
+
+    fn analyze(&mut self, o: &[f32]) {
+        if self.analyzer.len() != BANDS.len() {
+            self.analyzer = BANDS
+                .iter()
+                .map(|&f| {
+                    let mut b = Biquad::default();
+                    b.set(Kind::BandPass, f.min(self.rate as f32 * 0.45), 0.0, 1.4, self.rate as f32);
+                    b
+                })
+                .collect();
+        }
+        let n = (o.len() / 2).max(1) as f32;
+        for (k, b) in self.analyzer.iter_mut().enumerate() {
+            let mut e = 0.0;
+            for fr in o.chunks_exact(2) {
+                let y = b.run(0, (fr[0] + fr[1]) * 0.5);
+                e += y * y;
+            }
+            let db = 10.0 * (e / n).max(1e-12).log10();
+            let target = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+            let old = self.levels[k];
+            // rise fast, fall slowly, like a meter
+            self.levels[k] = if target > old { target } else { old + (target - old) * 0.15 };
+        }
     }
 
     /// 3:1 above -30 dBFS with +9 dB make-up: quiet passages come up over road noise, loud ones don't get louder.
@@ -668,6 +717,19 @@ impl Reverb {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn spectrum_shows_a_tone_in_its_band() {
+    let mut d = Dsp::default();
+    d.spectrum(); // start measuring
+    let mut buf: Vec<f32> = (0..24_000).flat_map(|i| [0.5 * (2.0 * PI * 1000.0 * i as f32 / 48_000.0).sin(); 2]).collect();
+    d.process(&mut buf);
+    let lv = d.spectrum();
+    let peak = lv.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+    assert_eq!(BANDS[peak], 1000.0, "{lv:?}");
+    assert!(lv[peak] > lv[0] + 0.3 && lv[peak] > lv[9] + 0.3);
 }
 
 #[cfg(test)]

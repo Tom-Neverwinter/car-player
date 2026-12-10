@@ -67,7 +67,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Amplifier / preamp** *(BP)*
 - [x] ✅ **EQ presets**: save, rename, import/export *(PA, BP)*
 - [ ] **Per-folder / per-album / per-device presets** (e.g. one for the car, one for headphones) *(PA "Folder Presets")*
-- [ ] **EQ spectrum display** *(PA)*
+- [x] ✅ **EQ spectrum display** *(PA)*
 - [x] ✅ **Loudness scan** (EBU R128) to make ReplayGain values for untagged files *(Plan)*
 - [x] ✅ **Mono downmix** (one earbud) *(New)*
 
