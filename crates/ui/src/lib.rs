@@ -89,6 +89,7 @@ impl CoreContext {
             .map(|lib| {
                 player_core::decode::GAIN_NOTES.lock().unwrap().extend(lib.gain_notes());
                 player_core::decode::ART_OVERRIDES.lock().unwrap().extend(lib.art_overrides());
+                *player_core::decode::TAG_CHARSET.lock().unwrap() = lib.get_setting("tag_charset").unwrap_or_default();
                 lib.all_settings()
             })
             .unwrap_or_default();
@@ -4876,6 +4877,25 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Old MP3 tags in:").size(13.0).color(p.text_secondary))
+                        .on_hover_text("For tags that show as \"Ãåíåðàë\": the code page they were really written in");
+                    let cur = player_core::decode::TAG_CHARSET.lock().unwrap().clone();
+                    let label = player_core::decode::TAG_CHARSETS.iter().find(|c| c.0 == cur).map_or("", |c| c.1);
+                    let mut pick = None;
+                    egui::ComboBox::from_id_salt("tag_charset").selected_text(label).show_ui(ui, |ui| {
+                        for (name, label) in player_core::decode::TAG_CHARSETS {
+                            if ui.selectable_label(cur == name, label).clicked() && cur != name {
+                                pick = Some(name);
+                            }
+                        }
+                    });
+                    if let Some(name) = pick {
+                        *player_core::decode::TAG_CHARSET.lock().unwrap() = name.to_string();
+                        self.save_setting("tag_charset", name);
+                        self.core.trigger_rebuild(); // reads every song's tags again
+                    }
+                });
                 if ui
                     .button("Write star ratings into the files")
                     .on_hover_text("So other players see them (FLAC and MP3; POPM and RATING tags)")

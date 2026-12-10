@@ -6,6 +6,8 @@ description = "The player engine: decoding, the output stream and the play queue
 
 [dependencies]
 base64 = "=0.22.1"
+# already in the tree through symphonia-metadata: old ID3 tags in local code pages
+encoding_rs = "=0.8.44"
 opus-pure = "=0.2.6"
 player-encode = { path = "../encode" }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }

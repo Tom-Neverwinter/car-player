@@ -103,7 +103,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Hide small albums/artists/genres** *(BP)*
 - [x] ✅ **Sort ignoring "The"** *(PA)*
 - [ ] **Filename as title** when there's no tag (✅ built as a fallback) *(PA, BP)*
-- [ ] **Tag text encoding** option for old non-UTF-8 files *(PA)*
+- [x] ✅ **Tag text encoding** option for old non-UTF-8 files *(PA)*
 
 ## 5. Browsing (categories and views)
 - [x] ✅ **Artists → Albums → Tracks** *(PA, BP)*

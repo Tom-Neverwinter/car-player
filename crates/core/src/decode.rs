@@ -289,6 +289,58 @@ pub struct Decoder {
     pub gain_note: GainNote,
 }
 
+/// Code pages for old tags saved as "Latin-1" that are really another script: the setting's name and label.
+pub const TAG_CHARSETS: [(&str, &str); 9] = [
+    ("", "Automatic (as tagged)"),
+    ("windows-1251", "Cyrillic"),
+    ("windows-1250", "Central European"),
+    ("windows-1253", "Greek"),
+    ("windows-1254", "Turkish"),
+    ("shift_jis", "Japanese"),
+    ("gbk", "Chinese (Simplified)"),
+    ("big5", "Chinese (Traditional)"),
+    ("euc-kr", "Korean"),
+];
+
+/// The chosen [`TAG_CHARSETS`] name ("" = none).
+pub static TAG_CHARSET: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Old ID3/RIFF text is often a local code page stored as Latin-1, which reads as "Ãåíåðàë". With a code page
+/// chosen, such text is read again in it. FLAC, Ogg and MP4 tags are UTF-8 by their specs and are left alone.
+fn recode_tags(path: &Path, t: &mut Tags) {
+    let cs = TAG_CHARSET.lock().unwrap().clone();
+    let Some(enc) = encoding_rs::Encoding::for_label(cs.as_bytes()) else { return };
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "mp3" | "mp2" | "wav" | "aif" | "aiff" | "ape" | "wv" | "mpc" | "tta") {
+        return;
+    }
+    for f in [&mut t.title, &mut t.artist, &mut t.album, &mut t.album_artist, &mut t.genre, &mut t.composer] {
+        *f = recode(f, enc);
+    }
+}
+
+fn recode(s: &str, enc: &'static encoding_rs::Encoding) -> String {
+    // only text that is all Latin-1 with some high characters can be a misread code page
+    if !s.chars().all(|c| (c as u32) < 256) || s.is_ascii() {
+        return s.to_string();
+    }
+    let bytes: Vec<u8> = s.chars().map(|c| c as u8).collect();
+    let (out, _, bad) = enc.decode(&bytes);
+    if bad { s.to_string() } else { out.into_owned() }
+}
+
+#[test]
+fn latin1_misread_text_is_read_again_in_the_chosen_code_page() {
+    let cyr = encoding_rs::WINDOWS_1251;
+    let (bytes, _, _) = cyr.encode("Привет");
+    let misread: String = bytes.iter().map(|&b| b as char).collect();
+    assert_eq!(recode(&misread, cyr), "Привет");
+    assert_eq!(recode("Hello", cyr), "Hello");
+    assert_eq!(recode("Ünïcødé ✓", cyr), "Ünïcødé ✓", "real Unicode is left alone");
+    let (sj, _, _) = encoding_rs::SHIFT_JIS.encode("日本");
+    assert_eq!(recode(&sj.iter().map(|&b| b as char).collect::<String>(), encoding_rs::SHIFT_JIS), "日本");
+}
+
 /// Per-song volume the library knows and the tags don't: the user's offset and a measured loudness gain.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GainNote {
@@ -384,6 +436,7 @@ impl Decoder {
             d.tags.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         }
         d.gain_note = GAIN_NOTES.lock().unwrap().get(path).copied().unwrap_or_default();
+        recode_tags(path, &mut d.tags);
         Ok(d)
     }
 
