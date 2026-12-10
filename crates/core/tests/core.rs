@@ -162,6 +162,13 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     want.sort();
     assert_eq!(sorted, want);
 
+    // Per-track resume positions
+    assert_eq!(lib.resume_pos(&path_c), None);
+    lib.set_resume_pos(&path_c, Some(1_234_000)).unwrap();
+    assert_eq!(lib.resume_pos(&path_c), Some(1_234_000));
+    lib.set_resume_pos(&path_c, None).unwrap();
+    assert_eq!(lib.resume_pos(&path_c), None);
+
     // Never played, then Years
     assert_eq!(lib.tracks_at("never", jul_15_2026).unwrap().len(), 3);
     let years = lib.children("years").unwrap();

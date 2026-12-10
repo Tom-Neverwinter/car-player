@@ -246,7 +246,10 @@ impl Library {
                     path TEXT NOT NULL,
                     at INTEGER NOT NULL,
                     ms INTEGER NOT NULL);
-                 CREATE INDEX IF NOT EXISTS plays_log_at ON plays_log(at);",
+                 CREATE INDEX IF NOT EXISTS plays_log_at ON plays_log(at);
+                 CREATE TABLE IF NOT EXISTS resume(
+                    path TEXT PRIMARY KEY,
+                    pos_ms INTEGER NOT NULL);",
             )
             .map_err(|e| e.to_string())?;
             let has_col: bool = db
@@ -399,6 +402,21 @@ impl Library {
             }
         }
         out
+    }
+
+    /// Where a long track (audiobook, mix) was left, if it was.
+    pub fn resume_pos(&self, path: &str) -> Option<u64> {
+        self.db.query_row("SELECT pos_ms FROM resume WHERE path = ?1", [path], |r| r.get::<_, i64>(0)).ok().map(|v| v.max(0) as u64)
+    }
+
+    /// Remembers (or with `None`, forgets) where a long track was left.
+    pub fn set_resume_pos(&self, path: &str, pos_ms: Option<u64>) -> Result<(), String> {
+        match pos_ms {
+            Some(p) => self.db.execute("INSERT OR REPLACE INTO resume(path, pos_ms) VALUES(?1, ?2)", params![path, p as i64]),
+            None => self.db.execute("DELETE FROM resume WHERE path = ?1", [path]),
+        }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
     /// The summed length of these files (ones not in the library count as 0).

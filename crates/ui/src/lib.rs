@@ -189,8 +189,23 @@ impl CoreContext {
             if st.path.is_empty() || !due {
                 continue;
             }
+            let new_track = st.path != path;
             (path, state, saved_at) = (st.path.clone(), st.state, Instant::now());
             let Ok(lib) = self.open_lib() else { continue };
+            // per-track resume for long tracks: pick up where it was left, forget it once (nearly) finished.
+            // shortcut: saved every 10 s while playing, so a skip away loses up to 10 s; save on skip if that matters
+            const LONG_MS: u64 = 20 * 60_000;
+            if st.dur_ms >= LONG_MS && lib.get_setting("resume_long").as_deref() != Some("0") {
+                if new_track {
+                    if let Some(at) = lib.resume_pos(&st.path).filter(|&at| at > 5_000 && st.pos_ms < 3_000) {
+                        self.engine.send(Cmd::Seek(at));
+                    }
+                } else if st.pos_ms + 30_000 >= st.dur_ms {
+                    let _ = lib.set_resume_pos(&st.path, None);
+                } else if st.pos_ms > 5_000 {
+                    let _ = lib.set_resume_pos(&st.path, Some(st.pos_ms));
+                }
+            }
             if lib.get_setting("resume_session").as_deref() == Some("0") {
                 continue;
             }
@@ -2833,6 +2848,10 @@ impl PlayerApp {
                         }
                     }
                 });
+                let mut long = self.ensure_lib().and_then(|l| l.get_setting("resume_long")).as_deref() != Some("0");
+                if ui.checkbox(&mut long, "Remember the position in tracks over 20 minutes (audiobooks, mixes)").changed() {
+                    self.save_setting("resume_long", if long { "1" } else { "0" });
+                }
                 let mut quiet = status.skip_silence;
                 if ui.checkbox(&mut quiet, "Skip silence at the start and end of tracks").changed() {
                     new_skip_silence = Some(quiet);
