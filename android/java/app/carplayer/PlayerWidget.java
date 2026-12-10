@@ -33,8 +33,17 @@ public class PlayerWidget extends AppWidgetProvider {
         if (ids.length > 0) m.updateAppWidget(ids, views(c));
     }
 
+    /** One layout per size: 4×1 row, 4×2 with a big cover, 2×2 square; the launcher picks by the widget's size. */
     private static RemoteViews views(Context c) {
-        RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget);
+        java.util.Map<android.util.SizeF, RemoteViews> m = new java.util.HashMap<>();
+        m.put(new android.util.SizeF(110, 110), layout(c, R.layout.widget_small));
+        m.put(new android.util.SizeF(250, 40), layout(c, R.layout.widget));
+        m.put(new android.util.SizeF(250, 110), layout(c, R.layout.widget_tall));
+        return new RemoteViews(m);
+    }
+
+    private static RemoteViews layout(Context c, int id) {
+        RemoteViews v = new RemoteViews(c.getPackageName(), id);
         v.setTextViewText(R.id.w_title, title);
         v.setTextViewText(R.id.w_artist, artist);
         if (art != null) v.setImageViewBitmap(R.id.w_art, art);

@@ -180,7 +180,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Colorized notification** from the album art *(PA)*
 - [x] ✅ **Remove the notification when paused** for a while, or keep it *(PA, BP)*
 - [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)*
-- [ ] **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)* — 4×1 done; 4×2 and 2×2 not yet
+- [x] ✅ **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)*
 - [x] ✅ **Quick Settings tile** *(New)*
 - [x] ✅ **App shortcuts** (long-press the icon: shuffle, Car Keepers) *(BP "Create Shortcut")*
 
