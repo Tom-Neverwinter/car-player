@@ -1347,3 +1347,34 @@ fn hidden_folders_drop_out_of_the_library_and_come_back() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn time_of_day_and_on_this_day_mixes() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-tod-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    let pcm = vec![0.1f32; 44_100 * 2 * 40];
+    for t in ["Morning", "Evening", "Anniversary", "Other day"] {
+        encode_pcm(&pcm, 44_100, &Tags { title: t.into(), ..Tags::default() }, &root.join(format!("m/{t}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&root.join("m")).unwrap();
+    let p = |t: &str| root.join("m").join(format!("{t}.flac")).to_string_lossy().into_owned();
+    let day = 86_400;
+    let now = 1_781_524_800; // Mon 2026-06-15 12:00 UTC; plays below keep the same local offset (same season)
+    for (t, at) in [("Morning", now - 5 * day), ("Evening", now - 5 * day + 6 * 3600), ("Anniversary", now - 365 * day), ("Other day", now - 360 * day)] {
+        lib.record_outcome_at(&p(t), 200_000, 200_000, false, at).unwrap();
+    }
+    let titles = |node: &str| lib.tracks_at(node, now).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(titles("timeofday"), ["Morning", "Other day"], "weekdays at this hour; not 6 h later, not the Sunday");
+    assert_eq!(titles("onthisday"), ["Anniversary"]);
+    // played within half an hour of Morning (an hour later is too far)
+    lib.record_outcome_at(&p("Evening"), 200_000, 200_000, false, now - 5 * day + 600).unwrap();
+    lib.record_outcome_at(&p("Other day"), 200_000, 200_000, false, now - 5 * day + 3600).unwrap();
+    assert_eq!(titles(&format!("with\u{1f}{}", p("Morning"))), ["Evening"]);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

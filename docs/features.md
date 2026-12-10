@@ -250,8 +250,8 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **On-device sonic analysis** (BPM, key, energy, similarity), check model licenses first *(Research)*
 - [ ] **Sonically similar radio and Guest DJ modes** *(Research)*
 - [ ] **Sonic Adventure**: a playlist that travels from one track to another *(Research)*
-- [ ] **Time-of-day and weekday mixes** (daylist style, from our play log) *(Research)*
-- [ ] **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
+- [x] ✅ **Time-of-day and weekday mixes** (daylist style, from our play log) *(Research)*
+- [x] ✅ **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
 - [ ] **Endless Auto-DJ queue** refilled by rule *(Research)*
 - [ ] **Multiple saved queues**, each resuming where it left off *(Research)*
 - [x] ✅ **Ordered "play next"** (keeps the order you tapped) *(Research)*

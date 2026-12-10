@@ -1557,6 +1557,33 @@ impl Library {
                 format!("s.plays DESC, s.last_played DESC, {WHO} COLLATE NOCASE LIMIT 200"),
                 vec![],
             ),
+            // what you play around this hour on this kind of day (weekday / weekend), from plays and Last.fm scrobbles
+            "timeofday" => {
+                let loc = |col: &str, f: &str| format!("strftime('{f}', {col}, 'unixepoch', 'localtime')");
+                let cond = format!(
+                    "((CAST({h} AS INTEGER) - CAST({hn} AS INTEGER) + 24) % 24) IN (0, 1, 23) AND ({w} IN ('0', '6')) = ({wn} IN ('0', '6'))",
+                    h = loc("at", "%H"),
+                    hn = loc(&now.to_string(), "%H"),
+                    w = loc("at", "%w"),
+                    wn = loc(&now.to_string(), "%w"),
+                );
+                self.fill_hits(&cond)?;
+                (format!("t.path IN (SELECT path FROM hits) AND {active_rotation}"), "(SELECT n FROM hits h WHERE h.path = t.path) DESC, t.path LIMIT 100".into(), vec![])
+            }
+            // songs you played within half an hour of this one, most often first
+            "with" => {
+                let seed = rest.replace('\'', "''");
+                self.fill_hits(&format!(
+                    "x.path <> '{seed}' AND EXISTS (SELECT 1 FROM plays_log q WHERE q.path = '{seed}' AND abs(q.at - x.at) < 1800)"
+                ))?;
+                (format!("t.path IN (SELECT path FROM hits) AND {season_only}"), "(SELECT n FROM hits h WHERE h.path = t.path) DESC, t.path LIMIT 100".into(), vec![])
+            }
+            // played on this date in earlier years
+            "onthisday" => {
+                let md = |col: &str| format!("strftime('%m-%d', {col}, 'unixepoch', 'localtime')");
+                self.fill_hits(&format!("{} = {} AND at < {}", md("at"), md(&now.to_string()), now - 300 * 86_400))?;
+                (format!("t.path IN (SELECT path FROM hits) AND {season_only}"), "(SELECT n FROM hits h WHERE h.path = t.path) DESC, t.path LIMIT 100".into(), vec![])
+            }
             "review" => ("COALESCE(s.review, 0) != 0".into(), format!("s.last_dislike DESC, {WHO} COLLATE NOCASE, t.title COLLATE NOCASE"), vec![]),
             "playlist" => return self.resolve_playlist_tracks(Path::new(rest)),
             "search" => {
@@ -1580,6 +1607,22 @@ impl Library {
         let mut q = self.db.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = q.query_map(rusqlite::params_from_iter(args.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|e| e.to_string())?;
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Fills the temp table `hits(path, n)`: how often each track was played (our log plus Last.fm scrobbles matched by
+    /// title and artist) at times where `cond` holds; `cond` sees the play as `x` (`x.path`, `x.at`).
+    fn fill_hits(&self, cond: &str) -> Result<(), String> {
+        let sql = format!(
+            "CREATE TEMP TABLE IF NOT EXISTS hits(path TEXT PRIMARY KEY, n INTEGER NOT NULL);
+             DELETE FROM hits;
+             INSERT INTO hits SELECT path, COUNT(*) FROM (
+                SELECT path, at FROM plays_log
+                UNION ALL
+                SELECT t.path, s.at FROM scrobbles s JOIN tracks t
+                  ON lower(trim(t.title)) = lower(trim(s.track)) AND lower(trim(t.artist)) = lower(trim(s.artist))
+             ) x WHERE {cond} GROUP BY path;"
+        );
+        self.db.execute_batch(&sql).map_err(|e| e.to_string())
     }
 
     /// What playing an item means: a track plays its node's list from that track; `shuffle` shuffles everything;

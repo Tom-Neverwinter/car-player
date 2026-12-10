@@ -1127,6 +1127,18 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
+                    id: "timeofday".into(),
+                    title: "This Time of Day".into(),
+                    subtitle: "What you play around now".into(),
+                    playable: false,
+                },
+                Item {
+                    id: "onthisday".into(),
+                    title: "On This Day".into(),
+                    subtitle: "Played on this date in earlier years".into(),
+                    playable: false,
+                },
+                Item {
                     id: "never".into(),
                     title: "Never Played".into(),
                     subtitle: "Not heard yet".into(),
@@ -1402,6 +1414,13 @@ impl PlayerApp {
                 && ui.button("Instant Mix from this song").clicked()
             {
                 *jump_out = Some((id.clone(), name.clone()));
+                ui.close();
+            }
+            if let Some((mix, _)) = &links.mix
+                && let Some(path) = mix.strip_prefix("mix\u{1f}")
+                && ui.button("Often played with this").clicked()
+            {
+                *jump_out = Some((format!("with\u{1f}{path}"), "Played With This".into()));
                 ui.close();
             }
             if let Some((mix, _)) = &links.mix
