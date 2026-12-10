@@ -118,6 +118,12 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert_eq!(voice.paths.len(), 3);
     assert!(lib.play_at(&format!("voice{SEP}{SEP}{SEP}{SEP}{SEP}{SEP}no such song"), jul_15_2026).unwrap().is_none());
 
+    // Album views number the tracks from their tags
+    let album_id = lib.children(&format!("search{SEP}tests")).unwrap()[0].id.clone();
+    let n = Decoder::open(&fx("a-44k.flac")).unwrap().tags.track;
+    let want = if n > 0 { format!("{n}. Tone A") } else { "Tone A".to_string() };
+    assert!(lib.children(&album_id).unwrap().iter().any(|i| i.title == want), "{want}");
+
     // Never played, then Years
     assert_eq!(lib.tracks_at("never", jul_15_2026).unwrap().len(), 3);
     let years = lib.children("years").unwrap();
@@ -277,6 +283,31 @@ fn engine_manual_skip_blends_into_the_next_track() {
     e.send(Cmd::Stop);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(e.status().state, State::Stopped);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_move_reorders_and_keeps_the_playing_track() {
+    let e = Engine::new();
+    let (a, b, c) = (fx("a-44k.flac"), fx("b-44k.flac"), fx("c-48k.mp3"));
+    e.send(Cmd::Queue(vec![a.clone(), b.clone(), c.clone()], 1));
+    let mut seq = 0;
+    while e.wait(seq, Duration::from_secs(5)).state != State::Playing {
+        seq = e.status().seq;
+    }
+    e.send(Cmd::Move { from: 1, to: 0 }); // the playing track moves up
+    e.send(Cmd::Move { from: 2, to: 1 }); // a later one moves above another
+    let want = vec![b, c, a];
+    let s = loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled with {:?}", e.queue());
+        seq = s.seq;
+        if e.queue() == want {
+            break s;
+        }
+    };
+    assert_eq!(s.index, 0, "the playing track's new place");
+    assert_eq!(s.state, State::Playing, "kept playing");
 }
 
 #[test]

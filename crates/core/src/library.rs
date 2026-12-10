@@ -956,11 +956,35 @@ impl Library {
 
     /// A node's tracks as playable items.
     fn track_items(&self, node: &str) -> Result<Vec<Item>, String> {
+        let numbers = self.album_numbers(node);
         Ok(self
             .tracks(node)?
             .into_iter()
-            .map(|(path, title, artist)| Item { id: format!("{node}{TRACK}{path}"), title, subtitle: or_unknown(&artist, "artist"), playable: true })
+            .map(|(path, title, artist)| {
+                let title = match numbers.get(&path) {
+                    Some(n) => format!("{n}. {title}"),
+                    None => title,
+                };
+                Item { id: format!("{node}{TRACK}{path}"), title, subtitle: or_unknown(&artist, "artist"), playable: true }
+            })
             .collect())
+    }
+
+    /// In an album view, each track's number as shown: "3", or "2-03" when the album has several discs.
+    fn album_numbers(&self, node: &str) -> HashMap<String, String> {
+        let Some(rest) = node.strip_prefix("album").and_then(|r| r.strip_prefix(SEP)) else { return HashMap::new() };
+        let (who, album) = rest.split_once(SEP).unwrap_or(("", rest));
+        let Ok(mut q) = self.db.prepare(&format!("SELECT t.path, t.disc, t.track FROM tracks t WHERE t.album = ?1 AND {WHO} = ?2")) else {
+            return HashMap::new();
+        };
+        let Ok(rows) = q.query_map([album, who], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) else {
+            return HashMap::new();
+        };
+        let rows: Vec<_> = rows.flatten().filter(|r| r.2 > 0).collect();
+        let discs = rows.iter().map(|r| r.1.max(1)).max().unwrap_or(1) > 1;
+        rows.into_iter()
+            .map(|(p, d, t)| (p, if discs { format!("{}-{t:02}", d.max(1)) } else { t.to_string() }))
+            .collect()
     }
 
     /// A node's tracks in play order: (path, title, artist).

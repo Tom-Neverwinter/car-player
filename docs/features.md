@@ -122,11 +122,11 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Favorites** *(BP)*
 - [ ] **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
 - [ ] **Grid or list views** per category, with grid sizes *(PA, BP)* · UI
-- [ ] **Track numbers and disc numbers** shown *(PA, BP)*
+- [x] ✅ **Track numbers and disc numbers** shown *(PA, BP)*
 - [ ] **Instant mix** (similar tracks to the current one) *(BP)*
 
 ## 6. Queue and playlists
-- [ ] **Queue view**: reorder, remove, clear, show total duration *(PA, BP)* · UI
+- [x] ✅ **Queue view**: reorder, remove, clear, show total duration *(PA, BP)* · UI
 - [ ] **Play next / add to queue** *(PA, BP)*
 - [ ] **Restore the previous queue** *(BP)*
 - [ ] **What happens at the end of the queue** (stop, return to the category, repeat) *(PA)*
@@ -178,7 +178,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Media notification** with controls ✅ *(PA, BP)*
 - [ ] **Choose the notification buttons** (up to 6) *(PA)*
 - [ ] **Colorized notification** from the album art *(PA)*
-- [ ] **Remove the notification when paused** for a while, or keep it *(PA, BP)*
+- [x] ✅ **Remove the notification when paused** for a while, or keep it *(PA, BP)*
 - [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)*
 - [ ] **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)*
 - [ ] **Quick Settings tile** *(New)*

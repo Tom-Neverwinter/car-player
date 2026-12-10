@@ -15,9 +15,11 @@ pub enum AppTheme {
     Amber,
     Green,
     Classic,
+    /// The one light theme, for daylight and sun on the screen.
+    Daylight,
 }
 
-pub const ALL_THEMES: [AppTheme; 8] = [
+pub const ALL_THEMES: [AppTheme; 9] = [
     AppTheme::Crystal,
     AppTheme::Oled,
     AppTheme::VfdBlue,
@@ -26,6 +28,7 @@ pub const ALL_THEMES: [AppTheme; 8] = [
     AppTheme::Amber,
     AppTheme::Green,
     AppTheme::Classic,
+    AppTheme::Daylight,
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,6 +99,7 @@ impl AppTheme {
             Self::Amber => "amber",
             Self::Green => "green",
             Self::Classic => "classic",
+            Self::Daylight => "daylight",
         }
     }
 
@@ -109,6 +113,7 @@ impl AppTheme {
             Self::Amber => "Amber P3",
             Self::Green => "Phosphor P1",
             Self::Classic => "Classic",
+            Self::Daylight => "Daylight",
         }
     }
 
@@ -121,6 +126,7 @@ impl AppTheme {
             "amber" => Self::Amber,
             "green" | "phosphor" => Self::Green,
             "classic" | "cref" => Self::Classic,
+            "daylight" | "light" => Self::Daylight,
             _ => Self::Crystal,
         }
     }
@@ -130,8 +136,25 @@ impl AppTheme {
         ALL_THEMES[(idx + 1) % ALL_THEMES.len()]
     }
 
+    pub fn is_light(self) -> bool {
+        self == Self::Daylight
+    }
+
     pub fn palette(self) -> Palette {
         match self {
+            // Ink on paper-white with a deeper ice blue that reads in sunlight
+            Self::Daylight => Palette {
+                bg_base: hex(0xF3F5F9),
+                bg_panel: hex(0xECF0F5),
+                bg_card: hex(0xFFFFFF),
+                bg_elevated: hex(0xE2E8F0),
+                hairline: hex(0xD0D8E4),
+                text_primary: hex(0x0F172A),
+                text_secondary: hex(0x3F4C61),
+                text_muted: hex(0x6B7A90),
+                primary: hex(0x0F172A),
+                ice: hex(0x1F5FC4),
+            },
             // Clean white & subtle crystalline glacier blue on deep midnight glass
             Self::Crystal => Palette {
                 bg_base: hex(0x080B10),
@@ -245,7 +268,7 @@ pub fn apply_theme(ctx: &Context, theme: AppTheme, ui_style: UiStyle, ui_scale: 
     let p = theme.palette();
     let cr = CornerRadius::same(ui_style.corner(7.0) as u8);
 
-    let mut v = Visuals::dark();
+    let mut v = if theme.is_light() { Visuals::light() } else { Visuals::dark() };
     v.override_text_color = None;
     v.panel_fill = p.bg_base;
     v.window_fill = p.bg_panel;
@@ -314,6 +337,17 @@ mod tests {
             assert_ne!(p.text_primary, p.bg_base, "{}", t.id());
             assert_ne!(p.primary, p.bg_base, "{}", t.id());
             assert_ne!(p.ice, p.bg_base, "{}", t.id());
+            // readable text: at least 4.5:1 contrast (WCAG AA) against the background
+            let lum = |c: Color32| {
+                let f = |v: u8| {
+                    let v = v as f32 / 255.0;
+                    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+                };
+                0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+            };
+            let (a, b) = (lum(p.text_primary), lum(p.bg_base));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{}: text contrast {ratio:.1}", t.id());
         }
         assert_eq!(AppTheme::parse("mono"), AppTheme::Oled);
         assert_eq!(AppTheme::parse("vfd-green"), AppTheme::Vfd);

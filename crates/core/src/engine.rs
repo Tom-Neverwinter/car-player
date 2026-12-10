@@ -142,6 +142,8 @@ pub enum Cmd {
     JumpTo(usize),
     /// Remove an item from the existing queue.
     RemoveAt(usize),
+    /// Move a queue entry (drag to reorder); what's playing keeps playing.
+    Move { from: usize, to: usize },
     /// Add a track either right after the current track (`play_next = true`) or at the end of the queue.
     Enqueue {
         path: PathBuf,
@@ -653,6 +655,28 @@ impl Run {
                     } else {
                         self.sync_queue_mirror();
                     }
+                }
+            }
+            Cmd::Move { from, to } => {
+                if from < self.queue.len() && to < self.queue.len() && from != to {
+                    let p = self.queue.remove(from);
+                    self.queue.insert(to, p);
+                    let shift = |i: usize| {
+                        if i == from {
+                            to
+                        } else if from < i && i <= to {
+                            i - 1
+                        } else if to <= i && i < from {
+                            i + 1
+                        } else {
+                            i
+                        }
+                    };
+                    self.index = shift(self.index);
+                    self.dec_index = shift(self.dec_index);
+                    self.next.iter_mut().for_each(|t| t.index = shift(t.index));
+                    self.play_next_at = None;
+                    self.sync_queue_mirror();
                 }
             }
             Cmd::Enqueue { path, play_next } => {

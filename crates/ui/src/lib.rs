@@ -565,6 +565,8 @@ pub struct PlayerApp {
     cached_queue_seq: u64,
     cached_queue_rows: Vec<(PathBuf, String, String)>,
     cached_queue_ms: u64,
+    /// Dragging a queue row by its number: (from, drop target).
+    queue_drag: Option<(usize, usize)>,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -687,6 +689,7 @@ impl PlayerApp {
             cached_queue_seq: u64::MAX,
             cached_queue_rows: Vec::new(),
             cached_queue_ms: 0,
+            queue_drag: None,
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -2267,7 +2270,27 @@ impl PlayerApp {
                     let (_, title, artist) = &self.cached_queue_rows[idx];
                     let current = idx == status.index;
                     let (row_rect, row_resp) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::click());
+                    // the number column is the drag handle; dragging anywhere else still scrolls
+                    let handle_rect = Rect::from_min_size(row_rect.min, Vec2::new(40.0, row_h));
+                    let handle = ui.interact(handle_rect, ui.scope_id().with(("queue_handle", idx)), Sense::drag());
+                    if handle.drag_started() {
+                        self.queue_drag = Some((idx, idx));
+                    }
+                    if let Some((from, _)) = self.queue_drag
+                        && ui.ctx().pointer_interact_pos().is_some_and(|pt| pt.y >= row_rect.top() && pt.y < row_rect.bottom())
+                    {
+                        self.queue_drag = Some((from, idx));
+                    }
                     let rp = ui.painter();
+                    if let Some((from, to)) = self.queue_drag {
+                        if idx == from {
+                            rp.rect_filled(row_rect, 0.0, with_alpha(p.primary, 22));
+                        }
+                        if idx == to && to != from {
+                            let y = if to > from { row_rect.bottom() - 1.0 } else { row_rect.top() + 1.0 };
+                            rp.line_segment([Pos2::new(row_rect.left(), y), Pos2::new(row_rect.right(), y)], Stroke::new(2.0, ice));
+                        }
+                    }
 
                     if current {
                         rp.rect_filled(row_rect, 0.0, with_alpha(ice, 18));
@@ -2321,6 +2344,14 @@ impl PlayerApp {
                 }
             });
 
+        if let Some((from, to)) = self.queue_drag
+            && !ui.input(|i| i.pointer.any_down())
+        {
+            self.queue_drag = None;
+            if from != to {
+                self.core.engine.send(Cmd::Move { from, to });
+            }
+        }
         if let Some(i) = jump_to {
             self.core.notify_user_play();
             self.core.engine.send(Cmd::JumpTo(i));

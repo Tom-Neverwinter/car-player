@@ -46,6 +46,13 @@ public class PlaybackService extends MediaBrowserService {
     private AudioManager audio;
     private AudioFocusRequest focus;
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** Paused this long, the notification goes; the session stays, so system media controls can still resume. */
+    private static final long CLEAR_PAUSED_MS = 15 * 60 * 1000;
+    private final Runnable clearPausedNotification = this::clearPausedNotification;
+
+    private void clearPausedNotification() {
+        if (state != PlaybackState.STATE_PLAYING) getSystemService(NotificationManager.class).cancel(1);
+    }
     private boolean foreground, resumeOnGain, noisyOn, hasFocus, lastAutoHideNav = true;
     private volatile boolean pauseOnNoisy = true;
     private int state;
@@ -227,6 +234,7 @@ public class PlaybackService extends MediaBrowserService {
             notifyChildrenChanged(ROOT);
         }
         Notification n = notification(f[6], f[7], bmp);
+        main.removeCallbacks(clearPausedNotification);
         if (state == PlaybackState.STATE_PLAYING) {
             if (uiPlay || !hasFocus) takeFocus();
             if (!noisyOn) {
@@ -261,6 +269,7 @@ public class PlaybackService extends MediaBrowserService {
         if (state == PlaybackState.STATE_PAUSED) {
             stopForeground(STOP_FOREGROUND_DETACH);
             getSystemService(NotificationManager.class).notify(1, n);
+            main.postDelayed(clearPausedNotification, CLEAR_PAUSED_MS);
         } else {
             stopForeground(STOP_FOREGROUND_REMOVE);
             audio.abandonAudioFocusRequest(focus);
@@ -456,8 +465,37 @@ public class PlaybackService extends MediaBrowserService {
     }
 
     private final Callback callback = new Callback();
+    /** Presses of a headset's single button, counted until it goes quiet: 1 play/pause, 2 next, 3 previous. */
+    private int presses;
+    private final Runnable resolvePresses = () -> {
+        int n = presses;
+        presses = 0;
+        if (n == 1) {
+            if (state == PlaybackState.STATE_PLAYING) callback.onPause();
+            else callback.onPlay();
+        } else if (n == 2) {
+            callback.onSkipToNext();
+        } else if (n >= 3) {
+            callback.onSkipToPrevious();
+        }
+    };
 
     private final class Callback extends MediaSession.Callback {
+        @Override
+        public boolean onMediaButtonEvent(Intent i) {
+            android.view.KeyEvent k = i.getParcelableExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent.class);
+            int code = k == null ? 0 : k.getKeyCode();
+            if (code != android.view.KeyEvent.KEYCODE_HEADSETHOOK && code != android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                return super.onMediaButtonEvent(i); // dedicated play, pause, next, previous keys act at once
+            }
+            if (k.getAction() == android.view.KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0) {
+                presses++;
+                main.removeCallbacks(resolvePresses);
+                main.postDelayed(resolvePresses, 450);
+            }
+            return true;
+        }
+
         @Override
         public void onPlay() {
             if (preparedSearch != null) {
