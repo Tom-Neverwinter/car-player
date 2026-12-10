@@ -939,7 +939,15 @@ impl Library {
                 out
             }
             "artists" => list(&format!("SELECT {WHO} AS w, '', COUNT(*) FROM tracks t GROUP BY w ORDER BY w = '', {} COLLATE NOCASE", no_the("w")), "artist", &[])?,
-            "albums" => list(&format!("{albums} GROUP BY t.album, w ORDER BY t.album = '', {} COLLATE NOCASE", no_the("t.album")), "album", &[])?,
+            "albums" => {
+                let order = match self.get_setting("sort_albums").as_deref() {
+                    Some("artist") => format!("w = '', {} COLLATE NOCASE, MAX(t.year), t.album COLLATE NOCASE", no_the("w")),
+                    Some("year") => "MAX(t.year) DESC, t.album COLLATE NOCASE".to_string(),
+                    Some("added") => "MAX(t.mtime) DESC".to_string(),
+                    _ => format!("t.album = '', {} COLLATE NOCASE", no_the("t.album")),
+                };
+                list(&format!("{albums} GROUP BY t.album, w ORDER BY {order}"), "album", &[])?
+            }
             "artist" => {
                 let mut albs = list(&format!("{albums} WHERE w = ?1 GROUP BY t.album ORDER BY MAX(t.year), t.album COLLATE NOCASE"), "album", &[rest])?;
                 let total_songs: i64 = self
@@ -1107,11 +1115,18 @@ impl Library {
             // newly added songs show even while they're cooling down after a skip
             "recent" => (season_only, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
             "shuffle" => (active_rotation, format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![]),
-            "all" => (
-                season_only,
-                format!("t.title = '', t.title COLLATE NOCASE, {WHO} COLLATE NOCASE, t.album COLLATE NOCASE, {in_album}"),
-                vec![],
-            ),
+            "all" => {
+                let order = match self.get_setting("sort_songs").as_deref() {
+                    Some("artist") => format!("{WHO} = '', {} COLLATE NOCASE, t.album COLLATE NOCASE, {in_album}", no_the(WHO)),
+                    Some("album") => format!("t.album = '', t.album COLLATE NOCASE, {in_album}"),
+                    Some("added") => "t.mtime DESC, t.path".to_string(),
+                    Some("year") => format!("t.year DESC, t.album COLLATE NOCASE, {in_album}"),
+                    Some("length") => "t.dur_ms DESC, t.path".to_string(),
+                    Some("plays") => "COALESCE(s.plays, 0) DESC, t.title COLLATE NOCASE".to_string(),
+                    _ => format!("t.title = '', t.title COLLATE NOCASE, {WHO} COLLATE NOCASE, t.album COLLATE NOCASE, {in_album}"),
+                };
+                (season_only, order, vec![])
+            }
             "keepers" => (
                 format!("COALESCE(s.likes, 0) > 0 AND {active_rotation}"),
                 format!("s.likes DESC, COALESCE(s.plays, 0) DESC, {WHO} COLLATE NOCASE, t.title COLLATE NOCASE"),

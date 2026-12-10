@@ -120,7 +120,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Never played** *(BP)*
 - [ ] **Top rated** *(PA, BP)*
 - [x] ✅ **Favorites** *(BP)*
-- [ ] **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
+- [x] ✅ **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
 - [ ] **Grid or list views** per category, with grid sizes *(PA, BP)* · UI
 - [x] ✅ **Track numbers and disc numbers** shown *(PA, BP)*
 - [x] ✅ **Instant mix** (similar tracks to the current one) *(BP)*

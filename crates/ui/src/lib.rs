@@ -627,6 +627,9 @@ pub struct PlayerApp {
     /// Your saved EQ presets, and the name box for saving one.
     eq_presets: Vec<(String, [f32; 10])>,
     eq_name: String,
+    /// List orders ("title" is the default): songs and albums.
+    sort_songs: String,
+    sort_albums: String,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -760,6 +763,8 @@ impl PlayerApp {
             eq: player_core::dsp::EqSettings::parse(cfg.get("eq").map_or("", |v| v.as_str())),
             eq_presets: player_core::dsp::parse_presets(cfg.get("eq_presets").map_or("", |v| v.as_str())),
             eq_name: String::new(),
+            sort_songs: cfg.get("sort_songs").cloned().unwrap_or_else(|| "title".into()),
+            sort_albums: cfg.get("sort_albums").cloned().unwrap_or_else(|| "title".into()),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -2016,7 +2021,13 @@ impl PlayerApp {
         let sub_sz = self.row_density.sub_size();
         let total_rows = self.cached_items.len();
         let is_hidden_view = cur_node == "review";
+        let alphabetical = match self.page {
+            LibPage::Tracks => self.sort_songs == "title",
+            LibPage::Albums => self.sort_albums == "title",
+            _ => true,
+        };
         let show_az_rail = !self.search_open
+            && alphabetical
             && total_rows >= 8
             && ((self.nav_stack.is_empty() && self.page != LibPage::Playlists) || cur_node.starts_with("artist_all"));
         let rail_w = if show_az_rail { 24.0 } else { 0.0 };
@@ -3249,6 +3260,26 @@ impl PlayerApp {
                     for (n, lbl) in [("0", "Off"), ("2", "2"), ("3", "3"), ("5", "5")] {
                         if ui.selectable_label(cur == n || (cur.is_empty() && n == "0"), lbl).clicked() {
                             self.save_setting("min_group_songs", n);
+                            self.core.bump_rev();
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Sort songs by:").size(13.0).color(p.text_secondary));
+                    for (v, lbl) in [("title", "Title"), ("artist", "Artist"), ("album", "Album"), ("year", "Year"), ("added", "Date added"), ("length", "Length"), ("plays", "Plays")] {
+                        if ui.selectable_label(self.sort_songs == v, lbl).clicked() {
+                            self.sort_songs = v.into();
+                            self.save_setting("sort_songs", v);
+                            self.core.bump_rev();
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Sort albums by:").size(13.0).color(p.text_secondary));
+                    for (v, lbl) in [("title", "Title"), ("artist", "Artist"), ("year", "Year"), ("added", "Date added")] {
+                        if ui.selectable_label(self.sort_albums == v, lbl).clicked() {
+                            self.sort_albums = v.into();
+                            self.save_setting("sort_albums", v);
                             self.core.bump_rev();
                         }
                     }
