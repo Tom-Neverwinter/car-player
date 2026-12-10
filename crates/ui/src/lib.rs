@@ -567,6 +567,9 @@ pub struct PlayerApp {
     cached_queue_ms: u64,
     /// Dragging a queue row by its number: (from, drop target).
     queue_drag: Option<(usize, usize)>,
+    /// Now Playing's info line under the artist: genre (on by default), file format and sample rate (off).
+    show_genre: bool,
+    show_format: bool,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -690,6 +693,8 @@ impl PlayerApp {
             cached_queue_rows: Vec::new(),
             cached_queue_ms: 0,
             queue_drag: None,
+            show_genre: cfg.get("show_genre").is_none_or(|v| v != "0"),
+            show_format: cfg.get("show_format").is_some_and(|v| v == "1"),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -1574,48 +1579,57 @@ impl PlayerApp {
                 }
             }
 
-            let ext = Path::new(&status.path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_uppercase())
-                .unwrap_or_default();
-            let fmt_info = if ext.is_empty() {
-                String::new()
-            } else if status.rate > 0 {
-                format!("{ext} {:.1} kHz", status.rate as f32 / 1000.0)
+            let fmt_info = if self.show_format {
+                let ext = Path::new(&status.path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_uppercase())
+                    .unwrap_or_default();
+                if !ext.is_empty() && status.rate > 0 {
+                    format!("{ext} {:.1} kHz", status.rate as f32 / 1000.0)
+                } else {
+                    ext
+                }
             } else {
-                ext
+                String::new()
             };
-            let group_link = links.album.as_ref().or(links.folder.as_ref());
-            if group_link.is_some() || !fmt_info.is_empty() {
+            // album (or folder) · genre · format, each part optional; album and genre open their lists
+            let mut parts: Vec<(String, Option<(String, String)>)> = Vec::new();
+            if let Some((id, n)) = links.album.as_ref().or(links.folder.as_ref()) {
+                parts.push((truncate_str(n, 30), Some((id.clone(), n.clone()))));
+            }
+            if self.show_genre
+                && let Some((id, n)) = links.genre.as_ref()
+                && !n.is_empty()
+            {
+                parts.push((truncate_str(n, 20), Some((id.clone(), n.clone()))));
+            }
+            if !fmt_info.is_empty() {
+                parts.push((fmt_info, None));
+            }
+            if !parts.is_empty() {
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
-                    let grp_text = group_link.map(|(_, n)| truncate_str(n, 30)).unwrap_or_default();
-                    let sep_text = if !grp_text.is_empty() && !fmt_info.is_empty() { "  ·  " } else { "" };
-                    let approx_w = (grp_text.chars().count() + sep_text.len() + fmt_info.len()) as f32 * 7.2;
-                    ui.add_space(((avail_w - approx_w) * 0.5).max(4.0));
+                    let chars: usize = parts.iter().map(|(t, _)| t.chars().count() + 5).sum();
+                    ui.add_space(((avail_w - chars as f32 * 7.2) * 0.5).max(4.0));
                     ui.spacing_mut().item_spacing.x = 0.0;
-
-                    if let Some((gid, gname)) = group_link {
-                        let g_resp = ui.add(
-                            egui::Label::new(RichText::new(&grp_text).size(12.8).color(p.text_muted)).sense(Sense::click()),
-                        );
-                        if g_resp.hovered() {
-                            ui.painter().line_segment(
-                                [g_resp.rect.left_bottom(), g_resp.rect.right_bottom()],
-                                Stroke::new(1.0, with_alpha(ice, 150)),
-                            );
+                    for (i, (text, target)) in parts.iter().enumerate() {
+                        if i > 0 {
+                            ui.label(RichText::new("  ·  ").size(12.8).color(p.text_muted));
                         }
-                        Self::attach_track_jump_menu(&g_resp, &links, &mut pending_jump);
-                        if g_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            pending_jump = Some((gid.clone(), gname.clone()));
+                        let Some((id, name)) = target else {
+                            ui.label(RichText::new(text).size(12.8).color(p.text_muted));
+                            continue;
+                        };
+                        let r = ui.add(egui::Label::new(RichText::new(text).size(12.8).color(p.text_muted)).sense(Sense::click()));
+                        if r.hovered() {
+                            ui.painter()
+                                .line_segment([r.rect.left_bottom(), r.rect.right_bottom()], Stroke::new(1.0, with_alpha(ice, 150)));
                         }
-                    }
-                    if !sep_text.is_empty() {
-                        ui.label(RichText::new(sep_text).size(12.8).color(p.text_muted));
-                    }
-                    if !fmt_info.is_empty() {
-                        ui.label(RichText::new(fmt_info).size(12.8).color(p.text_muted));
+                        Self::attach_track_jump_menu(&r, &links, &mut pending_jump);
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            pending_jump = Some((id.clone(), name.clone()));
+                        }
                     }
                 });
             }
@@ -2387,6 +2401,19 @@ impl PlayerApp {
             let mut reset_insets = false;
 
             settings_section(ui, &p, card_cr, "Display & Scale", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Now Playing shows:").size(13.5).color(p.text_secondary));
+                    let mut g = self.show_genre;
+                    if ui.checkbox(&mut g, "Genre").changed() {
+                        self.show_genre = g;
+                        self.save_setting("show_genre", if g { "1" } else { "0" });
+                    }
+                    let mut f = self.show_format;
+                    if ui.checkbox(&mut f, "File format & sample rate").changed() {
+                        self.show_format = f;
+                        self.save_setting("show_format", if f { "1" } else { "0" });
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("UI Scale:").size(13.5).color(p.text_secondary));
                     for &(val, lbl) in &[(1.00f32, "100%"), (1.15, "115%"), (1.25, "125%"), (1.40, "140%")] {
