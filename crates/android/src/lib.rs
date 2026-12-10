@@ -307,6 +307,16 @@ mod jni_glue {
         res.is_ok()
     }
 
+    /// `void importPlaylists(String lists)`: Android's playlists, `name\tpath…` per line.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_importPlaylists<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, lists: JString<'a>) {
+        env.with_env(|env| -> Result<(), Error> {
+            core().import_system_playlists(&lists.try_to_string(env)?);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `void importLastfm(String dir)`: Last.fm CSVs picked by the user, copied into `dir`.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_importLastfm<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, dir: JString<'a>) {

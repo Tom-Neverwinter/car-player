@@ -364,6 +364,34 @@ impl CoreContext {
         self.notify(msg);
     }
 
+    /// Android's own (MediaStore) playlists, one per line as `name\tpath\tpath…`, saved as M3U files in
+    /// Music/Playlists; ones that already exist there are left alone.
+    pub fn import_system_playlists(&self, lists: &str) {
+        let root = self.music_dir.lock().unwrap().clone();
+        let (mut made, mut skipped) = (0, 0);
+        let res = Library::open(&self.db_path).map(|lib| {
+            for line in lists.lines() {
+                let mut f = line.split('\t');
+                let name = f.next().unwrap_or("").trim();
+                let paths: Vec<PathBuf> = f.filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+                if name.is_empty() || paths.is_empty() {
+                    continue;
+                }
+                match lib.create_playlist(&root, name, &paths) {
+                    Ok(_) => made += 1,
+                    Err(_) => skipped += 1,
+                }
+            }
+        });
+        let msg = match res {
+            Err(e) => format!("Import failed: {e}"),
+            Ok(()) if made + skipped == 0 => "Android has no playlists with songs in them".to_string(),
+            Ok(()) => format!("Imported {made} playlists{}", if skipped > 0 { format!(" ({skipped} already here)") } else { String::new() }),
+        };
+        self.bump_rev();
+        self.notify(msg);
+    }
+
     /// "backup", "restore" or "lastfm": the platform's picker; on the desktop a fixed file next to the library.
     pub fn backup_or_restore(&self, mode: &str) {
         if let Some(h) = self.file_hook.lock().unwrap().clone() {
@@ -4412,6 +4440,14 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
+                if cfg!(target_os = "android")
+                    && ui
+                        .button("Import Android's playlists")
+                        .on_hover_text("Playlists other music apps saved in Android, copied to Music/Playlists as M3U")
+                        .clicked()
+                {
+                    self.core.platform_call("importSystemPlaylists", String::new());
+                }
                 let hidden = self.ensure_lib().map(|l| l.skip_dirs()).unwrap_or_default();
                 if !hidden.is_empty() {
                     ui.label(RichText::new("Hidden folders:").size(13.0).color(p.text_secondary));
@@ -5239,5 +5275,27 @@ mod start_page_tests {
         assert_eq!(start_tab("playlists"), (Tab::Library, LibPage::Playlists));
         assert_eq!(start_tab("gone"), (Tab::Library, LibPage::Tracks));
         assert_eq!(title_case("PLAYLISTS"), "Playlists");
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn system_playlists_become_m3u_files_once() {
+        let root = std::env::temp_dir().join(format!("player-sysimport-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let music = root.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let core = CoreContext::new(root.join("data"), music.clone(), None);
+        let song = music.join("a.flac").to_string_lossy().into_owned();
+        core.import_system_playlists(&format!("Road Trip\t{song}\nEmpty\n"));
+        let pl = music.join("Playlists").join("Road Trip.m3u8");
+        assert!(std::fs::read_to_string(&pl).unwrap().contains("a.flac"));
+        core.import_system_playlists(&format!("Road Trip\t{song}\n"));
+        assert_eq!(std::fs::read_dir(music.join("Playlists")).unwrap().count(), 1, "no duplicate");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

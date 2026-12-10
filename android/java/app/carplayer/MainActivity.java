@@ -102,6 +102,35 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    /** Reads Android's MediaStore playlists (other players' lists) and hands them to the app to save as M3U. */
+    @SuppressWarnings("deprecation") // MediaStore.Audio.Playlists is deprecated but still where other players keep them
+    public void importSystemPlaylists(String unused) {
+        new Thread(() -> {
+            StringBuilder out = new StringBuilder();
+            android.content.ContentResolver cr = getContentResolver();
+            String[] cols = {android.provider.MediaStore.Audio.Playlists._ID, android.provider.MediaStore.Audio.Playlists.NAME};
+            try (android.database.Cursor c = cr.query(android.provider.MediaStore.Audio.Playlists.EXTERNAL_CONTENT_URI, cols, null, null, null)) {
+                while (c != null && c.moveToNext()) {
+                    long id = c.getLong(0);
+                    StringBuilder line = new StringBuilder(c.getString(1).replace('\t', ' ').replace('\n', ' '));
+                    Uri members = android.provider.MediaStore.Audio.Playlists.Members.getContentUri("external", id);
+                    String[] mc = {android.provider.MediaStore.Audio.Playlists.Members.DATA};
+                    try (android.database.Cursor m = cr.query(members, mc, null, null, android.provider.MediaStore.Audio.Playlists.Members.PLAY_ORDER)) {
+                        while (m != null && m.moveToNext()) {
+                            String p = m.getString(0);
+                            if (p != null) line.append('\t').append(p);
+                        }
+                    }
+                    out.append(line).append('\n');
+                }
+            } catch (RuntimeException e) {
+                Native.notice("Couldn't read Android's playlists: " + e.getMessage());
+                return;
+            }
+            Native.importPlaylists(out.toString());
+        }, "import-playlists").start();
+    }
+
     public void showOutputSwitcher(String unused) {
         runOnUiThread(() -> android.media.MediaRouter2.getInstance(this).showSystemOutputSwitcher());
     }

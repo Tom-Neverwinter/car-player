@@ -48,6 +48,9 @@ final class Native {
     /** The system's dark mode (Configuration.uiMode), for following day/night. */
     static native void setNight(boolean night);
 
+    /** Android's playlists for import: "name\tpath\tpath…" per line. */
+    static native void importPlaylists(String lists);
+
     /** Imports the Last.fm CSVs copied into this folder (then removes it). */
     static native void importLastfm(String dir);
 }
