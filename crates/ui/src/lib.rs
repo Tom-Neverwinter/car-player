@@ -647,6 +647,15 @@ const LIB_PAGES: [LibPage; 6] = [
     LibPage::Playlists,
 ];
 
+/// The screen to open on (setting `start_page`): "playing", "queue" or a library page's node ("all", "albums"…).
+fn start_tab(v: &str) -> (Tab, LibPage) {
+    match v {
+        "queue" => (Tab::Queue, LibPage::Tracks),
+        "" | "playing" => (Tab::Playing, LibPage::Tracks),
+        _ => (Tab::Library, LIB_PAGES.into_iter().find(|p| p.node() == v).unwrap_or(LibPage::Tracks)),
+    }
+}
+
 impl LibPage {
     fn title(self) -> &'static str {
         match self {
@@ -914,8 +923,8 @@ impl PlayerApp {
         Self {
             core,
             lib: None,
-            tab: Tab::Playing,
-            page: LibPage::Tracks,
+            tab: start_tab(cfg.get("start_page").map_or("", |s| s.as_str())).0,
+            page: start_tab(cfg.get("start_page").map_or("", |s| s.as_str())).1,
             nav_stack: Vec::new(),
             search_open: false,
             search_query: String::new(),
@@ -3164,6 +3173,17 @@ impl PlayerApp {
 
             settings_section(ui, &p, card_cr, "Display & Scale", |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Open on:").size(13.5).color(p.text_secondary));
+                    let cur = self.ensure_lib().and_then(|l| l.get_setting("start_page")).unwrap_or_default();
+                    let mut opts = vec![("playing", "Now Playing".to_string()), ("queue", "Queue".to_string())];
+                    opts.extend(LIB_PAGES.iter().map(|pg| (pg.node(), title_case(pg.title()))));
+                    for (v, lbl) in opts {
+                        if ui.selectable_label(cur == v || (cur.is_empty() && v == "playing"), lbl).clicked() {
+                            self.save_setting("start_page", v);
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Keep screen on:").size(13.5).color(p.text_secondary));
                     for (v, lbl) in [("0", "Off"), ("playing", "While playing"), ("1", "Always")] {
                         if ui.selectable_label(self.keep_screen == v, lbl).clicked() {
@@ -4644,6 +4664,13 @@ fn settings_section(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, bo
         });
 }
 
+/// "PLAYLISTS" → "Playlists".
+fn title_case(s: &str) -> String {
+    let low = s.to_lowercase();
+    let mut c = low.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 fn fmt_ms(ms: u64) -> String {
     let total_s = ms / 1000;
     let m = total_s / 60;
@@ -4825,5 +4852,19 @@ fn bar_strip(ui: &mut Ui, p: &Palette, title: &str, values: &[i64], labels: &[&s
         if Some(i) == peak && v > 0 {
             painter.text(Pos2::new(x0 + (slot - gap) / 2.0, base - bh - 1.0), egui::Align2::CENTER_BOTTOM, v.to_string(), FontId::proportional(10.0), p.text_secondary);
         }
+    }
+}
+
+#[cfg(test)]
+mod start_page_tests {
+    use super::*;
+
+    #[test]
+    fn start_page_setting_picks_the_screen() {
+        assert_eq!(start_tab(""), (Tab::Playing, LibPage::Tracks));
+        assert_eq!(start_tab("queue").0, Tab::Queue);
+        assert_eq!(start_tab("playlists"), (Tab::Library, LibPage::Playlists));
+        assert_eq!(start_tab("gone"), (Tab::Library, LibPage::Tracks));
+        assert_eq!(title_case("PLAYLISTS"), "Playlists");
     }
 }

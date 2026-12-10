@@ -15,7 +15,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Swipeable library tabs (pages)**, with the order and visibility editable ("Manage Pages") *(BP)* · UI
 - [ ] **Sliding left menu** *(BP)* · UI
 - [x] ✅ **Bottom navigation bar** (choose the number of items, show titles) *(BP)* · UI
-- [ ] **Start page**: the page shown when the app opens *(BP)* · UI
+- [x] ✅ **Start page**: the page shown when the app opens *(BP)* · UI
 - [ ] **XMB-style "big mode"** (PSP: one axis for categories, one for items) *(Plan)* · UI
 - [ ] **Landscape layout** and a screen-rotation lock *(PA, BP)* · UI
 - [ ] **Multi-select** in lists (play, queue, add to playlist, delete) *(BP)* · UI
