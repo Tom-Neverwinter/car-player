@@ -37,12 +37,12 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Crossfade**: length, style, and a separate short crossfade for manual skips *(PA, BP)*
 - [ ] **Fade on play/pause/stop** and on seek, with lengths *(PA, BP)*
 - [ ] **Silence between tracks** (adjustable) *(PA)*
-- [ ] **Resume position**: remember the queue and position after a restart *(PA, BP)*
+- [x] ✅ **Resume position**: remember the queue and position after a restart *(PA, BP)*
 - [ ] **Per-track resume** for long tracks (audiobooks, mixes) *(PA "Store/Restore Per Track Progress")*
 - [ ] **Bookmarks** inside a track *(BP)*
 - [ ] **A–B loop / start and end markers** *(BP)*
 - [ ] **Playback speed and pitch control** *(BP)*
-- [ ] **Repeat**: off / all / one *(PA, BP)*
+- [x] ✅ **Repeat**: off / all / one *(PA, BP)*
 - [ ] **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
 - [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*
 - [ ] **Ignore audio focus / no ducking** options *(PA)*
@@ -50,7 +50,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **High-quality resampler** (SoX-class) instead of Android's *(PA)*
 - [ ] **Dither / noise shaping** when reducing bit depth *(PA)*
 - [ ] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*
-- [ ] **Surround downmix** (5.1 → stereo; today only front L/R plays) *(New)*
+- [x] ✅ **Surround downmix** (5.1 → stereo; today only front L/R plays) *(New)*
 
 ## 2. Sound (DSP)
 - [x] **10-band graphic EQ** 📋 *(PA, BP)*
@@ -64,7 +64,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Virtualizer / stereo widening** *(BP)*
 - [ ] **Reverb** with presets *(PA, BP)*
 - [ ] **Balance (left/right)** *(BP "Sound balance")*
-- [ ] **Amplifier / preamp** *(BP)*
+- [x] ✅ **Amplifier / preamp** *(BP)*
 - [ ] **EQ presets**: save, rename, import/export *(PA, BP)*
 - [ ] **Per-folder / per-album / per-device presets** (e.g. one for the car, one for headphones) *(PA "Folder Presets")*
 - [ ] **EQ spectrum display** *(PA)*
@@ -73,31 +73,31 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 3. Formats
 - [x] **MP3, AAC/M4A, FLAC, Ogg Vorbis, ALAC, WAV, AIFF, CAF** ✅
-- [x] **Opus**: 59 files in your library are skipped today 📋
+- [x] ✅ **Opus**: 59 files in your library are skipped today
 - [x] **APE (Monkey's Audio), WavPack** 📋
-- [x] **DSD (DSF/DFF)** 📋 *(PA)*
-- [x] **TTA** 📋
+- [x] ✅ **DSD (DSF/DFF)** *(PA)*
+- [x] ✅ **TTA**
 - [x] **Tracker: MOD/XM/S3M/IT** 📋
 - [x] **Game music: NSF, SPC, GBS, VGM** 📋
 - [x] **HE-AAC (SBR/PS)** 📋
 - [x] **WMA, PSF** (last) 📋
 - [ ] **MIDI with a SoundFont** *(Plan table)*
 - [ ] **CUE sheets** (one big file shown as tracks) *(PA)*
-- [ ] **Playlists as files**: M3U/M3U8, PLS, XSPF *(PA, Plan)*
-- [ ] **Ignore video files** (your Music folder has 70 .mp4s) *(PA, BP)*
+- [x] ✅ **Playlists as files**: M3U/M3U8, PLS, XSPF *(PA, Plan)*
+- [x] ✅ **Ignore video files** (your Music folder has 70 .mp4s) *(PA, BP)*
 - [ ] **Network streams / internet radio URLs** *(PA)*
 
 ## 4. Library and scanning
-- [x] **Library database** with tags (fixes the 15 s scan at every start) 📋
+- [x] ✅ **Library database** with tags (fixes the 15 s scan at every start)
 - [ ] **Choose music folders** to scan *(PA, BP)*
 - [ ] **Folder blacklist** and **track blacklist** *(BP)*
 - [ ] **Skip hidden, `.nomedia`, ringtone and WhatsApp folders** *(BP)*
 - [ ] **Hide short tracks** (under N seconds) *(BP)*
 - [ ] **Auto-rescan** when files change, when charging, on SD card mount *(PA, BP, Plan)*
-- [ ] **Full rescan / reload tags** by hand *(PA, BP)*
-- [ ] **Remove deleted files automatically** *(BP)*
+- [x] ✅ **Full rescan / reload tags** by hand *(PA, BP)*
+- [x] ✅ **Remove deleted files automatically** *(BP)*
 - [ ] **Split multiple artists/genres/composers** ("A; B", "A feat. B") *(PA, BP "Multi Artist Support")*
-- [ ] **Album artist** used for grouping *(PA, BP)*
+- [x] ✅ **Album artist** used for grouping *(PA, BP)*
 - [ ] **Merge albums with the same title** *(BP)*
 - [ ] **Hide "Unknown" artist/album** *(PA, BP)*
 - [ ] **Hide small albums/artists/genres** *(BP)*
@@ -106,20 +106,20 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Tag text encoding** option for old non-UTF-8 files *(PA)*
 
 ## 5. Browsing (categories and views)
-- [ ] **Artists → Albums → Tracks** *(PA, BP)*
-- [ ] **Album artists** *(BP)*
-- [ ] **Albums** *(PA, BP)*
-- [ ] **Genres** *(PA, BP)*
+- [x] ✅ **Artists → Albums → Tracks** *(PA, BP)*
+- [x] ✅ **Album artists** *(BP)*
+- [x] ✅ **Albums** *(PA, BP)*
+- [x] ✅ **Genres** *(PA, BP)*
 - [ ] **Composers** *(PA, BP)*
 - [ ] **Years** *(PA, BP)*
 - [ ] **Folders**, flat and as a hierarchy *(PA, BP)*
-- [ ] **All tracks** *(PA, BP)*
+- [x] ✅ **All tracks** *(PA, BP)*
 - [ ] **Recently added** (tracks and albums) *(PA, BP)*
 - [ ] **Recently played** *(BP)*
 - [ ] **Most played** (all time / this month) *(PA, BP)*
 - [ ] **Never played** *(BP)*
 - [ ] **Top rated** *(PA, BP)*
-- [ ] **Favorites** *(BP)*
+- [x] ✅ **Favorites** *(BP)*
 - [ ] **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
 - [ ] **Grid or list views** per category, with grid sizes *(PA, BP)* · UI
 - [ ] **Track numbers and disc numbers** shown *(PA, BP)*
@@ -139,8 +139,8 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 7. Ratings, stats and smart lists (yours)
 - [x] **👍/👎 in Android Auto and the notification** ✅ buttons (they write a log only) 📋 full model *(Plan)*
-- [x] **Skip ≠ dislike cooldowns** (2 days / 30 / 90 / review) 📋 *(Plan)*
-- [x] **Car Keepers, Quiet Favorites, Review list** 📋 *(Plan)*
+- [x] ✅ **Skip ≠ dislike cooldowns** (2 days / 30 / 90 / review) *(Plan)*
+- [x] ✅ **Car Keepers, Quiet Favorites, Review list** *(Plan)*
 - [x] **Seasonal/holiday rules** on every queue 📋 *(Plan)*
 - [x] **Ratings written to file tags** (POPM, FMPS, APE, MP4) when idle 📋 *(Plan)*
 - [x] **Import ratings already in tags** (from BlackPlayer/Poweramp/MusicBee) 📋 *(PA, Plan)*
@@ -150,7 +150,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Export/import statistics** *(BP)*
 
 ## 8. Tags, album art and lyrics
-- [ ] **Album art on the now-playing screen, Android Auto and the lock screen** (embedded, or `cover.jpg`/`folder.jpg`) *(PA, BP)*
+- [x] ✅ **Album art on the now-playing screen, Android Auto and the lock screen** (embedded, or `cover.jpg`/`folder.jpg`) *(PA, BP)*
 - [ ] **Prefer embedded art over folder art** (or the reverse) *(BP)*
 - [ ] **Set an album cover by hand** from the gallery *(BP)* · UI
 - [ ] **Embed a cover into the files** *(BP)*
@@ -185,7 +185,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **App shortcuts** (long-press the icon: shuffle, Car Keepers) *(BP "Create Shortcut")*
 
 ## 11. Look and feel
-- [x] **Skins/themes** 📋 *(PA, Plan)*
+- [x] ✅ **Skins/themes** *(PA, Plan)*
 - [ ] **Dark / black / light themes**, follow day/night *(PA, BP)*
 - [ ] **Accent color**, colors taken from the album art *(PA, BP)*
 - [ ] **Blurred album-art background** *(PA, BP)*
@@ -195,14 +195,14 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 12. Visualizer
 - [x] **Milkdrop visualizer (projectM)** 📋 *(PA, Plan)*
-- [ ] **Spectrum bars** (simple, cheap) *(PA, BP)*
+- [x] ✅ **Spectrum bars** (simple, cheap) *(PA, BP)*
 - [ ] **Visualizer in the library / now-playing screen** *(PA)*
 
 ## 13. Integrations (your allowed set: Last.fm, Kodi, Home Assistant)
 - [x] **Last.fm scrobbling**, queued offline 📋 *(PA, BP, Plan)*
 - [x] **Last.fm love on 👍** 📋 *(Plan)*
 - [x] **Last.fm tags for holiday/genre detection** 📋 *(Plan)*
-- [x] **Import Last.fm history** (`tools/lastfm_export.py` data) 📋 *(Plan)*
+- [x] ✅ **Import Last.fm history** (`tools/lastfm_export.py` data) *(Plan)*
 - [x] **Kodi**: continue on Kodi, remote, rating sync 📋 *(Plan)*
 - [x] **Home Assistant**: `media_player` entity, automations, holiday switch 📋 *(Plan)*
 - [ ] **"Now playing" broadcast** for other apps (e.g. Tasker) *(PA, BP)*
@@ -236,7 +236,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Thumbs rating by voice**: `setRatingType(RATING_THUMB_UP_DOWN)` and `onSetRating` *(Google)*
 - [ ] **Android Auto quality checks on the DHU**: no autoplay on connect (MA-1), response-time limits (DR-1/2/3), Gemini as the assistant *(Google)*
 - [ ] **Playback resumption after reboot**: `EXTRA_RECENT` in `onGetRoot` so the player shows in the media carousel *(Google)*
-- [ ] **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
+- [x] ✅ **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
 - [ ] **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI
 - [ ] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*
 - [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)*
@@ -245,8 +245,8 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Smart fades**: crossfade shaped by how tracks end and begin, none between tracks of the same album *(Research)*
 - [ ] **Beat-matched transitions** (AutoMix style; needs BPM) *(Research)*
 - [ ] **Skip silence** at the start/end of tracks *(Research)*
-- [ ] **Automatic track/album ReplayGain** (album gain when a whole album plays in order) *(Research)*
-- [ ] **ReplayGain 2.0 and R128 tags** (`R128_TRACK_GAIN` in Opus, -18 LUFS reference) *(Research)*
+- [x] ✅ **Automatic track/album ReplayGain** (album gain when a whole album plays in order) *(Research)*
+- [x] ✅ **ReplayGain 2.0 and R128 tags** (`R128_TRACK_GAIN` in Opus, -18 LUFS reference) *(Research)*
 - [ ] **On-device sonic analysis** (BPM, key, energy, similarity), check model licenses first *(Research)*
 - [ ] **Sonically similar radio and Guest DJ modes** *(Research)*
 - [ ] **Sonic Adventure**: a playlist that travels from one track to another *(Research)*
@@ -254,7 +254,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
 - [ ] **Endless Auto-DJ queue** refilled by rule *(Research)*
 - [ ] **Multiple saved queues**, each resuming where it left off *(Research)*
-- [ ] **Ordered "play next"** (keeps the order you tapped) *(Research)*
+- [x] ✅ **Ordered "play next"** (keeps the order you tapped) *(Research)*
 - [ ] **Android Auto custom browse actions** (Play next, Add to Car Keepers on list items) *(Research)*
 - [ ] **Android Auto configurable tabs/rows and A–Z splits** for long lists *(Research)*
 - [ ] **Spoken track announcements** on track change *(Research)*
