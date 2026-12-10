@@ -511,11 +511,14 @@ impl CoreContext {
                         continue;
                     }
                 };
-                // only open for writing if allowed: a refused open leaves the file as it was
-                let allowed = std::fs::OpenOptions::new().write(true).open(&path).is_ok();
-                if allowed && std::fs::write(&path, &bytes).is_ok() {
-                    direct += 1;
-                    continue;
+                // written beside it and renamed over it, so a crash mid-write can't leave half a song
+                let tmp = path.with_extension("tagwrite.tmp");
+                if std::fs::write(&tmp, &bytes).is_ok() {
+                    if std::fs::rename(&tmp, &path).is_ok() {
+                        direct += 1;
+                        continue;
+                    }
+                    let _ = std::fs::remove_file(&tmp);
                 }
                 let _ = std::fs::create_dir_all(&stage);
                 let tmp = stage.join(format!("{}.bin", staged.len()));
@@ -5834,7 +5837,7 @@ mod import_tests {
         let core = CoreContext::new(root.join("data"), music.clone(), None);
         core.write_tags(vec![(song.clone(), TagEdit { text: vec![(Field::Artist, "Written".into())], ..TagEdit::default() })]);
         let t0 = Instant::now();
-        while player_core::decode::Decoder::open(&song).unwrap().tags.artist != "Written" {
+        while player_core::decode::Decoder::open(&song).map(|d| d.tags.artist).unwrap_or_default() != "Written" {
             assert!(t0.elapsed() < Duration::from_secs(5), "not written");
             std::thread::sleep(Duration::from_millis(20));
         }
