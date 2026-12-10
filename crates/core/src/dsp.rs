@@ -66,10 +66,6 @@ impl EqSettings {
         let (bass, treble) = (num(), num());
         EqSettings { on, gains, bass, treble }
     }
-
-    fn is_flat(&self) -> bool {
-        self.gains.iter().all(|g| g.abs() < 0.05) && self.bass.abs() < 0.05 && self.treble.abs() < 0.05
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -173,8 +169,52 @@ impl Stereo {
     }
 }
 
+/// Your own band layout, in place of the ten standard bands: any count, spread evenly (in octaves) from `lo` to `hi`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EqBands {
+    pub lo: f32,
+    pub hi: f32,
+    /// dB per band, -12..12; its length is the band count.
+    pub gains: Vec<f32>,
+}
+
+impl EqBands {
+    pub fn new(n: usize, lo: f32, hi: f32) -> Self {
+        EqBands { lo, hi, gains: vec![0.0; n.clamp(2, 31)] }
+    }
+
+    /// Each band's centre frequency.
+    pub fn freqs(&self) -> Vec<f32> {
+        let n = self.gains.len();
+        let step = (self.hi / self.lo).log2() / (n - 1) as f32;
+        (0..n).map(|i| self.lo * (step * i as f32).exp2()).collect()
+    }
+
+    /// The bands' Q, so neighbours meet: wider bands when there are fewer of them.
+    fn q(&self) -> f32 {
+        let bw = ((self.hi / self.lo).log2() / (self.gains.len() - 1) as f32).max(0.05);
+        bw.exp2().sqrt() / (bw.exp2() - 1.0)
+    }
+
+    /// "lo;hi;g1,g2,..." for the settings table.
+    pub fn to_setting(&self) -> String {
+        let g: Vec<String> = self.gains.iter().map(|g| format!("{g:.1}")).collect();
+        format!("{:.0};{:.0};{}", self.lo, self.hi, g.join(","))
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut p = s.split(';');
+        let lo = p.next()?.parse::<f32>().ok()?.clamp(10.0, 2_000.0);
+        let hi = p.next()?.parse::<f32>().ok()?.clamp(lo * 2.0, 22_000.0);
+        let gains: Vec<f32> = p.next()?.split(',').map(|v| v.parse::<f32>().unwrap_or(0.0).clamp(-12.0, 12.0)).take(31).collect();
+        (gains.len() >= 2).then_some(EqBands { lo, hi, gains })
+    }
+}
+
 /// The equalizer, limiter and stereo mode with their running state.
 pub struct Dsp {
+    /// Your own band layout, used instead of `settings.gains` when set.
+    custom: Option<EqBands>,
     settings: EqSettings,
     rate: u32,
     filters: Vec<Biquad>,
@@ -199,6 +239,7 @@ pub struct Dsp {
 impl Default for Dsp {
     fn default() -> Self {
         Dsp {
+            custom: None,
             settings: EqSettings::default(),
             rate: 48_000,
             filters: Vec::new(),
@@ -225,6 +266,15 @@ impl Dsp {
     pub fn set(&mut self, s: EqSettings) {
         self.settings = s;
         self.rebuild();
+    }
+
+    pub fn set_custom_bands(&mut self, b: Option<EqBands>) {
+        self.custom = b;
+        self.rebuild();
+    }
+
+    pub fn custom_bands(&self) -> Option<&EqBands> {
+        self.custom.as_ref()
     }
 
     pub fn set_stereo(&mut self, m: Stereo) {
@@ -305,11 +355,15 @@ impl Dsp {
         let rate = self.rate as f32;
         let s = self.settings;
         // bands at or past ~Nyquist would be unstable; they drop out
-        let mut want: Vec<(Kind, f32, f32, f32)> = BANDS
-            .iter()
-            .zip(s.gains)
-            .filter(|&(&f, g)| g.abs() >= 0.05 && f < rate * 0.45)
-            .map(|(&f, g)| (Kind::Peak, f, g, std::f32::consts::SQRT_2))
+        let (freqs, gains, q) = match &self.custom {
+            Some(c) => (c.freqs(), c.gains.clone(), c.q()),
+            None => (BANDS.to_vec(), s.gains.to_vec(), std::f32::consts::SQRT_2),
+        };
+        let mut want: Vec<(Kind, f32, f32, f32)> = freqs
+            .into_iter()
+            .zip(gains)
+            .filter(|&(f, g)| g.abs() >= 0.05 && f < rate * 0.45)
+            .map(|(f, g)| (Kind::Peak, f, g, q))
             .collect();
         if s.bass.abs() >= 0.05 {
             want.push((Kind::LowShelf, 100.0, s.bass, 0.0));
@@ -426,7 +480,7 @@ impl Dsp {
 
     /// Filters interleaved stereo in place, then limits peaks to just under full scale.
     fn process_eq(&mut self, o: &mut [f32]) {
-        if !self.settings.on || self.settings.is_flat() {
+        if !self.settings.on || self.filters.is_empty() {
             return;
         }
         // release: about 150 ms back to unity
@@ -928,4 +982,30 @@ mod stretch_tests {
             assert!((hz - 440.0).abs() < 8.0, "tempo {tempo}: {hz} Hz");
         }
     }
+}
+
+#[test]
+fn custom_bands_spread_evenly_and_boost_their_own_frequency() {
+    let b = EqBands::new(31, 20.0, 20_000.0);
+    let f = b.freqs();
+    assert_eq!(f.len(), 31);
+    assert!((f[0] - 20.0).abs() < 0.01 && (f[30] - 20_000.0).abs() < 1.0, "{f:?}");
+    assert!((b.q() - 4.32).abs() < 0.05, "a third of an octave: {}", b.q());
+    assert_eq!(EqBands::parse(&b.to_setting()), Some(b.clone()));
+    assert_eq!(EqBands::parse("100;50;1"), None, "one band isn't a layout");
+    // +12 dB at the 5th of 9 bands, 100 Hz..25.6 kHz: the 1.6 kHz band → a 1.6 kHz tone gets louder, 100 Hz doesn't
+    let mut c = EqBands::new(9, 100.0, 25_600.0);
+    c.gains[4] = 12.0;
+    assert!((c.freqs()[4] - 1600.0).abs() < 1.0);
+    let rms = |hz: f32, c: Option<EqBands>| {
+        let mut d = Dsp::default();
+        d.set(EqSettings { on: true, ..EqSettings::default() });
+        d.set_custom_bands(c);
+        d.set_rate(48_000);
+        let mut buf: Vec<f32> = (0..48_000).flat_map(|i| [(i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.05; 2]).collect();
+        d.process(&mut buf);
+        (buf[24_000..].iter().map(|v| v * v).sum::<f32>() / 24_000.0).sqrt()
+    };
+    assert!(rms(1600.0, Some(c.clone())) > rms(1600.0, None) * 3.0);
+    assert!((rms(100.0, Some(c)) / rms(100.0, None) - 1.0).abs() < 0.1);
 }

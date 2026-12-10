@@ -138,6 +138,7 @@ impl CoreContext {
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         engine.set_compress(settings.get("compress").is_some_and(|v| v == "1"));
         engine.set_reverb(player_core::dsp::ReverbPreset::parse(settings.get("reverb").map_or("", |v| v.as_str())));
+        engine.set_custom_bands(settings.get("eq_bands").and_then(|v| player_core::dsp::EqBands::parse(v)));
         if let Some((name, text)) = settings.get("peq").and_then(|v| v.split_once('\n')) {
             engine.set_parametric(player_core::dsp::ParametricEq::parse(name, text));
         }
@@ -5179,8 +5180,61 @@ impl PlayerApp {
                         self.save_setting("peq", "");
                     }
                 });
+                let mut custom = self.core.engine.custom_bands();
+                let had = custom.clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Bands:").size(13.0).color(p.text_secondary));
+                    if ui.selectable_label(custom.is_none(), "Standard 10").clicked() {
+                        custom = None;
+                    }
+                    if ui.selectable_label(custom.is_some(), "Your own").on_hover_text("Any number of bands over the range you choose (presets are for the standard 10)").clicked() && custom.is_none() {
+                        custom = Some(player_core::dsp::EqBands::new(15, 25.0, 16_000.0));
+                    }
+                });
+                let mut custom_save = false;
+                if let Some(c) = custom.as_mut() {
+                    ui.add_enabled_ui(self.eq.on, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let mut n = c.gains.len();
+                            ui.label(RichText::new("Count").size(12.0).color(p.text_secondary));
+                            let r = ui.add(egui::DragValue::new(&mut n).range(2..=31));
+                            if n != c.gains.len() {
+                                *c = player_core::dsp::EqBands::new(n, c.lo, c.hi);
+                            }
+                            custom_save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                            ui.label(RichText::new("from").size(12.0).color(p.text_secondary));
+                            let r = ui.add(egui::DragValue::new(&mut c.lo).range(10.0..=1_000.0).speed(1.0).suffix(" Hz"));
+                            custom_save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                            ui.label(RichText::new("to").size(12.0).color(p.text_secondary));
+                            let r = ui.add(egui::DragValue::new(&mut c.hi).range(2_000.0..=22_000.0).speed(50.0).suffix(" Hz"));
+                            custom_save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                        });
+                        let n = c.gains.len() as f32;
+                        let w = ((ui.available_width() - (n - 1.0) * 3.0) / n).clamp(22.0, 56.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for (f, g) in c.freqs().into_iter().zip(c.gains.iter_mut()) {
+                                ui.allocate_ui_with_layout(Vec2::new(w, 160.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(format!("{:+.0}", g)).size(10.5).color(p.text_muted));
+                                    let r = ui.add(egui::Slider::new(g, -12.0..=12.0).vertical().show_value(false).step_by(0.5));
+                                    custom_save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                                    let lbl = if f >= 1000.0 { format!("{:.1}k", f / 1000.0) } else { format!("{f:.0}") };
+                                    ui.label(RichText::new(lbl).size(10.0).color(p.text_secondary));
+                                });
+                            }
+                        });
+                    });
+                }
+                if custom != had {
+                    self.core.engine.set_custom_bands(custom.clone());
+                    custom_save |= custom.is_none() || had.is_none();
+                }
+                if custom_save {
+                    self.save_setting("eq_bands", &custom.as_ref().map(|c| c.to_setting()).unwrap_or_default());
+                }
                 let spectrum = if status.state == State::Playing { self.core.engine.spectrum() } else { [0.0; 10] };
                 ui.add_enabled_ui(self.eq.on, |ui| {
+                    if custom.is_none() {
                     ui.horizontal_wrapped(|ui| {
                         let w = ((ui.available_width() - 9.0 * 4.0) / 10.0).clamp(26.0, 56.0);
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -5200,6 +5254,7 @@ impl PlayerApp {
                             });
                         }
                     });
+                    }
                     for (name, v) in [("Bass", &mut self.eq.bass), ("Treble", &mut self.eq.treble)] {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(format!("{name}:")).size(13.0).color(p.text_secondary));

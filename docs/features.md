@@ -58,7 +58,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **ReplayGain**: track/album, preamp, preamp for untagged files, clipping prevention *(PA)*
 - [x] ✅ **Limiter** *(PA)*
 - [x] ✅ **Car profile**: EQ and compression for road noise, switched on when Android Auto connects 📋 *(Plan)*
-- [ ] **Custom number of EQ bands** and frequency range *(PA)*
+- [x] ✅ **Custom number of EQ bands** and frequency range *(PA)*
 - [x] ✅ **Bass and treble tone controls** *(PA)*
 - [x] ✅ **Bass boost** *(BP)*
 - [x] ✅ **Virtualizer / stereo widening** *(BP)*

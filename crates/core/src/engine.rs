@@ -343,6 +343,14 @@ impl Engine {
     }
 
     /// Headphone correction (AutoEQ); `None` turns it off.
+    pub fn set_custom_bands(&self, b: Option<crate::dsp::EqBands>) {
+        self.sh.dsp.lock().unwrap().set_custom_bands(b);
+    }
+
+    pub fn custom_bands(&self) -> Option<crate::dsp::EqBands> {
+        self.sh.dsp.lock().unwrap().custom_bands().cloned()
+    }
+
     pub fn set_parametric(&self, p: Option<crate::dsp::ParametricEq>) {
         self.sh.dsp.lock().unwrap().set_parametric(p);
     }
