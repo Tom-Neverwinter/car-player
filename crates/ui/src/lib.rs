@@ -597,6 +597,9 @@ pub struct PlayerApp {
     balance: f32,
     mono: bool,
     eq: player_core::dsp::EqSettings,
+    /// Your saved EQ presets, and the name box for saving one.
+    eq_presets: Vec<(String, [f32; 10])>,
+    eq_name: String,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -728,6 +731,8 @@ impl PlayerApp {
             balance: cfg.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0),
             mono: cfg.get("mono").is_some_and(|v| v == "1"),
             eq: player_core::dsp::EqSettings::parse(cfg.get("eq").map_or("", |v| v.as_str())),
+            eq_presets: player_core::dsp::parse_presets(cfg.get("eq_presets").map_or("", |v| v.as_str())),
+            eq_name: String::new(),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -2895,6 +2900,81 @@ impl PlayerApp {
                         }
                     }
                 });
+                // your presets: tap to use (and to fill the name box), x to delete
+                let mut delete = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, gains)) in self.eq_presets.iter().enumerate() {
+                        if ui.selectable_label(self.eq.gains == *gains, name).clicked() {
+                            self.eq.gains = *gains;
+                            self.eq.on = true;
+                            self.eq_name = name.clone();
+                        }
+                        if ui.small_button("×").on_hover_text("Delete").clicked() {
+                            delete = Some(i);
+                        }
+                    }
+                });
+                let mut presets_changed = false;
+                if let Some(i) = delete {
+                    self.eq_presets.remove(i);
+                    presets_changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 26.0], TextEdit::singleline(&mut self.eq_name).hint_text("Preset name"));
+                    let name = self.eq_name.trim().to_string();
+                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Save")).clicked() {
+                        match self.eq_presets.iter_mut().find(|p| p.0 == name) {
+                            Some(p) => p.1 = self.eq.gains,
+                            None => self.eq_presets.push((name.clone(), self.eq.gains)),
+                        }
+                        presets_changed = true;
+                    }
+                    // rename: the selected preset (same gains) takes the name in the box
+                    let selected = self.eq_presets.iter().position(|p| p.1 == self.eq.gains && p.0 != name);
+                    if let Some(i) = selected
+                        && ui.add_enabled(!name.is_empty() && !self.eq_presets.iter().any(|p| p.0 == name), egui::Button::new("Rename")).clicked()
+                    {
+                        self.eq_presets[i].0 = name.clone();
+                        presets_changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    // Android only lets an app write non-audio files to shared storage in Download/
+                    let dir = if cfg!(target_os = "android") {
+                        PathBuf::from("/storage/emulated/0/Download")
+                    } else {
+                        self.core.music_dir.lock().unwrap().clone()
+                    };
+                    let file = dir.join("Snowbeat EQ presets.txt");
+                    if ui.small_button("Export").clicked() {
+                        let msg = match std::fs::write(&file, player_core::dsp::format_presets(&self.eq_presets)) {
+                            Ok(()) => format!("Saved {}", file.display()),
+                            Err(e) => format!("Export failed: {e}"),
+                        };
+                        self.show_toast(&msg, None);
+                    }
+                    if ui.small_button("Import").clicked() {
+                        let msg = match std::fs::read_to_string(&file) {
+                            Ok(t) => {
+                                let new = player_core::dsp::parse_presets(&t);
+                                let n = new.len();
+                                for (name, g) in new {
+                                    match self.eq_presets.iter_mut().find(|p| p.0 == name) {
+                                        Some(p) => p.1 = g,
+                                        None => self.eq_presets.push((name, g)),
+                                    }
+                                }
+                                presets_changed = true;
+                                format!("Imported {n} presets")
+                            }
+                            Err(e) => format!("Can't read {} ({e})", file.display()),
+                        };
+                        self.show_toast(&msg, None);
+                    }
+                });
+                if presets_changed {
+                    self.save_setting("eq_presets", &player_core::dsp::format_presets(&self.eq_presets));
+                }
                 ui.add_space(4.0);
                 ui.add_enabled_ui(self.eq.on, |ui| {
                     ui.horizontal(|ui| {

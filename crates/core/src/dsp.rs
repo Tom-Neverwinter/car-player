@@ -18,6 +18,26 @@ pub const PRESETS: [(&str, [f32; 10]); 8] = [
     ("Road noise", [4.0, 3.0, 1.0, 0.0, 0.0, 1.0, 2.0, 2.0, 1.0, 0.0]),
 ];
 
+/// Your saved presets as text, one per line: `name<TAB>g1,..,g10`. Same format for the setting and for the
+/// export file, so a file can be edited by hand.
+pub fn format_presets(p: &[(String, [f32; 10])]) -> String {
+    p.iter()
+        .map(|(n, g)| format!("{}\t{}", n.replace(['\t', '\n'], " "), g.map(|v| format!("{v:.1}")).join(",")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Reads [`format_presets`] text; skips lines that don't parse.
+pub fn parse_presets(s: &str) -> Vec<(String, [f32; 10])> {
+    s.lines()
+        .filter_map(|l| {
+            let (name, g) = l.split_once('\t')?;
+            let v: Vec<f32> = g.split(',').map(|x| x.trim().parse::<f32>().map(|v| v.clamp(-12.0, 12.0))).collect::<Result<_, _>>().ok()?;
+            Some((name.trim().to_string(), v.try_into().ok()?)).filter(|(n, _)| !n.is_empty())
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EqSettings {
     pub on: bool,
@@ -254,6 +274,14 @@ mod tests {
         d.process(&mut loud);
         assert!(loud.iter().all(|x| x.abs() <= 1.0));
         assert!(peak(&loud) > 0.9, "limited, not silenced");
+    }
+
+    #[test]
+    fn saved_presets_round_trip_and_skip_bad_lines() {
+        let p = vec![("Car".to_string(), PRESETS[7].1), ("Tab\there".to_string(), [1.5; 10])];
+        let text = format_presets(&p);
+        let back = parse_presets(&format!("{text}\njunk\nshort\t1,2\n\t{}", "0,".repeat(9) + "0"));
+        assert_eq!(back, vec![p[0].clone(), ("Tab here".to_string(), [1.5; 10])]);
     }
 
     #[test]
