@@ -310,6 +310,15 @@ impl Engine {
         self.sh.mono.store(on, Relaxed);
     }
 
+    /// Crossfeed, wider stereo or vocal reduction after the equalizer; takes effect at once.
+    pub fn set_stereo(&self, m: crate::dsp::Stereo) {
+        self.sh.dsp.lock().unwrap().set_stereo(m);
+    }
+
+    pub fn stereo(&self) -> crate::dsp::Stereo {
+        self.sh.dsp.lock().unwrap().stereo()
+    }
+
     /// Equalizer bands, shelves and on/off; takes effect at once.
     pub fn set_eq(&self, s: crate::dsp::EqSettings) {
         self.sh.dsp.lock().unwrap().set(s);

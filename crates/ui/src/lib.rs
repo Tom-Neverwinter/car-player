@@ -120,6 +120,7 @@ impl CoreContext {
         }
         engine.set_balance(settings.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0));
         engine.set_mono(settings.get("mono").is_some_and(|v| v == "1"));
+        engine.set_stereo(player_core::dsp::Stereo::parse(settings.get("stereo").map_or("", |v| v.as_str())));
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
@@ -3528,6 +3529,16 @@ impl PlayerApp {
                     }
                     if r.drag_stopped() || (r.changed() && !r.dragged()) {
                         self.save_setting("balance", &format!("{:.2}", self.balance));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Stereo:").size(13.0).color(p.text_secondary));
+                    let cur = self.core.engine.stereo();
+                    for m in player_core::dsp::Stereo::ALL {
+                        if ui.selectable_label(cur == m, m.label()).clicked() {
+                            self.core.engine.set_stereo(m);
+                            self.save_setting("stereo", m.as_str());
+                        }
                     }
                 });
                 if ui.checkbox(&mut self.mono, "Mono (both channels in each ear)").changed() {

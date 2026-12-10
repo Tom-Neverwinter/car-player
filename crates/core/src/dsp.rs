@@ -128,18 +128,60 @@ impl Biquad {
     }
 }
 
-/// The equalizer and limiter with their running state.
+/// How left and right are mixed after the equalizer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stereo {
+    #[default]
+    Normal,
+    /// Headphones: a little of each side, low-passed, reaches the other ear, as from speakers.
+    Crossfeed,
+    /// The side (L−R) signal raised for a wider image.
+    Wide,
+    /// The centre (where vocals usually sit) cancelled, the bass kept.
+    VocalCut,
+}
+
+impl Stereo {
+    pub const ALL: [Stereo; 4] = [Stereo::Normal, Stereo::Crossfeed, Stereo::Wide, Stereo::VocalCut];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Stereo::Normal => "normal",
+            Stereo::Crossfeed => "crossfeed",
+            Stereo::Wide => "wide",
+            Stereo::VocalCut => "vocal_cut",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        Self::ALL.into_iter().find(|m| m.as_str() == s).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Stereo::Normal => "Normal",
+            Stereo::Crossfeed => "Crossfeed (headphones)",
+            Stereo::Wide => "Wider",
+            Stereo::VocalCut => "Vocal reduction",
+        }
+    }
+}
+
+/// The equalizer, limiter and stereo mode with their running state.
 pub struct Dsp {
     settings: EqSettings,
     rate: u32,
     filters: Vec<Biquad>,
     /// Limiter gain, 1 = untouched.
     lim_gain: f32,
+    stereo: Stereo,
+    /// One-pole low-pass state: crossfeed's left and right, or vocal reduction's centre bass.
+    lp: [f32; 2],
 }
 
 impl Default for Dsp {
     fn default() -> Self {
-        Dsp { settings: EqSettings::default(), rate: 48_000, filters: Vec::new(), lim_gain: 1.0 }
+        Dsp { settings: EqSettings::default(), rate: 48_000, filters: Vec::new(), lim_gain: 1.0, stereo: Stereo::Normal, lp: [0.0; 2] }
     }
 }
 
@@ -151,6 +193,15 @@ impl Dsp {
     pub fn set(&mut self, s: EqSettings) {
         self.settings = s;
         self.rebuild();
+    }
+
+    pub fn set_stereo(&mut self, m: Stereo) {
+        self.stereo = m;
+        self.lp = [0.0; 2];
+    }
+
+    pub fn stereo(&self) -> Stereo {
+        self.stereo
     }
 
     pub fn set_rate(&mut self, rate: u32) {
@@ -183,8 +234,48 @@ impl Dsp {
         }
     }
 
-    /// Filters interleaved stereo in place, then limits peaks to just under full scale.
+    /// Equalizer and limiter, then the stereo mode, on interleaved stereo in place.
     pub fn process(&mut self, o: &mut [f32]) {
+        self.process_eq(o);
+        self.process_stereo(o);
+    }
+
+    fn process_stereo(&mut self, o: &mut [f32]) {
+        // one-pole low-pass coefficient for a corner frequency
+        let k = |hz: f32| 1.0 - (-2.0 * PI * hz / self.rate as f32).exp();
+        match self.stereo {
+            Stereo::Normal => {}
+            Stereo::Crossfeed => {
+                // about -9 dB of the other side below ~700 Hz, normalized so a centred sound keeps its level
+                let (a, c) = (0.35, k(700.0));
+                for fr in o.as_chunks_mut::<2>().0 {
+                    self.lp[0] += c * (fr[0] - self.lp[0]);
+                    self.lp[1] += c * (fr[1] - self.lp[1]);
+                    let (l, r) = (fr[0] + a * self.lp[1], fr[1] + a * self.lp[0]);
+                    (fr[0], fr[1]) = (l / (1.0 + a), r / (1.0 + a));
+                }
+            }
+            Stereo::Wide => {
+                for fr in o.as_chunks_mut::<2>().0 {
+                    let (m, side) = ((fr[0] + fr[1]) * 0.5, (fr[0] - fr[1]) * 0.5 * 1.6);
+                    fr[0] = (m + side).clamp(-1.0, 1.0);
+                    fr[1] = (m - side).clamp(-1.0, 1.0);
+                }
+            }
+            Stereo::VocalCut => {
+                let c = k(150.0);
+                for fr in o.as_chunks_mut::<2>().0 {
+                    let (m, side) = ((fr[0] + fr[1]) * 0.5, (fr[0] - fr[1]) * 0.5);
+                    self.lp[0] += c * (m - self.lp[0]);
+                    fr[0] = (self.lp[0] + side).clamp(-1.0, 1.0);
+                    fr[1] = (self.lp[0] - side).clamp(-1.0, 1.0);
+                }
+            }
+        }
+    }
+
+    /// Filters interleaved stereo in place, then limits peaks to just under full scale.
+    fn process_eq(&mut self, o: &mut [f32]) {
         if !self.settings.on || self.settings.is_flat() {
             return;
         }
@@ -227,6 +318,52 @@ mod tests {
         d.set_rate(48_000);
         d.set(EqSettings { on: true, gains, bass, treble });
         d
+    }
+
+    fn stereo(m: Stereo) -> Dsp {
+        let mut d = Dsp::default();
+        d.set_rate(48_000);
+        d.set_stereo(m);
+        d
+    }
+
+    /// Peak of one channel (0 = left) over the second half.
+    fn ch_peak(v: &[f32], ch: usize) -> f32 {
+        v[v.len() / 2..].iter().skip(ch).step_by(2).fold(0.0f32, |m, x| m.max(x.abs()))
+    }
+
+    #[test]
+    fn crossfeed_sends_low_left_into_the_right_ear() {
+        let mut v: Vec<f32> = sine(200.0, 0.5, 48_000, 0.5).chunks(2).flat_map(|f| [f[0], 0.0]).collect();
+        stereo(Stereo::Crossfeed).process(&mut v);
+        let (l, r) = (ch_peak(&v, 0), ch_peak(&v, 1));
+        assert!(r > 0.05 && r < l * 0.5, "left {l:.3} right {r:.3}");
+        // a centred sound keeps its level
+        let mut c = sine(200.0, 0.5, 48_000, 0.5);
+        stereo(Stereo::Crossfeed).process(&mut c);
+        assert!((ch_peak(&c, 0) - 0.5).abs() < 0.03, "centre {:.3}", ch_peak(&c, 0));
+    }
+
+    #[test]
+    fn wide_leaves_mono_alone_and_widens_sides() {
+        let mut m = sine(500.0, 0.4, 48_000, 0.2);
+        stereo(Stereo::Wide).process(&mut m);
+        assert!((ch_peak(&m, 0) - 0.4).abs() < 1e-3);
+        let mut side: Vec<f32> = sine(500.0, 0.2, 48_000, 0.2).chunks(2).flat_map(|f| [f[0], -f[0]]).collect();
+        stereo(Stereo::Wide).process(&mut side);
+        assert!((ch_peak(&side, 0) - 0.32).abs() < 0.01, "side {:.3}", ch_peak(&side, 0));
+    }
+
+    #[test]
+    fn vocal_cut_removes_the_centre_and_keeps_the_bass() {
+        let mut voice = sine(1000.0, 0.5, 48_000, 0.5);
+        stereo(Stereo::VocalCut).process(&mut voice);
+        assert!(ch_peak(&voice, 0) < 0.08, "centre 1 kHz left at {:.3}", ch_peak(&voice, 0));
+        let mut bass = sine(40.0, 0.5, 48_000, 0.5);
+        stereo(Stereo::VocalCut).process(&mut bass);
+        assert!(ch_peak(&bass, 0) > 0.4, "40 Hz bass {:.3}", ch_peak(&bass, 0));
+        assert_eq!(Stereo::parse("vocal_cut"), Stereo::VocalCut);
+        assert_eq!(Stereo::parse("junk"), Stereo::Normal);
     }
 
     #[test]

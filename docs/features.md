@@ -61,7 +61,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Custom number of EQ bands** and frequency range *(PA)*
 - [x] ✅ **Bass and treble tone controls** *(PA)*
 - [x] ✅ **Bass boost** *(BP)*
-- [ ] **Virtualizer / stereo widening** *(BP)*
+- [x] ✅ **Virtualizer / stereo widening** *(BP)*
 - [ ] **Reverb** with presets *(PA, BP)*
 - [x] ✅ **Balance (left/right)** *(BP "Sound balance")*
 - [x] ✅ **Amplifier / preamp** *(BP)*
@@ -260,7 +260,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Spoken track announcements** on track change *(Research)*
 - [ ] **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI
 - [ ] **Waveform seekbar** *(Research)* · UI
-- [ ] **Crossfeed** for headphones *(Research)*
+- [x] ✅ **Crossfeed** for headphones *(Research)*
 - [ ] **Per-track volume/speed/EQ offsets** *(Research)*
 - [x] ✅ **Repeat a track N times**, sleep timer by track count *(Research)*
 - [x] ✅ **Pause at zero volume** *(Research)*
@@ -269,7 +269,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Typo-tolerant search and search inside lyrics** *(Research)*
 - [ ] **Embedded chapters** (M4B/MP3 CHAP) *(Research)*
 - [x] ✅ **Yearly listening recap** *(Research)* · UI
-- [ ] **Vocal reduction** *(Research)*
+- [x] ✅ **Vocal reduction** *(Research)*
 - [ ] **Check that Gemini doesn't take over Bluetooth media buttons** (fixed in Poweramp build-1020) *(Research)*
 
 ## 18. Needs your approval (outside services or beyond "local files")
