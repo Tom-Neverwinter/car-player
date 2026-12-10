@@ -22,7 +22,8 @@ final class Native {
      *  seq state(0 stopped, 1 playing, 2 paused) index posMs durMs path title artist album error liked(1|0) uiPlay(1|0). */
     static native String waitStatus(long seq);
     /** +1 likes the playing track (Car Keepers); -1 dislikes it (cooldown / Review list) and skips. */
-    static native void rate(int v);
+    /** Returns what was done, in words ("Liked", "Resting for a month"), for the spoken confirmation. */
+    static native String rate(int v);
     /** Embedded or folder cover art bytes (JPEG/PNG) for {@code path}, or null if none. */
     static native byte[] art(String path);
     /** Reports live visible Android system bar / cutout / IME insets in physical pixels to the Rust UI. */

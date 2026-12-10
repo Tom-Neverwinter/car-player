@@ -638,6 +638,23 @@ impl CoreContext {
         Ok(true)
     }
 
+    /// What to say after a 👍/👎 from the car: "Liked", "Resting for a month", …
+    pub fn rating_phrase(v: i32, stats: &TrackStats, now: i64) -> String {
+        if v > 0 {
+            return "Liked".into();
+        }
+        if stats.review {
+            return "Hidden until you review it".into();
+        }
+        match (stats.cooldown_until - now) / 86_400 {
+            ..1 => "Skipped".into(),
+            d @ 1..=20 => format!("Resting for {d} days"),
+            21..=45 => "Resting for a month".into(),
+            46..=120 => "Resting for three months".into(),
+            d => format!("Resting for {} months", d / 30),
+        }
+    }
+
     pub fn rate_current(&self, v: i32) -> Option<(String, TrackStats)> {
         let st = self.engine.status();
         if st.path.is_empty() {
@@ -891,6 +908,9 @@ pub struct PlayerApp {
     notif_buttons: String,
     /// Saved queues: the one now playing (saved back when switching away) and the name being typed.
     active_saved_queue: Option<String>,
+    /// Spoken "Title, by Artist" on each new song, and spoken 👍/👎 results (PlaybackService reads these settings).
+    speak_track: bool,
+    speak_rating: bool,
     saved_queue_name: String,
     shown_theme: AppTheme,
 
@@ -1045,6 +1065,8 @@ impl PlayerApp {
             follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
             pause_fade_ms: cfg.get("pause_fade_ms").and_then(|v| v.parse().ok()).unwrap_or(150),
             active_saved_queue: None,
+            speak_track: cfg.get("speak_track").is_some_and(|v| v == "1"),
+            speak_rating: cfg.get("speak_rating").is_some_and(|v| v == "1"),
             saved_queue_name: String::new(),
             notif_buttons: match cfg.get("notif_buttons").map(String::as_str) {
                 None | Some("") => "like,dislike".into(),
@@ -4057,6 +4079,16 @@ impl PlayerApp {
                         }
                     });
                 }
+                if cfg!(target_os = "android") {
+                    if ui.checkbox(&mut self.speak_track, "Announce each new song (\"Title, by Artist\")").changed() {
+                        let v = if self.speak_track { "1" } else { "0" };
+                        self.save_setting("speak_track", v);
+                    }
+                    if ui.checkbox(&mut self.speak_rating, "Say what 👍/👎 did (\"Liked\", \"Resting for a month\")").changed() {
+                        let v = if self.speak_rating { "1" } else { "0" };
+                        self.save_setting("speak_rating", v);
+                    }
+                }
                 if ui.checkbox(&mut noisy, "Pause when headphones or Bluetooth disconnect").changed() {
                     new_noisy = Some(noisy);
                 }
@@ -5344,6 +5376,17 @@ mod start_page_tests {
 #[cfg(test)]
 mod import_tests {
     use super::*;
+
+    #[test]
+    fn rating_phrases_say_how_long() {
+        let now = 1_000_000;
+        let st = |days: i64, review: bool| TrackStats { cooldown_until: now + days * 86_400, review, ..TrackStats::default() };
+        assert_eq!(CoreContext::rating_phrase(1, &st(0, false), now), "Liked");
+        assert_eq!(CoreContext::rating_phrase(-1, &st(30, false), now), "Resting for a month");
+        assert_eq!(CoreContext::rating_phrase(-1, &st(90, false), now), "Resting for three months");
+        assert_eq!(CoreContext::rating_phrase(-1, &st(7, false), now), "Resting for 7 days");
+        assert_eq!(CoreContext::rating_phrase(-1, &st(0, true), now), "Hidden until you review it");
+    }
 
     #[test]
     fn system_playlists_become_m3u_files_once() {

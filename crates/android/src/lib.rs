@@ -224,8 +224,13 @@ mod jni_glue {
 
     /// `rate(int v)`: +1 likes the playing track (Car Keepers), -1 dislikes it (cooldown / Review list) and skips.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_app_carplayer_Native_rate<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, v: jint) {
-        let _ = core().rate_current(v);
+    pub extern "system" fn Java_app_carplayer_Native_rate<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, v: jint) -> JObject<'a> {
+        env.with_env(|env| -> Result<JObject<'a>, Error> {
+            // what was done, in words, for the spoken confirmation
+            let said = core().rate_current(v).map(|(_, st)| CoreContext::rating_phrase(v, &st, player_core::library::now_unix())).unwrap_or_default();
+            Ok(env.new_string(said)?.into())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
     }
 
     /// `byte[] art(String path)`: embedded or folder cover art bytes (JPEG/PNG) for Android Auto & lock screen, or null.

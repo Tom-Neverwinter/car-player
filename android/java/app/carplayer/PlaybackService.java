@@ -268,6 +268,9 @@ public class PlaybackService extends MediaBrowserService {
         session.setPlaybackState(playbackState(state, pos, qLenActive));
         if (state != was || !f[5].equals(lastTrackPath)) broadcastNowPlaying(f, pos, dur, !f[5].equals(lastTrackPath));
         if (!f[5].equals(lastTrackPath)) {
+            if (state == PlaybackState.STATE_PLAYING && !f[6].isEmpty() && "1".equals(Native.setting("speak_track"))) {
+                say(f[7].isEmpty() ? f[6] : f[6] + ", by " + f[7]);
+            }
             lastTrackPath = f[5];
             // Refresh Android Auto's root browse view so Current Album / Artist / Folder links reflect the playing song.
             notifyChildrenChanged(ROOT);
@@ -607,7 +610,7 @@ public class PlaybackService extends MediaBrowserService {
 
         @Override
         public void onSetRating(Rating r) {
-            if (r != null && r.isRated() && r.getRatingStyle() == Rating.RATING_THUMB_UP_DOWN) Native.rate(r.isThumbUp() ? 1 : -1);
+            if (r != null && r.isRated() && r.getRatingStyle() == Rating.RATING_THUMB_UP_DOWN) confirm(Native.rate(r.isThumbUp() ? 1 : -1));
         }
 
         @Override
@@ -645,14 +648,42 @@ public class PlaybackService extends MediaBrowserService {
 
         @Override
         public void onCustomAction(String action, Bundle extras) {
-            if (LIKE.equals(action)) Native.rate(1);
-            else if (DISLIKE.equals(action)) Native.rate(-1);
+            if (LIKE.equals(action)) confirm(Native.rate(1));
+            else if (DISLIKE.equals(action)) confirm(Native.rate(-1));
             else if (A_SHUFFLE.equals(action)) Native.cmd(Native.SHUFFLE, 0);
             else if (A_REPEAT.equals(action)) Native.cmd(Native.REPEAT, 0);
             else if (BACK10.equals(action)) Native.cmd(Native.SEEK_BY, -10_000);
             else if (FWD10.equals(action)) Native.cmd(Native.SEEK_BY, 10_000);
             else if (STOP.equals(action)) Native.cmd(Native.STOP, 0);
         }
+    }
+
+    // Spoken words over the music (track announcements, 👍/👎 confirmation), started on first use
+    private android.speech.tts.TextToSpeech tts;
+    private boolean ttsReady;
+    private String ttsPending;
+
+    private void say(String text) {
+        if (text == null || text.isEmpty()) return;
+        if (tts == null) {
+            ttsPending = text;
+            tts = new android.speech.tts.TextToSpeech(this, status -> {
+                ttsReady = status == android.speech.tts.TextToSpeech.SUCCESS;
+                if (ttsReady && ttsPending != null) say(ttsPending);
+                ttsPending = null;
+            });
+            tts.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            return;
+        }
+        if (ttsReady) tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "snowbeat");
+        else ttsPending = text;
+    }
+
+    /** Speaks what a 👍/👎 did, when that setting is on. */
+    private void confirm(String said) {
+        if ("1".equals(Native.setting("speak_rating"))) say(said);
     }
 
     private void onVolumeChanged() {
@@ -675,6 +706,7 @@ public class PlaybackService extends MediaBrowserService {
         Native.cmd(Native.STOP, 0);
         if (noisyOn) unregisterReceiver(noisy);
         session.release();
+        if (tts != null) tts.shutdown();
         super.onDestroy();
     }
 }
