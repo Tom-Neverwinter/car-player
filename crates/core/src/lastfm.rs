@@ -127,6 +127,36 @@ pub fn album_cover(base: &str, key: &str, artist: &str, album: &str) -> Result<O
     Ok(Some(bytes))
 }
 
+/// An artist's short biography from Last.fm, as plain text (None when it has none). Only the API key is needed.
+pub fn artist_bio(base: &str, key: &str, artist: &str) -> Result<Option<String>, String> {
+    let mut res = crate::net::agent()
+        .get(base)
+        .query_pairs([("method", "artist.getinfo"), ("artist", artist), ("autocorrect", "1"), ("api_key", key), ("format", "json")])
+        .call()
+        .map_err(|e| crate::net::error_text(&e))?;
+    let body = res.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| crate::net::error_text(&e))?;
+    if body.contains("\"error\"") {
+        return if body.contains("\"error\":6") { Ok(None) } else { Err(json_str(&body, "message").unwrap_or_else(|| "error".into())) };
+    }
+    Ok(json_str(&body, "summary").map(|s| plain_text(&s)).filter(|s| !s.is_empty()))
+}
+
+/// Last.fm's bio HTML as text: tags and the trailing "Read more on Last.fm" link dropped.
+fn plain_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    let cut = html.find("<a href=\"https://www.last.fm").unwrap_or(html.len());
+    for c in html[..cut].chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").trim().to_string()
+}
+
 /// The last (largest) non-empty image URL in an album.getinfo answer.
 fn largest_image(body: &str) -> Option<String> {
     let mut best = None;
@@ -184,6 +214,13 @@ mod tests {
     fn signs_like_last_fm() {
         let params = vec![p("username", "user"), p("method", "auth.getMobileSession"), p("password", "pw"), p("api_key", "K"), p("format", "json")];
         assert_eq!(sign(&params, "SECRET"), "ffdd1057e0c1901e55d8b1c7594a53f6");
+    }
+
+    #[test]
+    fn bio_is_plain_text() {
+        let html = "Band is a <b>band</b> from Leeds &amp; York. <a href=\"https://www.last.fm/music/Band\">Read more on Last.fm</a>";
+        assert_eq!(plain_text(html), "Band is a band from Leeds & York.");
+        assert_eq!(plain_text(" <a href=\"https://www.last.fm/music/X\">Read more on Last.fm</a>"), "");
     }
 
     #[test]

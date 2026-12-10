@@ -418,6 +418,7 @@ impl Library {
                  CREATE TABLE IF NOT EXISTS lyrics_edit(path TEXT PRIMARY KEY, text TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS loudness_checked(path TEXT PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS art_override(folder TEXT PRIMARY KEY, image TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS lastfm_bio(artist TEXT PRIMARY KEY, bio TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS lastfm_tags(path TEXT PRIMARY KEY, tags TEXT NOT NULL, holiday INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS lastfm_outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, artist TEXT NOT NULL,
                     title TEXT NOT NULL, album TEXT NOT NULL, at INTEGER NOT NULL, dur INTEGER NOT NULL);
@@ -682,6 +683,15 @@ impl Library {
         }
 
         Ok(changed)
+    }
+
+    /// An artist's Last.fm bio, if fetched ("" = Last.fm has none).
+    pub fn artist_bio(&self, artist: &str) -> Option<String> {
+        self.db.query_row("SELECT bio FROM lastfm_bio WHERE artist = ?1", [artist], |r| r.get(0)).ok()
+    }
+
+    pub fn set_artist_bio(&self, artist: &str, bio: &str) -> Result<(), String> {
+        self.db.execute("INSERT OR REPLACE INTO lastfm_bio(artist, bio) VALUES(?1, ?2)", [artist, bio]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Songs whose Last.fm tags haven't been fetched yet: (path, artist, title).

@@ -1015,6 +1015,31 @@ impl CoreContext {
         }
     }
 
+    /// An artist's Last.fm bio: from the library, else fetched once in the background (with an API key set).
+    /// None until it's known; Some("") when there is none.
+    pub fn artist_bio(self: &Arc<Self>, artist: &str) -> Option<String> {
+        static BIOS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Option<String>>>> = std::sync::LazyLock::new(Default::default);
+        if let Some(known) = BIOS.lock().unwrap().get(artist) {
+            return known.clone();
+        }
+        BIOS.lock().unwrap().insert(artist.to_string(), None);
+        let (me, name) = (Arc::clone(self), artist.to_string());
+        let _ = std::thread::Builder::new().name("lastfm-bio".into()).spawn(move || {
+            let Ok(lib) = me.open_lib() else { return };
+            let bio = lib.artist_bio(&name).or_else(|| {
+                let key = lib.get_setting("lastfm_key").filter(|k| !k.is_empty())?;
+                let bio = player_core::lastfm::artist_bio(player_core::lastfm::API, &key, &name).ok()?.unwrap_or_default();
+                let _ = lib.set_artist_bio(&name, &bio);
+                Some(bio)
+            });
+            if bio.is_some() {
+                BIOS.lock().unwrap().insert(name, bio);
+                me.repaint();
+            }
+        });
+        None
+    }
+
     /// Logs in to Last.fm once with the user's own API key and secret; keeps the session key, not the password.
     pub fn lastfm_connect(self: &Arc<Self>, key: String, secret: String, user: String, password: String) {
         let me = Arc::clone(self);
@@ -3779,6 +3804,16 @@ impl PlayerApp {
                 }
                 ui.label(RichText::new("Long-press a song to move or remove it").size(11.5).color(p.text_muted));
             });
+        }
+        if let Some(artist) = cur_node.strip_prefix("artist\u{1f}").or_else(|| cur_node.strip_prefix("artist_all\u{1f}"))
+            && let Some(bio) = self.core.artist_bio(artist).filter(|b| !b.is_empty())
+        {
+            egui::CollapsingHeader::new(RichText::new(format!("About {}", truncate_str(artist, 30))).size(13.0).color(p.text_secondary))
+                .id_salt("artist_bio")
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&bio).size(12.5).color(p.text_secondary)).wrap());
+                    ui.label(RichText::new("From Last.fm (CC BY-SA)").size(11.0).color(p.text_muted));
+                });
         }
         let has_playable = self.cached_items.iter().any(|i| i.playable);
         if has_playable && !self.cached_items.is_empty() {
