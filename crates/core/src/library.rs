@@ -188,6 +188,8 @@ pub struct TrackLinks {
     pub mix: Option<(String, String)>,
     /// "Add to playlist": one `addpl` id per editable playlist file, then `newpl` for a new one.
     pub add_to: Vec<(String, String)>,
+    /// The song's star rating, 0 = none.
+    pub stars: u8,
 }
 
 impl TrackLinks {
@@ -349,6 +351,13 @@ impl Library {
                 // ratings other players left in the tags: one full re-scan reads them
                 let _ = db.execute("CREATE TABLE rating_imported(path TEXT PRIMARY KEY)", []);
                 let _ = db.execute("UPDATE tracks SET mtime = -1", []);
+            }
+            let has_stars: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('stats') WHERE name = 'stars'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_stars {
+                let _ = db.execute("ALTER TABLE stats ADD COLUMN stars INTEGER NOT NULL DEFAULT 0", []);
             }
             let has_lyrics: bool = db
                 .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'lyrics'")
@@ -1116,6 +1125,7 @@ impl Library {
                 .map(|(pl, name)| (format!("addpl{SEP}{pl}{SEP}{path}"), name))
                 .chain([(format!("newpl{SEP}{path}"), "New playlist…".into())])
                 .collect(),
+            stars: self.stars(path),
         })
     }
 
@@ -1530,6 +1540,11 @@ impl Library {
                 };
                 (season_only, order, vec![])
             }
+            "rated" => (
+                "COALESCE(s.stars, 0) > 0".into(),
+                format!("s.stars DESC, COALESCE(s.plays, 0) DESC, {WHO} COLLATE NOCASE, t.title COLLATE NOCASE"),
+                vec![],
+            ),
             "keepers" => (
                 format!("COALESCE(s.likes, 0) > 0 AND {active_rotation}"),
                 format!("s.likes DESC, COALESCE(s.plays, 0) DESC, {WHO} COLLATE NOCASE, t.title COLLATE NOCASE"),
@@ -1677,6 +1692,21 @@ impl Library {
             .join(" ")
     }
 
+    /// The song's 1–5 star rating, 0 = unrated.
+    pub fn stars(&self, path: &str) -> u8 {
+        self.db.query_row("SELECT stars FROM stats WHERE path = ?1", [path], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// Sets 0–5 stars. 4 or 5 also 👍 an unliked song, so it joins Liked and plays more often.
+    pub fn set_stars(&self, path: &str, n: u8) -> Result<(), String> {
+        self.ensure_stats(path)?;
+        self.db.execute("UPDATE stats SET stars = ?2 WHERE path = ?1", params![path, n.min(5)]).map_err(|e| e.to_string())?;
+        if n >= 4 && self.track_stats(path)?.likes == 0 {
+            self.rate(path, 1)?;
+        }
+        Ok(())
+    }
+
     /// Stars found in tags, once per song and only if it has no 👍/👎 here yet: 4–5 ★ is 👍, 1 ★ is 👎.
     fn import_tag_ratings(&self, rated: &[(String, u8)]) -> Result<(), String> {
         for (path, stars) in rated {
@@ -1685,6 +1715,10 @@ impl Library {
                 .db
                 .query_row("SELECT likes = 0 AND dislikes = 0 FROM stats WHERE path = ?1", [path], |r| r.get::<_, bool>(0))
                 .unwrap_or(true);
+            if fresh && self.stars(path) == 0 {
+                self.ensure_stats(path)?;
+                self.db.execute("UPDATE stats SET stars = ?2 WHERE path = ?1", params![path, stars]).map_err(|e| e.to_string())?;
+            }
             if fresh && unrated {
                 match stars {
                     4.. => _ = self.rate(path, 1)?,

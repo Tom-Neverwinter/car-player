@@ -1195,6 +1195,12 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
+                    id: "rated".into(),
+                    title: "Top Rated ★".into(),
+                    subtitle: "Your star ratings, best first".into(),
+                    playable: false,
+                },
+                Item {
                     id: "timeofday".into(),
                     title: "This Time of Day".into(),
                     subtitle: "What you play around now".into(),
@@ -1422,6 +1428,18 @@ impl PlayerApp {
             self.ask_delete(vec![path.to_string()]);
             return;
         }
+        if let Some((n, path)) = node_id.strip_prefix("stars\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
+            let n: u8 = n.parse().unwrap_or(0);
+            if let Some(lib) = self.ensure_lib()
+                && lib.set_stars(path, n).is_ok()
+            {
+                if self.cur_links.mix.as_ref().is_some_and(|m| m.0.ends_with(path)) {
+                    self.cur_links.stars = n;
+                }
+                self.show_toast(if n == 0 { "Rating cleared".to_string() } else { "★".repeat(n as usize) }, None);
+            }
+            return;
+        }
         if let Some(path) = node_id.strip_prefix("lyrics\u{1f}") {
             self.open_lyrics_editor(path.to_string());
             return;
@@ -1507,6 +1525,22 @@ impl PlayerApp {
             {
                 *jump_out = Some((id.clone(), name.clone()));
                 ui.close();
+            }
+            if let Some((mix, _)) = &links.mix
+                && let Some(path) = mix.strip_prefix("mix\u{1f}")
+            {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for n in 1..=5u8 {
+                        let star = if n <= links.stars { "★" } else { "☆" };
+                        // tapping the current rating again clears it
+                        let to = if n == links.stars { 0 } else { n };
+                        if ui.add(egui::Button::new(RichText::new(star).size(20.0)).frame(false)).on_hover_text(format!("{n} stars")).clicked() {
+                            *jump_out = Some((format!("stars\u{1f}{to}\u{1f}{path}"), String::new()));
+                            ui.close();
+                        }
+                    }
+                });
             }
             if let Some((mix, _)) = &links.mix
                 && let Some(path) = mix.strip_prefix("mix\u{1f}")
@@ -2947,7 +2981,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "bookmarks" | "duplicates" | "inbox" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "rated" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "bookmarks" | "duplicates" | "inbox" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {

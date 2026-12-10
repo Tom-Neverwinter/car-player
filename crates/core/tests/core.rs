@@ -1507,6 +1507,13 @@ fn ratings_in_tags_become_likes_once() {
     assert_eq!((s("five").likes, s("five").dislikes), (1, 0));
     assert_eq!((s("one").likes, s("one").dislikes), (0, 1));
     assert_eq!((s("three").likes, s("three").dislikes), (0, 0));
+    assert_eq!([lib.stars(&m.join("five.flac").to_string_lossy()), lib.stars(&m.join("three.flac").to_string_lossy())], [5, 3]);
+    let three = m.join("three.flac").to_string_lossy().into_owned();
+    lib.set_stars(&three, 4).unwrap();
+    assert_eq!(lib.track_stats(&three).unwrap().likes, 1, "4 stars likes it too");
+    let rated: Vec<String> = lib.tracks("rated").unwrap().into_iter().map(|t| t.1).collect();
+    assert_eq!(rated, ["five", "three", "one"], "best first");
+    assert_eq!(lib.links_for_path(&three).unwrap().stars, 4);
     // the user's own change sticks through a re-scan of the same file
     let five = m.join("five.flac").to_string_lossy().into_owned();
     lib.rate(&five, -1).unwrap();
