@@ -212,7 +212,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Backup/restore settings, playlists and stats** (automatic) *(PA, BP)*
 - [x] **Delete a track or folder** from the app *(PA, BP)*
 - [x] ✅ **Share a track** *(BP)*
-- [ ] **Set a track as ringtone/notification sound** *(BP)*
+- [x] ✅ **Set a track as ringtone/notification sound** *(BP)*
 - [x] ✅ **Open the file location** / show file path *(BP)*
 - [x] ✅ **Split the encoders into their own crate** (`encode.rs`), so the SDR/trunking project can reuse them *(New)*
 

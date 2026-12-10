@@ -1444,6 +1444,10 @@ impl PlayerApp {
             self.open_lyrics_editor(path.to_string());
             return;
         }
+        if let Some(arg) = node_id.strip_prefix("sound\u{1f}") {
+            self.core.platform_call("setSound", arg.to_string());
+            return;
+        }
         if let Some(path) = node_id.strip_prefix("share\u{1f}") {
             self.core.platform_call("shareTrack", path.to_string());
             return;
@@ -1569,6 +1573,16 @@ impl PlayerApp {
                 if cfg!(target_os = "android") && ui.button("Share…").clicked() {
                     *jump_out = Some((format!("share\u{1f}{path}"), String::new()));
                     ui.close();
+                }
+                if cfg!(target_os = "android") {
+                    ui.menu_button("Use as phone sound", |ui| {
+                        for (kind, name) in [("ringtone", "Ringtone"), ("notification", "Notification sound"), ("alarm", "Alarm sound")] {
+                            if ui.button(name).clicked() {
+                                *jump_out = Some((format!("sound\u{1f}{kind}\n{path}"), String::new()));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 ui.menu_button("File location", |ui| {
                     ui.set_max_width(300.0);

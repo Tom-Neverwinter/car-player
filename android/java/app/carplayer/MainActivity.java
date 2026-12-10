@@ -75,6 +75,33 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    /** "kind\npath": kind is ringtone, notification or alarm. */
+    public void setSound(String arg) {
+        String[] a = arg.split("\n", 2);
+        if (a.length < 2) return;
+        runOnUiThread(() -> {
+            if (!android.provider.Settings.System.canWrite(this)) {
+                Native.notice("Allow Snowbeat to modify system settings, then try again");
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + getPackageName())));
+                return;
+            }
+            Uri u = mediaUri(a[1]);
+            if (u == null) {
+                Native.notice("Android doesn't list this file yet; try again after a rescan");
+                return;
+            }
+            int type = "alarm".equals(a[0]) ? android.media.RingtoneManager.TYPE_ALARM
+                : "notification".equals(a[0]) ? android.media.RingtoneManager.TYPE_NOTIFICATION
+                : android.media.RingtoneManager.TYPE_RINGTONE;
+            try {
+                android.media.RingtoneManager.setActualDefaultRingtoneUri(this, type, u);
+                Native.notice("Set as " + a[0] + " sound");
+            } catch (RuntimeException e) {
+                Native.notice("Couldn't set it: " + e.getMessage());
+            }
+        });
+    }
+
     public void showOutputSwitcher(String unused) {
         runOnUiThread(() -> android.media.MediaRouter2.getInstance(this).showSystemOutputSwitcher());
     }
