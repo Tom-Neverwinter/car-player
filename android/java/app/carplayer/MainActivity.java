@@ -257,11 +257,23 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    private void reportNight(android.content.res.Configuration c) {
+        int mode = c.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        Native.setNight(mode == android.content.res.Configuration.UI_MODE_NIGHT_YES);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        reportNight(c); // uiMode is in configChanges, so dark mode switching arrives here
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         activeInstance = new WeakReference<>(this);
         applyNavMode(Native.isAutoHideNav());
+        reportNight(getResources().getConfiguration());
         // created while the phone was locked, onCreate counts as background (BackgroundServiceStartNotAllowedException)
         try {
             startService(new Intent(this, PlaybackService.class)); // MediaSession and status watcher live

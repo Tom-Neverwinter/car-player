@@ -62,6 +62,8 @@ pub struct CoreContext {
     file_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     /// Calls a method of the platform's activity by name with one string (Android: share, output switcher).
     platform_hook: Mutex<Option<Arc<dyn Fn(&'static str, String) + Send + Sync>>>,
+    /// The platform's dark mode: -1 unknown, 0 light, 1 dark.
+    system_night: std::sync::atomic::AtomicI8,
     /// A message for the UI's toast from another thread (e.g. the result of a delete).
     pub notice: Mutex<Option<String>>,
 }
@@ -163,6 +165,7 @@ impl CoreContext {
             delete_hook: Mutex::new(None),
             file_hook: Mutex::new(None),
             platform_hook: Mutex::new(None),
+            system_night: std::sync::atomic::AtomicI8::new(-1),
             notice: Mutex::new(None),
         });
 
@@ -384,6 +387,12 @@ impl CoreContext {
     pub fn platform_call(&self, method: &'static str, arg: String) -> bool {
         let h = self.platform_hook.lock().unwrap().clone();
         h.map(|h| h(method, arg)).is_some()
+    }
+
+    /// The platform's dark mode (Android), for the follow-day/night theme.
+    pub fn set_system_night(&self, night: bool) {
+        self.system_night.store(if night { 1 } else { 0 }, Ordering::Relaxed);
+        self.repaint();
     }
 
     pub fn set_delete_hook(&self, hook: Arc<dyn Fn(Vec<String>) + Send + Sync>) {
@@ -844,6 +853,9 @@ pub struct PlayerApp {
     lyrics_editor: Option<(String, String)>,
     /// A blurred copy of the cover behind Now Playing.
     art_background: bool,
+    /// Follow the system's dark mode: Daylight by day, the chosen dark theme at night. `shown_theme` is the result.
+    follow_system: bool,
+    shown_theme: AppTheme,
 
     // Custom seekbar drag state
     scrub_frac: Option<f32>,
@@ -993,6 +1005,8 @@ impl PlayerApp {
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
+            follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
+            shown_theme: AppTheme::default(),
             scrub_frac: None,
             cached_letter_first_idx: [None; 27],
             last_lib_scroll_y: 0.0,
@@ -1034,7 +1048,7 @@ impl PlayerApp {
     }
 
     fn pal(&self) -> Palette {
-        self.theme.palette()
+        self.shown_theme.palette()
     }
 
     fn font_family(&self) -> FontFamily {
@@ -1050,9 +1064,21 @@ impl PlayerApp {
 
     fn sync_theme(&mut self, ctx: &Context) {
         let scale_key = (self.ui_scale * 100.0).round() as u32;
-        let want = (self.theme, self.ui_style, scale_key ^ theme::ACCENT.load(Ordering::Relaxed)); // re-applies on an accent change too
+        self.shown_theme = self.theme;
+        if self.follow_system {
+            let night = match self.core.system_night.load(Ordering::Relaxed) {
+                -1 => ctx.system_theme().map(|t| t == egui::Theme::Dark),
+                n => Some(n == 1),
+            };
+            self.shown_theme = match night {
+                Some(false) => AppTheme::Daylight,
+                Some(true) if self.theme.is_light() => AppTheme::default(),
+                _ => self.theme,
+            };
+        }
+        let want = (self.shown_theme, self.ui_style, scale_key ^ theme::ACCENT.load(Ordering::Relaxed)); // re-applies on an accent change too
         if self.applied_theme != Some(want) {
-            theme::apply_theme(ctx, self.theme, self.ui_style, self.ui_scale);
+            theme::apply_theme(ctx, self.shown_theme, self.ui_style, self.ui_scale);
             self.applied_theme = Some(want);
         }
     }
@@ -2085,7 +2111,7 @@ impl PlayerApp {
             } else {
                 Rect::from_min_max(Pos2::new(0.0, 0.5 - 0.5 / a), Pos2::new(1.0, 0.5 + 0.5 / a))
             };
-            let alpha = if self.theme.is_light() { 60 } else { 80 };
+            let alpha = if self.shown_theme.is_light() { 60 } else { 80 };
             ui.painter().image(tex.id(), r, uv, Color32::from_white_alpha(alpha));
         }
 
@@ -3440,6 +3466,10 @@ impl PlayerApp {
                 }
 
                 ui.add_space(6.0);
+                if ui.checkbox(&mut self.follow_system, "Follow the phone's dark mode (Daylight by day, this theme at night)").changed() {
+                    let v = if self.follow_system { "1" } else { "0" };
+                    self.save_setting("theme_follow", v);
+                }
                 let avail = ui.available_width();
                 let cols = if avail > 520.0 { 4 } else { 2 };
                 let tile_w = ((avail - (cols as f32 - 1.0) * 8.0) / cols as f32).max(105.0);

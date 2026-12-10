@@ -186,7 +186,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 11. Look and feel
 - [x] ✅ **Skins/themes** *(PA, Plan)*
-- [ ] **Dark / black / light themes**, follow day/night *(PA, BP)*
+- [x] ✅ **Dark / black / light themes**, follow day/night *(PA, BP)*
 - [x] ✅ **Accent color**, colors taken from the album art *(PA, BP)*
 - [x] ✅ **Blurred album-art background** *(PA, BP)*
 - [ ] **Custom font** and font sizes *(BP)*

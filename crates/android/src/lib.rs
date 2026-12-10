@@ -313,6 +313,12 @@ mod jni_glue {
         .resolve::<ThrowRuntimeExAndDefault>()
     }
 
+    /// `void setNight(boolean night)`: the system's dark mode, for the "follow day/night" theme setting.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_setNight<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, night: jni::sys::jboolean) {
+        core().set_system_night(night);
+    }
+
     /// `void notice(String text)`: a toast in the UI.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_notice<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, text: JString<'a>) {

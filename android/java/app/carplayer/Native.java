@@ -45,6 +45,9 @@ final class Native {
     /** Shows a short message in the app. */
     static native void notice(String text);
 
+    /** The system's dark mode (Configuration.uiMode), for following day/night. */
+    static native void setNight(boolean night);
+
     /** Imports the Last.fm CSVs copied into this folder (then removes it). */
     static native void importLastfm(String dir);
 }
