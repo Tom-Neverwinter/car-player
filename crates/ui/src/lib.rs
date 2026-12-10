@@ -1356,6 +1356,9 @@ pub struct PlayerApp {
     show_seek_buttons: bool,
     /// The seekbar draws the song's waveform (decodes each song once more, in the background).
     show_waveform: bool,
+    /// Pages fade and slide in when they change (off = no motion); the page shown and when it changed.
+    animations: bool,
+    page_anim: (String, Option<Instant>),
     /// (path, peaks) of the song the waveform was worked out for.
     waveform: Arc<Mutex<(String, Vec<f32>)>>,
     /// (path, chapters) of the playing song.
@@ -1525,6 +1528,8 @@ impl PlayerApp {
             show_visualizer,
             show_seek_buttons,
             show_waveform: cfg.get("waveform").is_some_and(|s| s == "1"),
+            animations: cfg.get("animations").is_none_or(|s| s != "0"),
+            page_anim: (String::new(), None),
             waveform: Arc::new(Mutex::new((String::new(), Vec::new()))),
             chapters: Arc::new(Mutex::new((String::new(), Vec::new()))),
             seek_step_secs,
@@ -4724,6 +4729,9 @@ impl PlayerApp {
                     self.save_setting("waveform", v);
                     self.art_requested_path = "\0waveform".into(); // work it out for the playing song now
                 }
+                if ui.checkbox(&mut self.animations, "Page animations").on_hover_text("Pages fade and slide in when you change them").changed() {
+                    self.save_setting("animations", if self.animations { "1" } else { "0" });
+                }
                 if cfg!(target_os = "android") {
                     let mut ah = self.core.auto_hide_nav.load(Ordering::Relaxed);
                     if ui
@@ -6297,12 +6305,35 @@ impl eframe::App for PlayerApp {
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 4)))
-            .show(ui, |ui| match self.tab {
-                Tab::Playing => self.draw_now_playing(ui, &status),
-                Tab::Library => self.draw_library(ui, &status),
-                Tab::Queue => self.draw_queue(ui, &status),
-                Tab::Settings => self.draw_settings(ui, &status),
-                Tab::Convert => self.draw_convert(ui, &status),
+            .show(ui, |ui| {
+                // a new page (tab, or a list opened inside the library) eases in over 180 ms
+                let key = match self.tab {
+                    Tab::Library if self.search_open => "search".to_string(), // not once per typed letter
+                    Tab::Library => format!("{:?}{}", self.page, self.active_browse_node()),
+                    t => format!("{t:?}"),
+                };
+                if self.page_anim.0 != key {
+                    let first = self.page_anim.0.is_empty();
+                    self.page_anim = (key, (!first && self.animations).then(Instant::now));
+                }
+                if let Some(t0) = self.page_anim.1 {
+                    let t = (t0.elapsed().as_secs_f32() / 0.18).min(1.0);
+                    if t >= 1.0 {
+                        self.page_anim.1 = None;
+                    } else {
+                        let e = 1.0 - (1.0 - t).powi(3); // ease out
+                        ui.multiply_opacity(0.25 + 0.75 * e);
+                        ui.add_space((1.0 - e) * 14.0);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                match self.tab {
+                    Tab::Playing => self.draw_now_playing(ui, &status),
+                    Tab::Library => self.draw_library(ui, &status),
+                    Tab::Queue => self.draw_queue(ui, &status),
+                    Tab::Settings => self.draw_settings(ui, &status),
+                    Tab::Convert => self.draw_convert(ui, &status),
+                }
             });
 
         if status.state == State::Playing || self.core.scanning.load(Ordering::Relaxed) {

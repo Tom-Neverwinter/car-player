@@ -190,7 +190,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Accent color**, colors taken from the album art *(PA, BP)*
 - [x] ✅ **Blurred album-art background** *(PA, BP)*
 - [x] ✅ **Custom font** and font sizes *(BP)*
-- [ ] **Animations and page transitions** *(BP)*
+- [x] ✅ **Animations and page transitions** *(BP)*
 - [ ] **Third-party skin packs** *(PA)*
 
 ## 12. Visualizer
