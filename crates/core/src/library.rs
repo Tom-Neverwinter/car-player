@@ -1818,6 +1818,14 @@ impl Library {
         Ok(())
     }
 
+    /// Every song with stars: path and stars.
+    pub fn rated_songs(&self) -> Vec<(String, u8)> {
+        let Ok(mut q) = self.db.prepare("SELECT s.path, s.stars FROM stats s JOIN tracks t ON t.path = s.path WHERE s.stars > 0") else {
+            return Vec::new();
+        };
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
     /// The song's 1–5 star rating, 0 = unrated.
     pub fn stars(&self, path: &str) -> u8 {
         self.db.query_row("SELECT stars FROM stats WHERE path = ?1", [path], |r| r.get(0)).unwrap_or(0)

@@ -513,6 +513,27 @@ impl CoreContext {
         });
     }
 
+    /// Writes star ratings into the files whose tags don't have them yet (FLAC and MP3), as one batch.
+    pub fn write_ratings(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("rating-write".into()).spawn(move || {
+            let rated = me.open_lib().map(|l| l.rated_songs()).unwrap_or_default();
+            let jobs: Vec<_> = rated
+                .into_iter()
+                .map(|(p, stars)| (PathBuf::from(p), stars))
+                .filter(|(p, stars)| {
+                    player_core::tagwrite::can_write(p) && player_core::decode::Decoder::open(p).is_ok_and(|d| d.tags.rating != *stars)
+                })
+                .map(|(p, stars)| (p, player_core::tagwrite::TagEdit { rating: Some(stars), ..Default::default() }))
+                .collect();
+            if jobs.is_empty() {
+                me.notify("The files already have their ratings");
+            } else {
+                me.write_tags(jobs);
+            }
+        });
+    }
+
     /// `n` files got their new tags (0: refused or failed).
     pub fn files_written(self: &Arc<Self>, n: usize) {
         let _ = std::fs::remove_dir_all(self.db_path.with_file_name("tagwrite"));
@@ -4855,6 +4876,13 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
+                if ui
+                    .button("Write star ratings into the files")
+                    .on_hover_text("So other players see them (FLAC and MP3; POPM and RATING tags)")
+                    .clicked()
+                {
+                    self.core.write_ratings();
+                }
                 if cfg!(target_os = "android")
                     && ui
                         .button("Import Android's playlists")

@@ -1544,6 +1544,9 @@ fn ratings_in_tags_become_likes_once() {
     let rated: Vec<String> = lib.tracks("rated").unwrap().into_iter().map(|t| t.1).collect();
     assert_eq!(rated, ["five", "three", "one"], "best first");
     assert_eq!(lib.links_for_path(&three).unwrap().stars, 4);
+    let mut rated = lib.rated_songs().into_iter().map(|r| r.1).collect::<Vec<_>>();
+    rated.sort();
+    assert_eq!(rated, [1, 4, 5], "what \"Write star ratings into the files\" writes");
     // the user's own change sticks through a re-scan of the same file
     let five = m.join("five.flac").to_string_lossy().into_owned();
     lib.rate(&five, -1).unwrap();
