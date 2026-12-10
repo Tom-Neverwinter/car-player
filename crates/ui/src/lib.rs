@@ -2935,538 +2935,566 @@ impl PlayerApp {
 
         let avail_w = ui.available_width();
         let avail_h = ui.available_height();
-        let art_side = (avail_w * 0.78).min(avail_h * 0.46).clamp(160.0, 320.0);
+        // landscape (a phone on its side, a car-style screen): cover and controls side by side
+        let landscape = avail_w > avail_h * 1.2;
+        let art_side = if landscape {
+            (avail_h * 0.78).min(avail_w * 0.42).clamp(120.0, 360.0)
+        } else {
+            (avail_w * 0.78).min(avail_h * 0.46).clamp(160.0, 320.0)
+        };
 
-        ui.vertical_centered(|ui| {
-            ui.add_space((avail_h * 0.03).clamp(4.0, 20.0));
+        let mut part = |ui: &mut Ui, which: u8| {
+            if which == 0 {
+                ui.add_space((avail_h * 0.03).clamp(4.0, 20.0));
 
-            // Square Cover Art: tap when playing to open the Album (or Folder if untagged); right-click/long-press for all groups.
-            let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::click_and_drag());
-            // swipe the cover sideways: left = next track, right = previous
-            if has_track
-                && art_resp.drag_stopped()
-                && let Some((from, to)) = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()))
-            {
-                let d = to - from;
-                if d.x.abs() > 60.0 && d.x.abs() > d.y.abs() * 1.5 {
-                    self.core.engine.send(if d.x < 0.0 { Cmd::Next } else { Cmd::Prev });
+                // Square Cover Art: tap when playing to open the Album (or Folder if untagged); right-click/long-press for all groups.
+                let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::click_and_drag());
+                // swipe the cover sideways: left = next track, right = previous
+                if has_track
+                    && art_resp.drag_stopped()
+                    && let Some((from, to)) = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()))
+                {
+                    let d = to - from;
+                    if d.x.abs() > 60.0 && d.x.abs() > d.y.abs() * 1.5 {
+                        self.core.engine.send(if d.x < 0.0 { Cmd::Next } else { Cmd::Prev });
+                    }
                 }
-            }
-            if self.show_lyrics
-                && let Some(ly) = &self.lyrics
-            {
-                ui.painter().rect_filled(art_rect, self.corner(10.0), p.bg_card);
-                let pos = (status.pos_ms as i64 + self.lyrics_offset_ms).max(0) as u64;
-                let cur = ly.current(pos);
-                let jump = cur != self.lyrics_line;
-                let mut box_ui = ui.new_child(egui::UiBuilder::new().max_rect(art_rect.shrink(12.0)));
-                ScrollArea::vertical().id_salt("lyrics").auto_shrink([false, false]).show(&mut box_ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        for (i, line) in ly.lines.iter().enumerate() {
-                            let now = cur == Some(i);
-                            let r = if let Some(sung) = ly.sung_len(i, pos).filter(|_| now) {
-                                // word-synced: the words sung so far in the accent, the rest dimmed
-                                let mut job = egui::text::LayoutJob::default();
-                                let font = FontId::proportional(16.5);
-                                let (done, todo) = line.text.split_at(sung.min(line.text.len()));
-                                job.append(done, 0.0, egui::TextFormat::simple(font.clone(), p.primary));
-                                job.append(todo, 0.0, egui::TextFormat::simple(font, p.text_secondary));
-                                job.halign = Align::Center;
-                                ui.add(egui::Label::new(job).wrap())
-                            } else {
-                                let text = RichText::new(&line.text).size(if now { 16.5 } else { 14.0 });
-                                let text = if now { text.color(p.primary).strong() } else { text.color(p.text_secondary) };
-                                ui.add(egui::Label::new(text).wrap())
-                            };
-                            if now && jump {
-                                r.scroll_to_me(Some(Align::Center));
+                if self.show_lyrics
+                    && let Some(ly) = &self.lyrics
+                {
+                    ui.painter().rect_filled(art_rect, self.corner(10.0), p.bg_card);
+                    let pos = (status.pos_ms as i64 + self.lyrics_offset_ms).max(0) as u64;
+                    let cur = ly.current(pos);
+                    let jump = cur != self.lyrics_line;
+                    let mut box_ui = ui.new_child(egui::UiBuilder::new().max_rect(art_rect.shrink(12.0)));
+                    ScrollArea::vertical().id_salt("lyrics").auto_shrink([false, false]).show(&mut box_ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            for (i, line) in ly.lines.iter().enumerate() {
+                                let now = cur == Some(i);
+                                let r = if let Some(sung) = ly.sung_len(i, pos).filter(|_| now) {
+                                    // word-synced: the words sung so far in the accent, the rest dimmed
+                                    let mut job = egui::text::LayoutJob::default();
+                                    let font = FontId::proportional(16.5);
+                                    let (done, todo) = line.text.split_at(sung.min(line.text.len()));
+                                    job.append(done, 0.0, egui::TextFormat::simple(font.clone(), p.primary));
+                                    job.append(todo, 0.0, egui::TextFormat::simple(font, p.text_secondary));
+                                    job.halign = Align::Center;
+                                    ui.add(egui::Label::new(job).wrap())
+                                } else {
+                                    let text = RichText::new(&line.text).size(if now { 16.5 } else { 14.0 });
+                                    let text = if now { text.color(p.primary).strong() } else { text.color(p.text_secondary) };
+                                    ui.add(egui::Label::new(text).wrap())
+                                };
+                                if now && jump {
+                                    r.scroll_to_me(Some(Align::Center));
+                                }
+                            }
+                        });
+                    });
+                    self.lyrics_line = cur;
+                    if ly.synced && status.state == State::Playing {
+                        let words = cur.is_some_and(|i| !ly.lines[i].words.is_empty());
+                        ui.ctx().request_repaint_after(Duration::from_millis(if words { 100 } else { 250 }));
+                    }
+                } else {
+                    draw_cover_art(ui, art_rect, self.art.as_ref(), &p, ice, self.corner(10.0));
+                }
+                if has_track {
+                    if art_resp.hovered() {
+                        ui.painter().rect_stroke(
+                            art_rect,
+                            self.corner(10.0),
+                            Stroke::new(1.2, with_alpha(ice, 120)),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    Self::attach_track_jump_menu(&art_resp, &links, &mut pending_jump);
+                    if art_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        && let Some((id, name)) = links.primary_group()
+                    {
+                        pending_jump = Some((id.clone(), name.clone()));
+                    }
+                } else if art_resp.clicked() && status.queue_len == 0 {
+                    self.trigger_play_item("shuffle");
+                }
+
+                if let Some(synced) = self.lyrics.as_ref().map(|l| l.synced) {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let synced_w = if self.show_lyrics && synced { 150.0 } else { 0.0 };
+                        ui.add_space(((ui.available_width() - 70.0 - synced_w) / 2.0).max(0.0));
+                        if ui.selectable_label(self.show_lyrics, "Lyrics").clicked() {
+                            self.show_lyrics = !self.show_lyrics;
+                            self.lyrics_line = None;
+                            let v = if self.show_lyrics { "1" } else { "0" };
+                            self.save_setting("show_lyrics", v);
+                        }
+                        if self.show_lyrics && ui.small_button("Edit").clicked() {
+                            self.open_lyrics_editor(status.path.clone());
+                        }
+                        if self.show_lyrics && synced {
+                            let mut step = 0;
+                            if ui.small_button("−0.5 s").on_hover_text("Lines later").clicked() {
+                                step = -500;
+                            }
+                            ui.label(RichText::new(format!("{:+.1}", self.lyrics_offset_ms as f32 / 1000.0)).size(11.5).color(p.text_muted));
+                            if ui.small_button("+0.5 s").on_hover_text("Lines earlier").clicked() {
+                                step = 500;
+                            }
+                            if step != 0 {
+                                self.lyrics_offset_ms += step;
+                                let v = self.lyrics_offset_ms.to_string();
+                                self.save_setting("lyrics_offset_ms", &v);
                             }
                         }
                     });
-                });
-                self.lyrics_line = cur;
-                if ly.synced && status.state == State::Playing {
-                    let words = cur.is_some_and(|i| !ly.lines[i].words.is_empty());
-                    ui.ctx().request_repaint_after(Duration::from_millis(if words { 100 } else { 250 }));
                 }
+
             } else {
-                draw_cover_art(ui, art_rect, self.art.as_ref(), &p, ice, self.corner(10.0));
-            }
-            if has_track {
-                if art_resp.hovered() {
-                    ui.painter().rect_stroke(
-                        art_rect,
-                        self.corner(10.0),
-                        Stroke::new(1.2, with_alpha(ice, 120)),
-                        StrokeKind::Inside,
-                    );
-                }
-                Self::attach_track_jump_menu(&art_resp, &links, &mut pending_jump);
-                if art_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                    && let Some((id, name)) = links.primary_group()
-                {
-                    pending_jump = Some((id.clone(), name.clone()));
-                }
-            } else if art_resp.clicked() && status.queue_len == 0 {
-                self.trigger_play_item("shuffle");
-            }
+                // the controls' own width (beside the cover in landscape)
+                let avail_w = ui.available_width();
+                ui.add_space(10.0);
 
-            if let Some(synced) = self.lyrics.as_ref().map(|l| l.synced) {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let synced_w = if self.show_lyrics && synced { 150.0 } else { 0.0 };
-                    ui.add_space(((ui.available_width() - 70.0 - synced_w) / 2.0).max(0.0));
-                    if ui.selectable_label(self.show_lyrics, "Lyrics").clicked() {
-                        self.show_lyrics = !self.show_lyrics;
-                        self.lyrics_line = None;
-                        let v = if self.show_lyrics { "1" } else { "0" };
-                        self.save_setting("show_lyrics", v);
-                    }
-                    if self.show_lyrics && ui.small_button("Edit").clicked() {
-                        self.open_lyrics_editor(status.path.clone());
-                    }
-                    if self.show_lyrics && synced {
-                        let mut step = 0;
-                        if ui.small_button("−0.5 s").on_hover_text("Lines later").clicked() {
-                            step = -500;
-                        }
-                        ui.label(RichText::new(format!("{:+.1}", self.lyrics_offset_ms as f32 / 1000.0)).size(11.5).color(p.text_muted));
-                        if ui.small_button("+0.5 s").on_hover_text("Lines earlier").clicked() {
-                            step = 500;
-                        }
-                        if step != 0 {
-                            self.lyrics_offset_ms += step;
-                            let v = self.lyrics_offset_ms.to_string();
-                            self.save_setting("lyrics_offset_ms", &v);
-                        }
-                    }
-                });
-            }
-
-            ui.add_space(10.0);
-
-            if self.show_visualizer {
-                // Delicate hairline 24-bar audio level whisper
-                let viz_w = (art_side * 0.84).min(260.0);
-                let (viz_rect, _) = ui.allocate_exact_size(Vec2::new(viz_w, 15.0), Sense::hover());
-                let vp = ui.painter();
-                let n = 24usize;
-                let step = viz_w / n as f32;
-                for i in 0..n {
-                    let src = (i as f32 / (n - 1) as f32) * (status.bars.len() - 1) as f32;
-                    let i0 = (src.floor() as usize).min(status.bars.len() - 1);
-                    let i1 = (i0 + 1).min(status.bars.len() - 1);
-                    let frac = src - i0 as f32;
-                    let lvl = status.bars[i0] * (1.0 - frac) + status.bars[i1] * frac;
-                    let h = if status.state == State::Playing {
-                        (1.5 + lvl * 13.5).clamp(1.5, 15.0)
-                    } else {
-                        1.5
-                    };
-                    let cx = viz_rect.left() + (i as f32 + 0.5) * step;
-                    let bar_r = Rect::from_min_max(Pos2::new(cx - 1.2, viz_rect.bottom() - h), Pos2::new(cx + 1.2, viz_rect.bottom()));
-                    vp.rect_filled(bar_r, 1.2, with_alpha(ice, if status.state == State::Playing { 155 } else { 42 }));
-                }
-                ui.add_space(12.0);
-            } else {
-                ui.add_space(6.0);
-            }
-
-            // Clickable Track Title (opens Album or Folder), Artist (opens Artist), and Album/Folder line
-            let title = if !has_track {
-                "No Track Playing"
-            } else if status.tags.title.is_empty() {
-                "Untitled"
-            } else {
-                &status.tags.title
-            };
-            let artist = if !has_track {
-                "Select a track or tap play to shuffle"
-            } else if status.tags.artist.is_empty() {
-                "Unknown Artist"
-            } else {
-                &status.tags.artist
-            };
-
-            let title_resp = ui.add(
-                egui::Label::new(RichText::new(truncate_str(title, 38)).size(22.0).strong().color(p.text_primary))
-                    .sense(if has_track { Sense::click() } else { Sense::hover() }),
-            );
-            if has_track {
-                if title_resp.hovered() {
-                    ui.painter().line_segment(
-                        [title_resp.rect.left_bottom(), title_resp.rect.right_bottom()],
-                        Stroke::new(1.0, with_alpha(ice, 165)),
-                    );
-                }
-                Self::attach_track_jump_menu(&title_resp, &links, &mut pending_jump);
-                if title_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                    && let Some((id, name)) = links.primary_group()
-                {
-                    pending_jump = Some((id.clone(), name.clone()));
-                }
-            }
-
-            ui.add_space(3.0);
-            let artist_target = links.artist.as_ref().or(links.folder.as_ref());
-            let artist_resp = ui.add(
-                egui::Label::new(RichText::new(truncate_str(artist, 44)).size(16.0).color(p.text_secondary))
-                    .sense(if has_track && artist_target.is_some() { Sense::click() } else { Sense::hover() }),
-            );
-            if has_track {
-                if artist_resp.hovered() && artist_target.is_some() {
-                    ui.painter().line_segment(
-                        [artist_resp.rect.left_bottom(), artist_resp.rect.right_bottom()],
-                        Stroke::new(1.0, with_alpha(ice, 165)),
-                    );
-                }
-                Self::attach_track_jump_menu(&artist_resp, &links, &mut pending_jump);
-                if artist_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                    && let Some((id, name)) = artist_target
-                {
-                    pending_jump = Some((id.clone(), name.clone()));
-                }
-            }
-
-            let fmt_info = if self.show_format {
-                let ext = Path::new(&status.path)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_ascii_uppercase())
-                    .unwrap_or_default();
-                if !ext.is_empty() && status.rate > 0 {
-                    format!("{ext} {:.1} kHz", status.rate as f32 / 1000.0)
-                } else {
-                    ext
-                }
-            } else {
-                String::new()
-            };
-            // album (or folder) · genre · format, each part optional; album and genre open their lists
-            let mut parts: Vec<(String, Option<(String, String)>)> = Vec::new();
-            if let Some((id, n)) = links.album.as_ref().or(links.folder.as_ref()) {
-                parts.push((truncate_str(n, 30), Some((id.clone(), n.clone()))));
-            }
-            if self.show_genre
-                && let Some((id, n)) = links.genre.as_ref()
-                && !n.is_empty()
-            {
-                parts.push((truncate_str(n, 20), Some((id.clone(), n.clone()))));
-            }
-            if !fmt_info.is_empty() {
-                parts.push((fmt_info, None));
-            }
-            if !parts.is_empty() {
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    let chars: usize = parts.iter().map(|(t, _)| t.chars().count() + 5).sum();
-                    ui.add_space(((avail_w - chars as f32 * 7.2) * 0.5).max(4.0));
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (i, (text, target)) in parts.iter().enumerate() {
-                        if i > 0 {
-                            ui.label(RichText::new("  ·  ").size(12.8).color(p.text_muted));
-                        }
-                        let Some((id, name)) = target else {
-                            ui.label(RichText::new(text).size(12.8).color(p.text_muted));
-                            continue;
+                if self.show_visualizer {
+                    // Delicate hairline 24-bar audio level whisper
+                    let viz_w = (art_side * 0.84).min(260.0);
+                    let (viz_rect, _) = ui.allocate_exact_size(Vec2::new(viz_w, 15.0), Sense::hover());
+                    let vp = ui.painter();
+                    let n = 24usize;
+                    let step = viz_w / n as f32;
+                    for i in 0..n {
+                        let src = (i as f32 / (n - 1) as f32) * (status.bars.len() - 1) as f32;
+                        let i0 = (src.floor() as usize).min(status.bars.len() - 1);
+                        let i1 = (i0 + 1).min(status.bars.len() - 1);
+                        let frac = src - i0 as f32;
+                        let lvl = status.bars[i0] * (1.0 - frac) + status.bars[i1] * frac;
+                        let h = if status.state == State::Playing {
+                            (1.5 + lvl * 13.5).clamp(1.5, 15.0)
+                        } else {
+                            1.5
                         };
-                        let r = ui.add(egui::Label::new(RichText::new(text).size(12.8).color(p.text_muted)).sense(Sense::click()));
-                        if r.hovered() {
-                            ui.painter()
-                                .line_segment([r.rect.left_bottom(), r.rect.right_bottom()], Stroke::new(1.0, with_alpha(ice, 150)));
-                        }
-                        Self::attach_track_jump_menu(&r, &links, &mut pending_jump);
-                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            pending_jump = Some((id.clone(), name.clone()));
-                        }
+                        let cx = viz_rect.left() + (i as f32 + 0.5) * step;
+                        let bar_r = Rect::from_min_max(Pos2::new(cx - 1.2, viz_rect.bottom() - h), Pos2::new(cx + 1.2, viz_rect.bottom()));
+                        vp.rect_filled(bar_r, 1.2, with_alpha(ice, if status.state == State::Playing { 155 } else { 42 }));
                     }
-                });
-            }
-
-            ui.add_space(16.0);
-
-            // Custom Minimalist Hairline Seekbar (generous 28pt touch zone)
-            let pad_x = 16.0;
-            let bar_w = (avail_w - pad_x * 2.0).max(100.0);
-            let (seek_rect, seek_resp) = ui.allocate_exact_size(Vec2::new(bar_w, 28.0), Sense::click_and_drag());
-            let dur_ms = status.dur_ms.max(1);
-            let live_frac = (status.pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
-
-            if (seek_resp.dragged() || seek_resp.clicked())
-                && let Some(ptr) = seek_resp.interact_pointer_pos()
-            {
-                let f = ((ptr.x - seek_rect.left()) / seek_rect.width()).clamp(0.0, 1.0);
-                self.scrub_frac = Some(f);
-                if seek_resp.clicked() {
-                    self.core.engine.send(Cmd::Seek((f * dur_ms as f32) as u64));
-                    self.scrub_frac = None;
-                }
-            }
-            if seek_resp.drag_stopped()
-                && let Some(f) = self.scrub_frac.take()
-            {
-                self.core.engine.send(Cmd::Seek((f * dur_ms as f32) as u64));
-            }
-
-            let shown_frac = self.scrub_frac.unwrap_or(live_frac);
-            let sp = ui.painter();
-            let cy = seek_rect.center().y;
-            let track_r = Rect::from_min_max(Pos2::new(seek_rect.left(), cy - 1.6), Pos2::new(seek_rect.right(), cy + 1.6));
-            let fill_x = seek_rect.left() + seek_rect.width() * shown_frac;
-            let wave = self.waveform.lock().unwrap();
-            if self.show_waveform && wave.0 == status.path && !wave.1.is_empty() {
-                // a thin bar per slice, as tall as that part of the song is loud; played part in the accent colour
-                let n = wave.1.len();
-                let w = seek_rect.width() / n as f32;
-                for (i, &pk) in wave.1.iter().enumerate() {
-                    let x = seek_rect.left() + (i as f32 + 0.5) * w;
-                    let h = 1.6 + pk.sqrt() * 11.0;
-                    let col = if x <= fill_x { p.primary } else { p.hairline };
-                    sp.rect_filled(Rect::from_center_size(Pos2::new(x, cy), Vec2::new((w - 1.0).max(1.0), h * 2.0)), 1.0, col);
-                }
-            } else {
-                sp.rect_filled(track_r, 1.6, p.hairline);
-                let active_r = Rect::from_min_max(Pos2::new(seek_rect.left(), cy - 1.6), Pos2::new(fill_x, cy + 1.6));
-                sp.rect_filled(active_r, 1.6, p.primary);
-            }
-            drop(wave);
-            let knob_pos = Pos2::new(fill_x, cy);
-            if seek_resp.hovered() || seek_resp.dragged() {
-                sp.circle_filled(knob_pos, 10.5, with_alpha(ice, 46));
-                sp.circle_filled(knob_pos, 6.2, p.primary);
-            } else {
-                sp.circle_filled(knob_pos, 4.8, p.primary);
-            }
-
-            ui.horizontal(|ui| {
-                ui.add_space(pad_x);
-                ui.label(RichText::new(fmt_ms((shown_frac * dur_ms as f32) as u64)).size(12.2).color(p.text_muted));
-                if self.show_seek_buttons && has_track {
-                    let step_ms = self.seek_step_secs * 1000;
-                    ui.add_space(10.0);
-                    if ui.small_button(format!("-{}s", self.seek_step_secs)).clicked() {
-                        self.core.engine.send(Cmd::Seek(status.pos_ms.saturating_sub(step_ms)));
-                    }
-                    if ui.small_button(format!("+{}s", self.seek_step_secs)).clicked() {
-                        self.core.engine.send(Cmd::Seek((status.pos_ms + step_ms).min(status.dur_ms)));
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(pad_x);
-                    ui.label(RichText::new(fmt_ms(status.dur_ms)).size(12.2).color(p.text_muted));
-                    let ch = self.chapters.lock().unwrap();
-                    if ch.0 == status.path && ch.1.len() > 1 {
-                        // the chapter we're in, and a list to jump to another
-                        let cur = ch.1.iter().rposition(|c| c.at_ms <= status.pos_ms).unwrap_or(0);
-                        let name = if ch.1[cur].title.is_empty() { format!("Chapter {}", cur + 1) } else { ch.1[cur].title.clone() };
-                        ui.menu_button(RichText::new(format!("☰ {}", truncate_str(&name, 24))).size(12.2), |ui| {
-                            ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                                for (i, c) in ch.1.iter().enumerate() {
-                                    let t = if c.title.is_empty() { format!("Chapter {}", i + 1) } else { c.title.clone() };
-                                    if ui.selectable_label(i == cur, format!("{}  {t}", fmt_ms(c.at_ms))).clicked() {
-                                        self.core.engine.send(Cmd::Seek(c.at_ms));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        });
-                    }
-                });
-            });
-
-            ui.add_space(14.0);
-
-            // Clean Borderless Transport Row: Shuffle | Prev | Play/Pause | Next | Repeat
-            ui.horizontal(|ui| {
-                let row_total = 42.0 + 50.0 + 68.0 + 50.0 + 42.0 + 4.0 * 16.0;
-                let left_pad = ((avail_w - row_total) * 0.5).max(4.0);
-                ui.add_space(left_pad);
-                ui.spacing_mut().item_spacing.x = 16.0;
-
-                if icon_button(ui, Icon::Shuffle, 42.0, Color32::TRANSPARENT, p.text_secondary, 21.0)
-                    .on_hover_text("Shuffle")
-                    .clicked()
-                {
-                    if status.queue_len > 1 {
-                        self.core.notify_user_play();
-                        self.core.engine.send(Cmd::Reshuffle);
-                    } else {
-                        self.trigger_play_item("shuffle");
-                    }
-                }
-
-                if icon_button(ui, Icon::Prev, 50.0, Color32::TRANSPARENT, p.primary, 25.0).clicked() {
-                    if status.queue_len == 0 {
-                        self.trigger_play_item("shuffle");
-                    } else {
-                        self.core.notify_user_play();
-                        self.core.engine.send(Cmd::Prev);
-                    }
-                }
-
-                // Refined translucent crystalline glass Play/Pause button
-                let (p_rect, p_resp) = ui.allocate_exact_size(Vec2::splat(68.0), Sense::click());
-                let pp = ui.painter();
-                let glass_a = if p_resp.is_pointer_button_down_on() {
-                    38
-                } else if p_resp.hovered() {
-                    26
+                    ui.add_space(12.0);
                 } else {
-                    16
+                    ui.add_space(6.0);
+                }
+
+                // Clickable Track Title (opens Album or Folder), Artist (opens Artist), and Album/Folder line
+                let title = if !has_track {
+                    "No Track Playing"
+                } else if status.tags.title.is_empty() {
+                    "Untitled"
+                } else {
+                    &status.tags.title
                 };
-                let play_cr = if self.ui_style == UiStyle::Deck { 6.0 } else { 34.0 };
-                pp.rect_filled(p_rect, play_cr, with_alpha(p.primary, glass_a));
-                pp.rect_stroke(p_rect, play_cr, Stroke::new(1.2, with_alpha(ice, 95)), StrokeKind::Middle);
-                let play_ic = if status.state == State::Playing { Icon::Pause } else { Icon::Play };
-                paint_icon(pp, p_rect.shrink(17.5), play_ic, p.primary);
-                if p_resp.clicked() {
-                    if status.state == State::Playing {
-                        self.core.engine.send(Cmd::Pause);
-                    } else if status.queue_len == 0 {
-                        self.trigger_play_item("shuffle");
-                    } else {
-                        self.core.notify_user_play();
-                        self.core.engine.send(Cmd::Play);
+                let artist = if !has_track {
+                    "Select a track or tap play to shuffle"
+                } else if status.tags.artist.is_empty() {
+                    "Unknown Artist"
+                } else {
+                    &status.tags.artist
+                };
+
+                let title_resp = ui.add(
+                    egui::Label::new(RichText::new(truncate_str(title, 38)).size(22.0).strong().color(p.text_primary))
+                        .sense(if has_track { Sense::click() } else { Sense::hover() }),
+                );
+                if has_track {
+                    if title_resp.hovered() {
+                        ui.painter().line_segment(
+                            [title_resp.rect.left_bottom(), title_resp.rect.right_bottom()],
+                            Stroke::new(1.0, with_alpha(ice, 165)),
+                        );
+                    }
+                    Self::attach_track_jump_menu(&title_resp, &links, &mut pending_jump);
+                    if title_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        && let Some((id, name)) = links.primary_group()
+                    {
+                        pending_jump = Some((id.clone(), name.clone()));
                     }
                 }
 
-                if icon_button(ui, Icon::Next, 50.0, Color32::TRANSPARENT, p.primary, 25.0).clicked() {
-                    if status.queue_len == 0 {
-                        self.trigger_play_item("shuffle");
-                    } else {
-                        self.core.notify_user_play();
-                        self.core.engine.send(Cmd::Next);
+                ui.add_space(3.0);
+                let artist_target = links.artist.as_ref().or(links.folder.as_ref());
+                let artist_resp = ui.add(
+                    egui::Label::new(RichText::new(truncate_str(artist, 44)).size(16.0).color(p.text_secondary))
+                        .sense(if has_track && artist_target.is_some() { Sense::click() } else { Sense::hover() }),
+                );
+                if has_track {
+                    if artist_resp.hovered() && artist_target.is_some() {
+                        ui.painter().line_segment(
+                            [artist_resp.rect.left_bottom(), artist_resp.rect.right_bottom()],
+                            Stroke::new(1.0, with_alpha(ice, 165)),
+                        );
+                    }
+                    Self::attach_track_jump_menu(&artist_resp, &links, &mut pending_jump);
+                    if artist_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        && let Some((id, name)) = artist_target
+                    {
+                        pending_jump = Some((id.clone(), name.clone()));
                     }
                 }
 
-                let (rep_ic, rep_col) = match status.repeat {
-                    Repeat::Off => (Icon::Repeat, p.text_muted),
-                    Repeat::All => (Icon::Repeat, ice),
-                    Repeat::One => (Icon::RepeatOne, p.primary),
+                let fmt_info = if self.show_format {
+                    let ext = Path::new(&status.path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_uppercase())
+                        .unwrap_or_default();
+                    if !ext.is_empty() && status.rate > 0 {
+                        format!("{ext} {:.1} kHz", status.rate as f32 / 1000.0)
+                    } else {
+                        ext
+                    }
+                } else {
+                    String::new()
                 };
-                let rep_col = if status.repeat_left > 0 || status.ab_loop.is_some() { ice } else { rep_col };
-                let rep_resp = icon_button(ui, rep_ic, 42.0, Color32::TRANSPARENT, rep_col, 21.0)
-                    .on_hover_text(format!("Repeat: {} (long-press for more)", status.repeat.label()));
-                // long-press: repeat this song N more times, and the A–B loop
-                rep_resp.context_menu(|ui| {
-                    ui.label(RichText::new("Play this song again").size(12.5).color(p.text_muted));
+                // album (or folder) · genre · format, each part optional; album and genre open their lists
+                let mut parts: Vec<(String, Option<(String, String)>)> = Vec::new();
+                if let Some((id, n)) = links.album.as_ref().or(links.folder.as_ref()) {
+                    parts.push((truncate_str(n, 30), Some((id.clone(), n.clone()))));
+                }
+                if self.show_genre
+                    && let Some((id, n)) = links.genre.as_ref()
+                    && !n.is_empty()
+                {
+                    parts.push((truncate_str(n, 20), Some((id.clone(), n.clone()))));
+                }
+                if !fmt_info.is_empty() {
+                    parts.push((fmt_info, None));
+                }
+                if !parts.is_empty() {
+                    ui.add_space(3.0);
                     ui.horizontal(|ui| {
-                        for n in [1u32, 2, 3, 5] {
-                            if ui.selectable_label(status.repeat_left == n, format!("{n}×")).clicked() {
-                                self.core.engine.send(Cmd::RepeatTimes(n));
+                        let chars: usize = parts.iter().map(|(t, _)| t.chars().count() + 5).sum();
+                        ui.add_space(((avail_w - chars as f32 * 7.2) * 0.5).max(4.0));
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (i, (text, target)) in parts.iter().enumerate() {
+                            if i > 0 {
+                                ui.label(RichText::new("  ·  ").size(12.8).color(p.text_muted));
+                            }
+                            let Some((id, name)) = target else {
+                                ui.label(RichText::new(text).size(12.8).color(p.text_muted));
+                                continue;
+                            };
+                            let r = ui.add(egui::Label::new(RichText::new(text).size(12.8).color(p.text_muted)).sense(Sense::click()));
+                            if r.hovered() {
+                                ui.painter()
+                                    .line_segment([r.rect.left_bottom(), r.rect.right_bottom()], Stroke::new(1.0, with_alpha(ice, 150)));
+                            }
+                            Self::attach_track_jump_menu(&r, &links, &mut pending_jump);
+                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                pending_jump = Some((id.clone(), name.clone()));
+                            }
+                        }
+                    });
+                }
+
+                ui.add_space(16.0);
+
+                // Custom Minimalist Hairline Seekbar (generous 28pt touch zone)
+                let pad_x = 16.0;
+                let bar_w = (avail_w - pad_x * 2.0).max(100.0);
+                let (seek_rect, seek_resp) = ui.allocate_exact_size(Vec2::new(bar_w, 28.0), Sense::click_and_drag());
+                let dur_ms = status.dur_ms.max(1);
+                let live_frac = (status.pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
+
+                if (seek_resp.dragged() || seek_resp.clicked())
+                    && let Some(ptr) = seek_resp.interact_pointer_pos()
+                {
+                    let f = ((ptr.x - seek_rect.left()) / seek_rect.width()).clamp(0.0, 1.0);
+                    self.scrub_frac = Some(f);
+                    if seek_resp.clicked() {
+                        self.core.engine.send(Cmd::Seek((f * dur_ms as f32) as u64));
+                        self.scrub_frac = None;
+                    }
+                }
+                if seek_resp.drag_stopped()
+                    && let Some(f) = self.scrub_frac.take()
+                {
+                    self.core.engine.send(Cmd::Seek((f * dur_ms as f32) as u64));
+                }
+
+                let shown_frac = self.scrub_frac.unwrap_or(live_frac);
+                let sp = ui.painter();
+                let cy = seek_rect.center().y;
+                let track_r = Rect::from_min_max(Pos2::new(seek_rect.left(), cy - 1.6), Pos2::new(seek_rect.right(), cy + 1.6));
+                let fill_x = seek_rect.left() + seek_rect.width() * shown_frac;
+                let wave = self.waveform.lock().unwrap();
+                if self.show_waveform && wave.0 == status.path && !wave.1.is_empty() {
+                    // a thin bar per slice, as tall as that part of the song is loud; played part in the accent colour
+                    let n = wave.1.len();
+                    let w = seek_rect.width() / n as f32;
+                    for (i, &pk) in wave.1.iter().enumerate() {
+                        let x = seek_rect.left() + (i as f32 + 0.5) * w;
+                        let h = 1.6 + pk.sqrt() * 11.0;
+                        let col = if x <= fill_x { p.primary } else { p.hairline };
+                        sp.rect_filled(Rect::from_center_size(Pos2::new(x, cy), Vec2::new((w - 1.0).max(1.0), h * 2.0)), 1.0, col);
+                    }
+                } else {
+                    sp.rect_filled(track_r, 1.6, p.hairline);
+                    let active_r = Rect::from_min_max(Pos2::new(seek_rect.left(), cy - 1.6), Pos2::new(fill_x, cy + 1.6));
+                    sp.rect_filled(active_r, 1.6, p.primary);
+                }
+                drop(wave);
+                let knob_pos = Pos2::new(fill_x, cy);
+                if seek_resp.hovered() || seek_resp.dragged() {
+                    sp.circle_filled(knob_pos, 10.5, with_alpha(ice, 46));
+                    sp.circle_filled(knob_pos, 6.2, p.primary);
+                } else {
+                    sp.circle_filled(knob_pos, 4.8, p.primary);
+                }
+
+                ui.horizontal(|ui| {
+                    ui.add_space(pad_x);
+                    ui.label(RichText::new(fmt_ms((shown_frac * dur_ms as f32) as u64)).size(12.2).color(p.text_muted));
+                    if self.show_seek_buttons && has_track {
+                        let step_ms = self.seek_step_secs * 1000;
+                        ui.add_space(10.0);
+                        if ui.small_button(format!("-{}s", self.seek_step_secs)).clicked() {
+                            self.core.engine.send(Cmd::Seek(status.pos_ms.saturating_sub(step_ms)));
+                        }
+                        if ui.small_button(format!("+{}s", self.seek_step_secs)).clicked() {
+                            self.core.engine.send(Cmd::Seek((status.pos_ms + step_ms).min(status.dur_ms)));
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(pad_x);
+                        ui.label(RichText::new(fmt_ms(status.dur_ms)).size(12.2).color(p.text_muted));
+                        let ch = self.chapters.lock().unwrap();
+                        if ch.0 == status.path && ch.1.len() > 1 {
+                            // the chapter we're in, and a list to jump to another
+                            let cur = ch.1.iter().rposition(|c| c.at_ms <= status.pos_ms).unwrap_or(0);
+                            let name = if ch.1[cur].title.is_empty() { format!("Chapter {}", cur + 1) } else { ch.1[cur].title.clone() };
+                            ui.menu_button(RichText::new(format!("☰ {}", truncate_str(&name, 24))).size(12.2), |ui| {
+                                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                    for (i, c) in ch.1.iter().enumerate() {
+                                        let t = if c.title.is_empty() { format!("Chapter {}", i + 1) } else { c.title.clone() };
+                                        if ui.selectable_label(i == cur, format!("{}  {t}", fmt_ms(c.at_ms))).clicked() {
+                                            self.core.engine.send(Cmd::Seek(c.at_ms));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                    });
+                });
+
+                ui.add_space(14.0);
+
+                // Clean Borderless Transport Row: Shuffle | Prev | Play/Pause | Next | Repeat
+                ui.horizontal(|ui| {
+                    let row_total = 42.0 + 50.0 + 68.0 + 50.0 + 42.0 + 4.0 * 16.0;
+                    let left_pad = ((avail_w - row_total) * 0.5).max(4.0);
+                    ui.add_space(left_pad);
+                    ui.spacing_mut().item_spacing.x = 16.0;
+
+                    if icon_button(ui, Icon::Shuffle, 42.0, Color32::TRANSPARENT, p.text_secondary, 21.0)
+                        .on_hover_text("Shuffle")
+                        .clicked()
+                    {
+                        if status.queue_len > 1 {
+                            self.core.notify_user_play();
+                            self.core.engine.send(Cmd::Reshuffle);
+                        } else {
+                            self.trigger_play_item("shuffle");
+                        }
+                    }
+
+                    if icon_button(ui, Icon::Prev, 50.0, Color32::TRANSPARENT, p.primary, 25.0).clicked() {
+                        if status.queue_len == 0 {
+                            self.trigger_play_item("shuffle");
+                        } else {
+                            self.core.notify_user_play();
+                            self.core.engine.send(Cmd::Prev);
+                        }
+                    }
+
+                    // Refined translucent crystalline glass Play/Pause button
+                    let (p_rect, p_resp) = ui.allocate_exact_size(Vec2::splat(68.0), Sense::click());
+                    let pp = ui.painter();
+                    let glass_a = if p_resp.is_pointer_button_down_on() {
+                        38
+                    } else if p_resp.hovered() {
+                        26
+                    } else {
+                        16
+                    };
+                    let play_cr = if self.ui_style == UiStyle::Deck { 6.0 } else { 34.0 };
+                    pp.rect_filled(p_rect, play_cr, with_alpha(p.primary, glass_a));
+                    pp.rect_stroke(p_rect, play_cr, Stroke::new(1.2, with_alpha(ice, 95)), StrokeKind::Middle);
+                    let play_ic = if status.state == State::Playing { Icon::Pause } else { Icon::Play };
+                    paint_icon(pp, p_rect.shrink(17.5), play_ic, p.primary);
+                    if p_resp.clicked() {
+                        if status.state == State::Playing {
+                            self.core.engine.send(Cmd::Pause);
+                        } else if status.queue_len == 0 {
+                            self.trigger_play_item("shuffle");
+                        } else {
+                            self.core.notify_user_play();
+                            self.core.engine.send(Cmd::Play);
+                        }
+                    }
+
+                    if icon_button(ui, Icon::Next, 50.0, Color32::TRANSPARENT, p.primary, 25.0).clicked() {
+                        if status.queue_len == 0 {
+                            self.trigger_play_item("shuffle");
+                        } else {
+                            self.core.notify_user_play();
+                            self.core.engine.send(Cmd::Next);
+                        }
+                    }
+
+                    let (rep_ic, rep_col) = match status.repeat {
+                        Repeat::Off => (Icon::Repeat, p.text_muted),
+                        Repeat::All => (Icon::Repeat, ice),
+                        Repeat::One => (Icon::RepeatOne, p.primary),
+                    };
+                    let rep_col = if status.repeat_left > 0 || status.ab_loop.is_some() { ice } else { rep_col };
+                    let rep_resp = icon_button(ui, rep_ic, 42.0, Color32::TRANSPARENT, rep_col, 21.0)
+                        .on_hover_text(format!("Repeat: {} (long-press for more)", status.repeat.label()));
+                    // long-press: repeat this song N more times, and the A–B loop
+                    rep_resp.context_menu(|ui| {
+                        ui.label(RichText::new("Play this song again").size(12.5).color(p.text_muted));
+                        ui.horizontal(|ui| {
+                            for n in [1u32, 2, 3, 5] {
+                                if ui.selectable_label(status.repeat_left == n, format!("{n}×")).clicked() {
+                                    self.core.engine.send(Cmd::RepeatTimes(n));
+                                    ui.close();
+                                }
+                            }
+                            if status.repeat_left > 0 && ui.button("Cancel").clicked() {
+                                self.core.engine.send(Cmd::RepeatTimes(0));
                                 ui.close();
                             }
+                        });
+                        ui.separator();
+                        let fmt = |ms: u64| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
+                        if let Some((a, b)) = status.ab_loop {
+                            ui.label(RichText::new(format!("Looping {} – {}", fmt(a), fmt(b))).size(12.5).color(ice));
+                            if ui.button("End A–B loop").clicked() {
+                                self.core.engine.send(Cmd::SetAbLoop(None));
+                                self.ab_a = None;
+                                ui.close();
+                            }
+                        } else if let Some(a) = self.ab_a {
+                            if ui.button(format!("Set B here (A is {})", fmt(a))).clicked() {
+                                self.core.engine.send(Cmd::SetAbLoop(Some((a, status.pos_ms))));
+                                self.ab_a = None;
+                                ui.close();
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.ab_a = None;
+                                ui.close();
+                            }
+                        } else if status.dur_ms > 0 && ui.button("Set A–B loop: A here").clicked() {
+                            self.ab_a = Some(status.pos_ms);
+                            ui.close();
                         }
-                        if status.repeat_left > 0 && ui.button("Cancel").clicked() {
-                            self.core.engine.send(Cmd::RepeatTimes(0));
+                        ui.separator();
+                        if status.dur_ms > 0 && ui.button(format!("Bookmark this spot ({})", fmt(status.pos_ms))).clicked() {
+                            if let Some(lib) = self.ensure_lib() {
+                                let _ = lib.add_bookmark(&status.path, status.pos_ms);
+                            }
+                            self.show_toast("Bookmarked: Playlists > Bookmarks", None);
+                            ui.close();
+                        }
+                        // markers saved with the song: it always starts and ends here
+                        ui.separator();
+                        let (start, end) = self.ensure_lib().map_or((0, 0), |l| l.markers(&status.path));
+                        if start > 0 || end > 0 {
+                            let e = if end > 0 { fmt(end) } else { "the end".into() };
+                            ui.label(RichText::new(format!("This song plays {} – {e}", fmt(start))).size(12.5).color(ice));
+                        }
+                        let mut marks: Option<(u64, u64)> = None;
+                        if ui.button("Always start this song here").clicked() {
+                            let pos = status.pos_ms;
+                            marks = Some((pos, if end > pos { end } else { 0 }));
+                        }
+                        if status.pos_ms > start && ui.button("Always end this song here").clicked() {
+                            marks = Some((start, status.pos_ms));
+                        }
+                        if (start > 0 || end > 0) && ui.button("Clear start/end markers").clicked() {
+                            marks = Some((0, 0));
+                        }
+                        if let Some((a, b)) = marks {
+                            if let Some(lib) = self.ensure_lib() {
+                                let _ = lib.set_markers(&status.path, a, b);
+                            }
+                            self.core.engine.send(Cmd::SetEndMark((b > 0).then_some(b)));
                             ui.close();
                         }
                     });
-                    ui.separator();
-                    let fmt = |ms: u64| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
-                    if let Some((a, b)) = status.ab_loop {
-                        ui.label(RichText::new(format!("Looping {} – {}", fmt(a), fmt(b))).size(12.5).color(ice));
-                        if ui.button("End A–B loop").clicked() {
-                            self.core.engine.send(Cmd::SetAbLoop(None));
-                            self.ab_a = None;
-                            ui.close();
-                        }
-                    } else if let Some(a) = self.ab_a {
-                        if ui.button(format!("Set B here (A is {})", fmt(a))).clicked() {
-                            self.core.engine.send(Cmd::SetAbLoop(Some((a, status.pos_ms))));
-                            self.ab_a = None;
-                            ui.close();
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.ab_a = None;
-                            ui.close();
-                        }
-                    } else if status.dur_ms > 0 && ui.button("Set A–B loop: A here").clicked() {
-                        self.ab_a = Some(status.pos_ms);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if status.dur_ms > 0 && ui.button(format!("Bookmark this spot ({})", fmt(status.pos_ms))).clicked() {
-                        if let Some(lib) = self.ensure_lib() {
-                            let _ = lib.add_bookmark(&status.path, status.pos_ms);
-                        }
-                        self.show_toast("Bookmarked: Playlists > Bookmarks", None);
-                        ui.close();
-                    }
-                    // markers saved with the song: it always starts and ends here
-                    ui.separator();
-                    let (start, end) = self.ensure_lib().map_or((0, 0), |l| l.markers(&status.path));
-                    if start > 0 || end > 0 {
-                        let e = if end > 0 { fmt(end) } else { "the end".into() };
-                        ui.label(RichText::new(format!("This song plays {} – {e}", fmt(start))).size(12.5).color(ice));
-                    }
-                    let mut marks: Option<(u64, u64)> = None;
-                    if ui.button("Always start this song here").clicked() {
-                        let pos = status.pos_ms;
-                        marks = Some((pos, if end > pos { end } else { 0 }));
-                    }
-                    if status.pos_ms > start && ui.button("Always end this song here").clicked() {
-                        marks = Some((start, status.pos_ms));
-                    }
-                    if (start > 0 || end > 0) && ui.button("Clear start/end markers").clicked() {
-                        marks = Some((0, 0));
-                    }
-                    if let Some((a, b)) = marks {
-                        if let Some(lib) = self.ensure_lib() {
-                            let _ = lib.set_markers(&status.path, a, b);
-                        }
-                        self.core.engine.send(Cmd::SetEndMark((b > 0).then_some(b)));
-                        ui.close();
+                    if rep_resp.clicked() {
+                        let next_r = status.repeat.cycle();
+                        self.core.engine.send(Cmd::SetRepeat(next_r));
+                        let s = match next_r {
+                            Repeat::Off => "off",
+                            Repeat::All => "all",
+                            Repeat::One => "one",
+                        };
+                        self.save_setting("repeat", s);
                     }
                 });
-                if rep_resp.clicked() {
-                    let next_r = status.repeat.cycle();
-                    self.core.engine.send(Cmd::SetRepeat(next_r));
-                    let s = match next_r {
-                        Repeat::Off => "off",
-                        Repeat::All => "all",
-                        Repeat::One => "one",
-                    };
-                    self.save_setting("repeat", s);
+                let fmt = |ms: u64| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
+                let note = match (status.ab_loop, self.ab_a, status.repeat_left) {
+                    (Some((a, b)), _, _) => Some(format!("A–B loop {} – {}", fmt(a), fmt(b))),
+                    (None, Some(a), _) => Some(format!("A set at {}: long-press repeat to set B", fmt(a))),
+                    (None, None, n) if n > 0 => Some(format!("This song plays {n} more time{}", if n == 1 { "" } else { "s" })),
+                    _ => None,
+                };
+                if let Some(note) = note {
+                    ui.vertical_centered(|ui| ui.label(RichText::new(note).size(12.0).color(ice)));
                 }
-            });
-            let fmt = |ms: u64| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
-            let note = match (status.ab_loop, self.ab_a, status.repeat_left) {
-                (Some((a, b)), _, _) => Some(format!("A–B loop {} – {}", fmt(a), fmt(b))),
-                (None, Some(a), _) => Some(format!("A set at {}: long-press repeat to set B", fmt(a))),
-                (None, None, n) if n > 0 => Some(format!("This song plays {n} more time{}", if n == 1 { "" } else { "s" })),
-                _ => None,
-            };
-            if let Some(note) = note {
-                ui.vertical_centered(|ui| ui.label(RichText::new(note).size(12.0).color(ice)));
+
+                ui.add_space(14.0);
+
+                // Quiet, unlabeled subtle utility icons (ThumbDown | Queue | ThumbUp) — no boxes, no "Keep/Rest" text
+                ui.horizontal(|ui| {
+                    let util_w = 38.0 * 3.0 + 38.0 * 2.0;
+                    ui.add_space(((avail_w - util_w) * 0.5).max(4.0));
+                    ui.spacing_mut().item_spacing.x = 38.0;
+
+                    if icon_button(ui, Icon::ThumbDown, 38.0, Color32::TRANSPARENT, p.text_muted, 19.0).clicked()
+                        && !status.path.is_empty()
+                    {
+                        self.handle_dislike();
+                    }
+
+                    if icon_button(ui, Icon::Queue, 38.0, Color32::TRANSPARENT, p.text_muted, 19.0).clicked() {
+                        self.tab = Tab::Queue;
+                    }
+
+                    let liked_col = if self.cur_stats.likes > 0 { ice } else { p.text_muted };
+                    if icon_button(ui, Icon::ThumbUp, 38.0, Color32::TRANSPARENT, liked_col, 19.0).clicked()
+                        && !status.path.is_empty()
+                    {
+                        self.handle_like();
+                    }
+                });
             }
-
-            ui.add_space(14.0);
-
-            // Quiet, unlabeled subtle utility icons (ThumbDown | Queue | ThumbUp) — no boxes, no "Keep/Rest" text
-            ui.horizontal(|ui| {
-                let util_w = 38.0 * 3.0 + 38.0 * 2.0;
-                ui.add_space(((avail_w - util_w) * 0.5).max(4.0));
-                ui.spacing_mut().item_spacing.x = 38.0;
-
-                if icon_button(ui, Icon::ThumbDown, 38.0, Color32::TRANSPARENT, p.text_muted, 19.0).clicked()
-                    && !status.path.is_empty()
-                {
-                    self.handle_dislike();
-                }
-
-                if icon_button(ui, Icon::Queue, 38.0, Color32::TRANSPARENT, p.text_muted, 19.0).clicked() {
-                    self.tab = Tab::Queue;
-                }
-
-                let liked_col = if self.cur_stats.likes > 0 { ice } else { p.text_muted };
-                if icon_button(ui, Icon::ThumbUp, 38.0, Color32::TRANSPARENT, liked_col, 19.0).clicked()
-                    && !status.path.is_empty()
-                {
-                    self.handle_like();
-                }
+        };
+        if landscape {
+            // cover on the left, everything else beside it
+            ui.horizontal_top(|ui| {
+                let h = ui.available_height();
+                ui.allocate_ui_with_layout(Vec2::new(art_side + 24.0, h), Layout::top_down(Align::Center), |ui| part(ui, 0));
+                let w = ui.available_width();
+                // a short screen can't fit every row beside the cover: the column scrolls
+                ui.allocate_ui_with_layout(Vec2::new(w, h), Layout::top_down(Align::Center), |ui| {
+                    ScrollArea::vertical().id_salt("np_controls").show(ui, |ui| ui.vertical_centered(|ui| part(ui, 1)));
+                });
             });
-        });
+        } else {
+            ui.vertical_centered(|ui| {
+                part(ui, 0);
+                part(ui, 1);
+            });
+        }
 
         if let Some((id, name)) = pending_jump {
             self.open_group(id, name);
@@ -4340,6 +4368,16 @@ impl PlayerApp {
                     for (v, lbl) in opts {
                         if ui.selectable_label(cur == v || (cur.is_empty() && v == "playing"), lbl).clicked() {
                             self.save_setting("start_page", v);
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Screen rotation:").size(13.5).color(p.text_secondary));
+                    let cur = self.ensure_lib().and_then(|l| l.get_setting("rotation")).unwrap_or_default();
+                    for (v, lbl) in [("", "Follow the phone"), ("portrait", "Portrait"), ("landscape", "Landscape")] {
+                        if ui.selectable_label(cur == v, lbl).clicked() {
+                            self.save_setting("rotation", v);
+                            self.core.platform_call("setRotation", v.to_string());
                         }
                     }
                 });

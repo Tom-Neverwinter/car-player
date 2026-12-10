@@ -27,14 +27,62 @@ fn main() -> eframe::Result {
         height: 64,
     };
 
+    // CARPLAYER_SHOT=file.png [CARPLAYER_SIZE=WxH]: play the first song, save one frame of the app's own drawing,
+    // and quit (for checking layouts without screenshotting the desktop)
+    let shot = std::env::var_os("CARPLAYER_SHOT").map(PathBuf::from);
+    let size = std::env::var("CARPLAYER_SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])))
+        .unwrap_or([430.0, 820.0]);
+    if shot.is_some() {
+        let _ = core.play_item("all");
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Player")
             .with_icon(std::sync::Arc::new(icon))
-            .with_inner_size([430.0, 820.0])
-            .with_min_inner_size([340.0, 560.0]),
+            .with_inner_size(size)
+            .with_min_inner_size([340.0, 300.0]),
         ..Default::default()
     };
 
-    eframe::run_native("Player", options, Box::new(move |_cc| Ok(Box::new(PlayerApp::new(core)))))
+    eframe::run_native(
+        "Player",
+        options,
+        Box::new(move |_cc| {
+            let app = PlayerApp::new(core);
+            Ok(match shot {
+                Some(file) => Box::new(Shot { app, file, frames: 0 }) as Box<dyn eframe::App>,
+                None => Box::new(app),
+            })
+        }),
+    )
+}
+
+struct Shot {
+    app: PlayerApp,
+    file: PathBuf,
+    frames: u32,
+}
+
+impl eframe::App for Shot {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+        let ctx = ui.ctx().clone();
+        self.frames += 1;
+        if self.frames == 400 { // after the splash has faded
+            let (file, c) = (self.file.clone(), ctx.clone());
+            ctx.request_screenshot(move |img| {
+                let [w, h] = img.size();
+                let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                    let _ = buf.save(&file);
+                }
+                c.send_viewport_cmd(egui::ViewportCommand::Close);
+                c.request_repaint();
+            });
+        }
+        ctx.request_repaint();
+    }
 }

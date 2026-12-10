@@ -45,6 +45,14 @@ public class MainActivity extends NativeActivity {
      * Called from Rust (any thread): deletes music files through the system's own confirmation dialog, which an app
      * needs for files it didn't create. Paths are joined by newlines. Answers with Native.filesDeleted.
      */
+    /** Called from native code (and at resume): "portrait" or "landscape" locks the screen that way, else it follows the phone. */
+    public void setRotation(String how) {
+        int o = "portrait".equals(how) ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+                : "landscape".equals(how) ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        runOnUiThread(() -> setRequestedOrientation(o));
+    }
+
     /** Called from native code: "1" keeps the screen on, anything else lets it sleep. */
     public void keepScreenOn(String on) {
         runOnUiThread(() -> {
@@ -440,6 +448,8 @@ public class MainActivity extends NativeActivity {
         super.onResume();
         activeInstance = new WeakReference<>(this);
         applyNavMode(Native.isAutoHideNav());
+        String rot = Native.setting("rotation");
+        setRotation(rot == null ? "" : rot);
         reportNight(getResources().getConfiguration());
         // created while the phone was locked, onCreate counts as background (BackgroundServiceStartNotAllowedException)
         try {
