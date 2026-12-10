@@ -249,6 +249,11 @@ impl Library {
                     at INTEGER NOT NULL,
                     ms INTEGER NOT NULL);
                  CREATE INDEX IF NOT EXISTS plays_log_at ON plays_log(at);
+                 CREATE TABLE IF NOT EXISTS bookmarks(
+                    id INTEGER PRIMARY KEY,
+                    path TEXT NOT NULL,
+                    pos_ms INTEGER NOT NULL,
+                    created INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS markers(
                     path TEXT PRIMARY KEY,
                     start_ms INTEGER NOT NULL,
@@ -417,6 +422,31 @@ impl Library {
             }
         }
         out
+    }
+
+    pub fn add_bookmark(&self, path: &str, pos_ms: u64) -> Result<(), String> {
+        self.db
+            .execute("INSERT INTO bookmarks(path, pos_ms, created) VALUES(?1, ?2, ?3)", params![path, pos_ms as i64, now_unix()])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_bookmark(&self, id: i64) -> Result<(), String> {
+        self.db.execute("DELETE FROM bookmarks WHERE id = ?1", [id]).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// One bookmark: (song path, position ms).
+    pub fn bookmark(&self, id: i64) -> Option<(String, u64)> {
+        self.db.query_row("SELECT path, pos_ms FROM bookmarks WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))).ok()
+    }
+
+    /// Bookmarks as (id, position ms) for one song, or for every song with `None`, as (id, path, position).
+    pub fn bookmarks(&self, path: Option<&str>) -> Vec<(i64, String, u64)> {
+        let sql = "SELECT id, path, pos_ms FROM bookmarks WHERE ?1 IS NULL OR path = ?1 ORDER BY created DESC, id DESC";
+        self.db
+            .prepare(sql)
+            .and_then(|mut q| q.query_map([path], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)))?.collect())
+            .unwrap_or_default()
     }
 
     /// A song's saved start and end markers, ms (0 = none for that end).
@@ -1038,6 +1068,18 @@ impl Library {
             }
             "recent_albums" => list(&format!("{albums} GROUP BY t.album, w ORDER BY MAX(t.mtime) DESC LIMIT 100"), "album", &[])?,
             "years" => list("SELECT CAST(t.year AS TEXT), '', COUNT(*) FROM tracks t WHERE t.year > 0 GROUP BY t.year ORDER BY t.year DESC", "year", &[])?,
+            "bookmarks" => self
+                .bookmarks(None)
+                .into_iter()
+                .map(|(id, path, pos)| {
+                    let title = self
+                        .db
+                        .query_row("SELECT title FROM tracks WHERE path = ?1", [&path], |r| r.get::<_, String>(0))
+                        .unwrap_or_else(|_| Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+                    let at = format!("{}:{:02}", pos / 60_000, pos / 1000 % 60);
+                    Item { id: format!("bm{SEP}{id}"), title, subtitle: format!("Bookmark at {at}"), playable: true }
+                })
+                .collect(),
             "composers" => list(
                 "SELECT t.composer, '', COUNT(*) FROM tracks t WHERE t.composer != '' GROUP BY t.composer ORDER BY t.composer COLLATE NOCASE",
                 "composer",
@@ -1260,6 +1302,12 @@ impl Library {
         }
         if id == "shuffle_albums" {
             return self.shuffle_albums(now);
+        }
+        if let Some(bm) = id.strip_prefix("bm").and_then(|r| r.strip_prefix(SEP)) {
+            // the bookmarked song in its folder; the caller seeks to the spot
+            let Some((path, _)) = bm.parse().ok().and_then(|i| self.bookmark(i)) else { return Ok(None) };
+            let folder = Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            return self.play_at(&format!("folder{SEP}{folder}{TRACK}{path}"), now).map(|p| p.or_else(|| Some(Play { paths: vec![path.into()], index: 0, shuffle: false, album: false })));
         }
         if let Some(seed) = id.strip_prefix("mix").and_then(|r| r.strip_prefix(SEP)) {
             return self.instant_mix(seed, now);

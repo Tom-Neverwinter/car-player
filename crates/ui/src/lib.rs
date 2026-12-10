@@ -431,6 +431,10 @@ impl CoreContext {
             index: p.index,
             album: p.album,
         });
+        // a bookmark plays from its spot
+        if let Some((_, pos)) = id.strip_prefix("bm\u{1f}").and_then(|n| n.parse().ok()).and_then(|n| lib.bookmark(n)) {
+            self.engine.send(Cmd::Seek(pos));
+        }
         Ok(true)
     }
 
@@ -953,6 +957,12 @@ impl PlayerApp {
                     id: "never".into(),
                     title: "Never Played".into(),
                     subtitle: "Not heard yet".into(),
+                    playable: false,
+                },
+                Item {
+                    id: "bookmarks".into(),
+                    title: "Bookmarks".into(),
+                    subtitle: "Spots saved in songs".into(),
                     playable: false,
                 },
                 Item {
@@ -1922,6 +1932,14 @@ impl PlayerApp {
                         self.ab_a = Some(status.pos_ms);
                         ui.close();
                     }
+                    ui.separator();
+                    if status.dur_ms > 0 && ui.button(format!("Bookmark this spot ({})", fmt(status.pos_ms))).clicked() {
+                        if let Some(lib) = self.ensure_lib() {
+                            let _ = lib.add_bookmark(&status.path, status.pos_ms);
+                        }
+                        self.show_toast("Bookmarked: Playlists > Bookmarks", None);
+                        ui.close();
+                    }
                     // markers saved with the song: it always starts and ends here
                     ui.separator();
                     let (start, end) = self.ensure_lib().map_or((0, 0), |l| l.markers(&status.path));
@@ -2157,6 +2175,7 @@ impl PlayerApp {
         // (path, play next): tap + plays next, long-press + adds to the end
         let mut enqueue_path: Option<(String, bool)> = None;
         let mut restore_path: Option<String> = None;
+        let mut delete_bookmark: Option<i64> = None;
         let mut first_visible_idx: usize = 0;
 
         let list_rect = Rect::from_min_size(outer_rect.min, Vec2::new(list_w, outer_rect.height()));
@@ -2218,7 +2237,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "bookmarks" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {
@@ -2263,8 +2282,11 @@ impl PlayerApp {
 
                     let held_on_action = (row_resp.long_touched() || row_resp.secondary_clicked())
                         && ui.ctx().input(|i| i.pointer.interact_pos()).is_some_and(|pt| action_rect.contains(pt));
+                    let bookmark_id = item.id.strip_prefix("bm\u{1f}").and_then(|n| n.parse::<i64>().ok());
                     if held_on_action && item.playable && !item_path.is_empty() && !is_hidden_view {
                         enqueue_path = Some((item_path.to_string(), false));
+                    } else if bookmark_id.is_some() && (row_resp.long_touched() || row_resp.secondary_clicked()) {
+                        delete_bookmark = bookmark_id; // long-press removes a bookmark
                     } else if row_resp.clicked() {
                         if item.playable && !item_path.is_empty() && pointer_in_action {
                             if is_hidden_view {
@@ -2369,6 +2391,13 @@ impl PlayerApp {
             }
         }
 
+        if let Some(id) = delete_bookmark
+            && let Ok(lib) = self.core.open_lib()
+        {
+            let _ = lib.delete_bookmark(id);
+            self.core.bump_rev();
+            self.show_toast("Bookmark removed", None);
+        }
         if let Some(pt) = restore_path
             && let Ok(lib) = self.core.open_lib()
         {

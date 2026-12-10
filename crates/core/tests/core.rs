@@ -275,6 +275,18 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert!(lib.play_at(&format!("mix{SEP}/not/in/library.mp3"), jul_15_2026).unwrap().is_none());
     assert!(lib.links_for_path(&path_c).unwrap().mix.unwrap().0.starts_with("mix"));
 
+    // Bookmarks: listed newest first; playing one queues its folder from that song
+    lib.add_bookmark(&path_c, 1200).unwrap();
+    lib.add_bookmark(&path_c, 300).unwrap();
+    let bms = lib.children("bookmarks").unwrap();
+    assert_eq!(bms.iter().map(|b| b.subtitle.as_str()).collect::<Vec<_>>(), ["Bookmark at 0:00", "Bookmark at 0:01"]);
+    let p = lib.play_at(&bms[1].id, jul_15_2026).unwrap().unwrap();
+    assert_eq!(p.paths[p.index].to_string_lossy(), path_c);
+    let id: i64 = bms[1].id.rsplit(SEP).next().unwrap().parse().unwrap();
+    assert_eq!(lib.bookmark(id), Some((path_c.clone(), 1200)));
+    lib.delete_bookmark(id).unwrap();
+    assert_eq!(lib.bookmarks(Some(&path_c)).len(), 1);
+
     // Start and end markers
     assert_eq!(lib.markers(&path_c), (0, 0));
     lib.set_markers(&path_c, 1500, 0).unwrap();

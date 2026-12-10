@@ -39,7 +39,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Silence between tracks** (adjustable) *(PA)*
 - [x] ✅ **Resume position**: remember the queue and position after a restart *(PA, BP)*
 - [x] ✅ **Per-track resume** for long tracks (audiobooks, mixes) *(PA "Store/Restore Per Track Progress")*
-- [ ] **Bookmarks** inside a track *(BP)*
+- [x] ✅ **Bookmarks** inside a track *(BP)*
 - [x] ✅ **A–B loop / start and end markers** *(BP)*
 - [ ] **Playback speed and pitch control** *(BP)*
 - [x] ✅ **Repeat**: off / all / one *(PA, BP)*
