@@ -14,13 +14,13 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Phone UI in Rust (egui)**: library tabs, now playing, queue, settings. **Decided 2026-12-07:** car first, but it must also be a good player for walking. *(Plan)*
 - [ ] **Swipeable library tabs (pages)**, with the order and visibility editable ("Manage Pages") *(BP)* · UI
 - [ ] **Sliding left menu** *(BP)* · UI
-- [ ] **Bottom navigation bar** (choose the number of items, show titles) *(BP)* · UI
+- [x] ✅ **Bottom navigation bar** (choose the number of items, show titles) *(BP)* · UI
 - [ ] **Start page**: the page shown when the app opens *(BP)* · UI
 - [ ] **XMB-style "big mode"** (PSP: one axis for categories, one for items) *(Plan)* · UI
 - [ ] **Landscape layout** and a screen-rotation lock *(PA, BP)* · UI
 - [ ] **Multi-select** in lists (play, queue, add to playlist, delete) *(BP)* · UI
-- [ ] **Fast A–Z scroller**, localized *(PA, BP)* · UI
-- [ ] **Search** across tracks, albums and artists, with category filters *(PA, BP)* · UI
+- [x] ✅ **Fast A–Z scroller**, localized *(PA, BP)* · UI
+- [x] ✅ **Search** across tracks, albums and artists, with category filters *(PA, BP)* · UI
 - [ ] **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI
 - [ ] **Long-press menus** you can customize *(BP)* · UI
 - [x] ✅ **Screen always on** while open *(BP)* · UI
@@ -167,7 +167,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Voice: "play music on Car Player"** ✅ (shuffles all for now)
 - [x] **Voice search for a song, artist or album** ("play Skyfall on Car Player") ✅ *(BP "Voice Play")*
 - [x] **Bluetooth gesture fallback** (double-tap = 👍, next twice = 👎, prev→next = undo) 📋 *(Plan)*
-- [ ] **Headset button presses**: double/triple for next/previous, long press *(PA, BP)*
+- [x] ✅ **Headset button presses**: double/triple for next/previous, long press *(PA, BP)*
 - [ ] **Long-press volume keys to change track** *(PA)*
 - [ ] **Auto-play when Android Auto or Bluetooth connects** *(BP "Bluetooth Connected Start", Plan)*
 - [ ] **Auto-play when a wired headset is plugged in** *(BP "Analog Connected Start")*
@@ -211,9 +211,9 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Sleep timer**: minutes, "finish the current track", +5 min *(BP)*
 - [x] **Backup/restore settings, playlists and stats** (automatic) *(PA, BP)*
 - [x] **Delete a track or folder** from the app *(PA, BP)*
-- [ ] **Share a track** *(BP)*
+- [x] ✅ **Share a track** *(BP)*
 - [ ] **Set a track as ringtone/notification sound** *(BP)*
-- [ ] **Open the file location** / show file path *(BP)*
+- [x] ✅ **Open the file location** / show file path *(BP)*
 - [ ] **Split the encoders into their own crate** (`encode.rs`), so the SDR/trunking project can reuse them *(New)*
 
 ## 15. Left out by default (tick to bring back)
@@ -232,12 +232,12 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **16 KB page size: check the GNU_RELRO alignment** in `build-apk.sh` and smoke-test the Pixel in 16 KB mode *(Google)*
 - [ ] **targetSdk 37 prep**: `ACCESS_LOCAL_NETWORK` permission for Kodi/Home Assistant; no `System.load` from writable paths *(Google)*
 - [ ] **Sideloading under developer verification (2027)**: keep ADB installs or register a free limited-distribution package *(Google)*
-- [ ] **Gemini/Assistant voice (Android Auto VC-1)**: `MEDIA_PLAY_FROM_SEARCH` intent filter, `onPrepareFromSearch`, artist/album/title extras, connecting/error states *(Google)*
-- [ ] **Thumbs rating by voice**: `setRatingType(RATING_THUMB_UP_DOWN)` and `onSetRating` *(Google)*
+- [x] ✅ **Gemini/Assistant voice (Android Auto VC-1)**: `MEDIA_PLAY_FROM_SEARCH` intent filter, `onPrepareFromSearch`, artist/album/title extras, connecting/error states *(Google)*
+- [x] ✅ **Thumbs rating by voice**: `setRatingType(RATING_THUMB_UP_DOWN)` and `onSetRating` *(Google)*
 - [ ] **Android Auto quality checks on the DHU**: no autoplay on connect (MA-1), response-time limits (DR-1/2/3), Gemini as the assistant *(Google)*
-- [ ] **Playback resumption after reboot**: `EXTRA_RECENT` in `onGetRoot` so the player shows in the media carousel *(Google)*
+- [x] ✅ **Playback resumption after reboot**: `EXTRA_RECENT` in `onGetRoot` so the player shows in the media carousel *(Google)*
 - [x] ✅ **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
-- [ ] **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI
+- [x] ✅ **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI
 - [ ] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*
 - [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)*
 
@@ -263,7 +263,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Crossfeed** for headphones *(Research)*
 - [ ] **Per-track volume/speed/EQ offsets** *(Research)*
 - [x] ✅ **Repeat a track N times**, sleep timer by track count *(Research)*
-- [ ] **Pause at zero volume** *(Research)*
+- [x] ✅ **Pause at zero volume** *(Research)*
 - [x] ✅ **Duplicate track detection** *(Research)*
 - [x] ✅ **Inbox for newly added files** (MusicBee style) *(Research)*
 - [ ] **Typo-tolerant search and search inside lyrics** *(Research)*
