@@ -362,6 +362,11 @@ mod jni_glue {
                 core().files_deleted(0);
             }
         }));
+        ctx.set_platform_hook(Arc::new(move |method, arg| {
+            if let Err(e) = call(method, arg) {
+                log(&format!("{method} failed: {e}"));
+            }
+        }));
         ctx.set_file_hook(Arc::new(move |mode: &str| {
             if let Err(e) = call("pickBackupFile", mode.to_string()) {
                 log(&format!("backup picker failed: {e}"));

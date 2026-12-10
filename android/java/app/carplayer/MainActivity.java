@@ -53,15 +53,38 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    /** The MediaStore entry of a music file, or null. */
+    private Uri mediaUri(String path) {
+        Uri coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+        try (Cursor c = getContentResolver().query(coll, new String[] {MediaStore.Audio.Media._ID},
+                MediaStore.Audio.Media.DATA + "=?", new String[] {path}, null)) {
+            return c != null && c.moveToFirst() ? ContentUris.withAppendedId(coll, c.getLong(0)) : null;
+        }
+    }
+
+    public void shareTrack(String path) {
+        runOnUiThread(() -> {
+            Uri u = mediaUri(path);
+            if (u == null) {
+                Native.notice("Android doesn't list this file yet; try again after a rescan");
+                return;
+            }
+            Intent send = new Intent(Intent.ACTION_SEND).setType("audio/*").putExtra(Intent.EXTRA_STREAM, u)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, null));
+        });
+    }
+
+    public void showOutputSwitcher(String unused) {
+        runOnUiThread(() -> android.media.MediaRouter2.getInstance(this).showSystemOutputSwitcher());
+    }
+
     public void requestDelete(String joined) {
         runOnUiThread(() -> {
-            Uri coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
             ArrayList<Uri> uris = new ArrayList<>();
             for (String p : joined.split("\n")) {
-                try (Cursor c = getContentResolver().query(coll, new String[] {MediaStore.Audio.Media._ID},
-                        MediaStore.Audio.Media.DATA + "=?", new String[] {p}, null)) {
-                    if (c != null && c.moveToFirst()) uris.add(ContentUris.withAppendedId(coll, c.getLong(0)));
-                }
+                Uri u = mediaUri(p);
+                if (u != null) uris.add(u);
             }
             if (uris.isEmpty()) {
                 Native.filesDeleted(0);

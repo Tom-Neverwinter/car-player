@@ -60,6 +60,8 @@ pub struct CoreContext {
     delete_hook: Mutex<Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>>,
     /// Opens the platform's file picker to save ("backup") or load ("restore") a library backup.
     file_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    /// Calls a method of the platform's activity by name with one string (Android: share, output switcher).
+    platform_hook: Mutex<Option<Arc<dyn Fn(&'static str, String) + Send + Sync>>>,
     /// A message for the UI's toast from another thread (e.g. the result of a delete).
     pub notice: Mutex<Option<String>>,
 }
@@ -159,6 +161,7 @@ impl CoreContext {
             screen_on_hook: Mutex::new(None),
             delete_hook: Mutex::new(None),
             file_hook: Mutex::new(None),
+            platform_hook: Mutex::new(None),
             notice: Mutex::new(None),
         });
 
@@ -362,6 +365,16 @@ impl CoreContext {
                 Err(e) => format!("Could not restore {}: {e}", file.display()),
             },
         });
+    }
+
+    pub fn set_platform_hook(&self, hook: Arc<dyn Fn(&'static str, String) + Send + Sync>) {
+        *self.platform_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Runs `method` on the platform's activity; false when there is no platform (desktop).
+    pub fn platform_call(&self, method: &'static str, arg: String) -> bool {
+        let h = self.platform_hook.lock().unwrap().clone();
+        h.map(|h| h(method, arg)).is_some()
     }
 
     pub fn set_delete_hook(&self, hook: Arc<dyn Fn(Vec<String>) + Send + Sync>) {
@@ -746,6 +759,8 @@ pub struct PlayerApp {
     nav_stack: Vec<(String, String)>,
     search_open: bool,
     search_query: String,
+    /// focus the box on the frame search opens, so typing works without a second tap
+    search_focus: bool,
     cached_items: Vec<Item>,
     cached_node_key: String,
     cached_rev: u64,
@@ -900,6 +915,7 @@ impl PlayerApp {
             nav_stack: Vec::new(),
             search_open: false,
             search_query: String::new(),
+            search_focus: false,
             cached_items: Vec::new(),
             cached_node_key: String::new(),
             cached_rev: 0,
@@ -1292,6 +1308,10 @@ impl PlayerApp {
             self.ask_delete(vec![path.to_string()]);
             return;
         }
+        if let Some(path) = node_id.strip_prefix("share\u{1f}") {
+            self.core.platform_call("shareTrack", path.to_string());
+            return;
+        }
         if let Some(song) = node_id.strip_prefix("newpl\u{1f}") {
             self.pl_dialog = Some((PlDialog::New(song.into()), String::new()));
             return;
@@ -1376,6 +1396,18 @@ impl PlayerApp {
             {
                 *jump_out = Some((format!("delete\u{1f}{path}"), String::new()));
                 ui.close();
+            }
+            if let Some((mix, _)) = &links.mix
+                && let Some(path) = mix.strip_prefix("mix\u{1f}")
+            {
+                if cfg!(target_os = "android") && ui.button("Share…").clicked() {
+                    *jump_out = Some((format!("share\u{1f}{path}"), String::new()));
+                    ui.close();
+                }
+                ui.menu_button("File location", |ui| {
+                    ui.set_max_width(300.0);
+                    ui.add(egui::Label::new(RichText::new(path).size(12.0)).wrap());
+                });
             }
             if !links.add_to.is_empty() {
                 ui.menu_button("Add to playlist", |ui| {
@@ -1606,6 +1638,10 @@ impl PlayerApp {
                         menu_rescan = true;
                         ui.close();
                     }
+                    if cfg!(target_os = "android") && ui.button("Play on… (output device)").clicked() {
+                        self.core.platform_call("showOutputSwitcher", String::new());
+                        ui.close();
+                    }
                     if self.tab != Tab::Settings && ui.button("Settings").clicked() {
                         menu_settings = true;
                         ui.close();
@@ -1641,6 +1677,7 @@ impl PlayerApp {
                     .clicked()
                 {
                     self.search_open = !self.search_open;
+                    self.search_focus = self.search_open;
                     if !self.search_open {
                         self.search_query.clear();
                     }
@@ -2333,12 +2370,15 @@ impl PlayerApp {
                         let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                         paint_icon(ui.painter(), sr, Icon::Search, p.text_muted);
                         let edit_w = (ui.available_width() - 28.0).max(80.0);
-                        ui.add_sized(
+                        let r = ui.add_sized(
                             [edit_w, 20.0],
                             TextEdit::singleline(&mut self.search_query)
                                 .hint_text("Search tracks, artists, albums...")
                                 .frame(Frame::NONE),
                         );
+                        if std::mem::take(&mut self.search_focus) {
+                            r.request_focus();
+                        }
                         if !self.search_query.is_empty()
                             && icon_button(ui, Icon::Close, 18.0, Color32::TRANSPARENT, p.text_muted, 4.0).clicked()
                         {
