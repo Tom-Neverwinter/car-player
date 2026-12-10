@@ -825,6 +825,7 @@ impl Library {
                     "artist" => Item { id: format!("artist{SEP}{a}"), title: or_unknown(&a, "artist"), subtitle: songs, playable: false },
                     "album" => Item { id: format!("album{SEP}{b}{SEP}{a}"), title: or_unknown(&a, "album"), subtitle: or_unknown(&b, "artist"), playable: false },
                     "genre" => Item { id: format!("genre{SEP}{a}"), title: or_unknown(&a, "genre"), subtitle: songs, playable: false },
+                    "year" => Item { id: format!("year{SEP}{a}"), title: a, subtitle: songs, playable: false },
                     _ => Item { id: format!("folder{SEP}{a}"), title: b, subtitle: songs, playable: false },
                 });
             }
@@ -891,8 +892,8 @@ impl Library {
                 }
                 out
             }
-            "artists" => list(&format!("SELECT {WHO} AS w, '', COUNT(*) FROM tracks t GROUP BY w ORDER BY w = '', w COLLATE NOCASE"), "artist", &[])?,
-            "albums" => list(&format!("{albums} GROUP BY t.album, w ORDER BY t.album = '', t.album COLLATE NOCASE"), "album", &[])?,
+            "artists" => list(&format!("SELECT {WHO} AS w, '', COUNT(*) FROM tracks t GROUP BY w ORDER BY w = '', {} COLLATE NOCASE", no_the("w")), "artist", &[])?,
+            "albums" => list(&format!("{albums} GROUP BY t.album, w ORDER BY t.album = '', {} COLLATE NOCASE", no_the("t.album")), "album", &[])?,
             "artist" => {
                 let mut albs = list(&format!("{albums} WHERE w = ?1 GROUP BY t.album ORDER BY MAX(t.year), t.album COLLATE NOCASE"), "album", &[rest])?;
                 let total_songs: i64 = self
@@ -940,6 +941,7 @@ impl Library {
                     out
                 }
             }
+            "years" => list("SELECT CAST(t.year AS TEXT), '', COUNT(*) FROM tracks t WHERE t.year > 0 GROUP BY t.year ORDER BY t.year DESC", "year", &[])?,
             "genres" => list("SELECT t.genre, '', COUNT(*) FROM tracks t GROUP BY t.genre ORDER BY t.genre = '', t.genre COLLATE NOCASE", "genre", &[])?,
             // folders named by their path under the music root, so "Disc 1" folders stay distinguishable
             "folders" => {
@@ -1014,6 +1016,12 @@ impl Library {
                 "s.last_played DESC LIMIT 200".into(),
                 vec![],
             ),
+            "never" => (
+                format!("COALESCE(s.plays, 0) = 0 AND COALESCE(s.started, 0) = 0 AND {season_only}"),
+                format!("{WHO} COLLATE NOCASE, t.album, {in_album}"),
+                vec![],
+            ),
+            "year" => ("t.year = ?1".into(), format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![rest.into()]),
             "most" => (
                 "COALESCE(s.plays, 0) > 0".into(),
                 format!("s.plays DESC, s.last_played DESC, {WHO} COLLATE NOCASE LIMIT 200"),
@@ -1163,6 +1171,11 @@ impl Library {
         let review = self.db.query_row("SELECT COUNT(*) FROM stats WHERE review != 0", [], |r| r.get(0)).unwrap_or(0);
         (total, keepers, seasonal, cooling, review)
     }
+}
+
+/// SQL for sorting `col` as if it had no leading "The " ("The Beatles" files under B).
+fn no_the(col: &str) -> String {
+    format!("CASE WHEN {col} LIKE 'the %' THEN substr({col}, 5) ELSE {col} END")
 }
 
 fn or_unknown(s: &str, what: &str) -> String {

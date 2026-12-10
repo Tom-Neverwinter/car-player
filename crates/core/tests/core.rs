@@ -118,6 +118,13 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert_eq!(voice.paths.len(), 3);
     assert!(lib.play_at(&format!("voice{SEP}{SEP}{SEP}{SEP}{SEP}{SEP}no such song"), jul_15_2026).unwrap().is_none());
 
+    // Never played, then Years
+    assert_eq!(lib.tracks_at("never", jul_15_2026).unwrap().len(), 3);
+    let years = lib.children("years").unwrap();
+    for y in &years {
+        assert!(!lib.tracks(&y.id).unwrap().is_empty(), "{}", y.title);
+    }
+
     // Queue length for the queue header: three 1 s fixtures
     let all_paths: Vec<std::path::PathBuf> = lib.tracks("all").unwrap().into_iter().map(|t| t.0.into()).collect();
     assert!((2900..3300).contains(&lib.total_ms(&all_paths)), "{}", lib.total_ms(&all_paths));

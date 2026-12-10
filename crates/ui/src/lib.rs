@@ -841,6 +841,18 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
+                    id: "never".into(),
+                    title: "Never Played".into(),
+                    subtitle: "Not heard yet".into(),
+                    playable: false,
+                },
+                Item {
+                    id: "years".into(),
+                    title: "Years".into(),
+                    subtitle: "Newest first".into(),
+                    playable: false,
+                },
+                Item {
                     id: "quiet".into(),
                     title: "Quiet Favorites".into(),
                     subtitle: "Played through, never disliked".into(),
@@ -1991,7 +2003,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "recent" | "played" | "most" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "recent" | "played" | "most" | "never" | "years" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {
@@ -3212,6 +3224,8 @@ fn with_alpha(c: Color32, a: u8) -> Color32 {
 
 /// Maps an item title to one of 27 alphabet fast-scroll buckets (`0 = '#'`, `1..=26 = 'A'..='Z'`).
 fn alpha_slot(title: &str) -> usize {
+    // lists sort "The Beatles" under B, so the rail does too
+    let title = title.get(..4).filter(|p| p.eq_ignore_ascii_case("the ")).map_or(title, |_| &title[4..]);
     for ch in title.chars() {
         if ch.is_ascii_alphabetic() {
             return (ch.to_ascii_uppercase() as u8 - b'A') as usize + 1;
