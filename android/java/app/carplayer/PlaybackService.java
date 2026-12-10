@@ -85,6 +85,16 @@ public class PlaybackService extends MediaBrowserService {
         }
     };
 
+    /** Music added, removed or changed anywhere (MTP copy, download, another app): rescan once things settle. */
+    private final Runnable rescan = Native::rescan;
+    private final android.database.ContentObserver mediaChanged = new android.database.ContentObserver(main) {
+        @Override
+        public void onChange(boolean selfChange) {
+            main.removeCallbacks(rescan);
+            main.postDelayed(rescan, 15_000); // a copy of many files fires many changes
+        }
+    };
+
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
@@ -114,6 +124,7 @@ public class PlaybackService extends MediaBrowserService {
         setSessionToken(session.getSessionToken());
         registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
         registerReceiver(headsetPlug, new IntentFilter(AudioManager.ACTION_HEADSET_PLUG), RECEIVER_NOT_EXPORTED);
+        getContentResolver().registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaChanged);
         Thread w = new Thread(this::watch, "status");
         w.setDaemon(true);
         w.start();
@@ -640,6 +651,8 @@ public class PlaybackService extends MediaBrowserService {
     public void onDestroy() {
         unregisterReceiver(volumeReceiver);
         unregisterReceiver(headsetPlug);
+        getContentResolver().unregisterContentObserver(mediaChanged);
+        main.removeCallbacks(rescan);
         Native.cmd(Native.STOP, 0);
         if (noisyOn) unregisterReceiver(noisy);
         session.release();

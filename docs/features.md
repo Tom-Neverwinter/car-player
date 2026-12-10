@@ -93,7 +93,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Folder blacklist** and **track blacklist** *(BP)*
 - [x] ✅ **Skip hidden, `.nomedia`, ringtone and WhatsApp folders** *(BP)*
 - [x] ✅ **Hide short tracks** (under N seconds) *(BP)*
-- [ ] **Auto-rescan** when files change, when charging, on SD card mount *(PA, BP, Plan)*
+- [x] ✅ **Auto-rescan** when files change, when charging, on SD card mount *(PA, BP, Plan)*
 - [x] ✅ **Full rescan / reload tags** by hand *(PA, BP)*
 - [x] ✅ **Remove deleted files automatically** *(BP)*
 - [ ] **Split multiple artists/genres/composers** ("A; B", "A feat. B") *(PA, BP "Multi Artist Support")*
