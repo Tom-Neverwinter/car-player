@@ -177,7 +177,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 10. Notification, lock screen and widgets
 - [x] **Media notification** with controls ✅ *(PA, BP)*
 - [ ] **Choose the notification buttons** (up to 6) *(PA)*
-- [ ] **Colorized notification** from the album art *(PA)*
+- [x] ✅ **Colorized notification** from the album art *(PA)*
 - [x] ✅ **Remove the notification when paused** for a while, or keep it *(PA, BP)*
 - [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)*
 - [ ] **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)*
