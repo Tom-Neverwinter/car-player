@@ -389,6 +389,13 @@ impl Library {
                      ALTER TABLE stats ADD COLUMN scanned_db REAL;",
                 );
             }
+            let has_speed: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('stats') WHERE name = 'speed'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_speed {
+                let _ = db.execute_batch("ALTER TABLE stats ADD COLUMN speed REAL NOT NULL DEFAULT 0;");
+            }
             let has_lyrics: bool = db
                 .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'lyrics'")
                 .and_then(|mut q| q.exists([]))
@@ -1777,11 +1784,15 @@ impl Library {
 
     /// Every song's volume notes (offset, scanned gain), for [`crate::decode::GAIN_NOTES`].
     pub fn gain_notes(&self) -> Vec<(PathBuf, crate::decode::GainNote)> {
-        let Ok(mut q) = self.db.prepare("SELECT path, user_db, scanned_db FROM stats WHERE user_db != 0 OR scanned_db IS NOT NULL") else {
+        let Ok(mut q) = self.db.prepare("SELECT path, user_db, scanned_db, speed FROM stats WHERE user_db != 0 OR scanned_db IS NOT NULL OR speed != 0") else {
             return Vec::new();
         };
         q.query_map([], |r| {
-            let note = crate::decode::GainNote { user_db: r.get::<_, f64>(1)? as f32, scanned_db: r.get::<_, Option<f64>>(2)?.map(|v| v as f32) };
+            let note = crate::decode::GainNote {
+                user_db: r.get::<_, f64>(1)? as f32,
+                scanned_db: r.get::<_, Option<f64>>(2)?.map(|v| v as f32),
+                speed: r.get::<_, f64>(3)? as f32,
+            };
             Ok((PathBuf::from(r.get::<_, String>(0)?), note))
         })
         .map(|rows| rows.flatten().collect())
@@ -1840,6 +1851,15 @@ impl Library {
         self.ensure_stats(path)?;
         self.db.execute("UPDATE stats SET user_db = ?2 WHERE path = ?1", params![path, db as f64]).map_err(|e| e.to_string())?;
         crate::decode::GAIN_NOTES.lock().unwrap().entry(PathBuf::from(path)).or_default().user_db = db;
+        Ok(())
+    }
+
+    /// Sets "speed for this song" (0 = the player's speed), and updates the in-memory notes the player reads.
+    pub fn set_song_speed(&self, path: &str, speed: f32) -> Result<(), String> {
+        let speed = if speed > 0.0 { speed.clamp(0.5, 2.0) } else { 0.0 };
+        self.ensure_stats(path)?;
+        self.db.execute("UPDATE stats SET speed = ?2 WHERE path = ?1", params![path, speed as f64]).map_err(|e| e.to_string())?;
+        crate::decode::GAIN_NOTES.lock().unwrap().entry(PathBuf::from(path)).or_default().speed = speed;
         Ok(())
     }
 

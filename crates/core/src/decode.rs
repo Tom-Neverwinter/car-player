@@ -348,6 +348,8 @@ pub struct GainNote {
     pub user_db: f32,
     /// ReplayGain-style gain from the app's own loudness scan, for files without ReplayGain tags.
     pub scanned_db: Option<f32>,
+    /// The user's "speed for this song" (0 = the player's speed).
+    pub speed: f32,
 }
 
 /// Gain notes by path, filled by the app from its library (decoding has no database).

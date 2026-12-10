@@ -1786,3 +1786,27 @@ fn holiday_rules_apply_to_folders_unless_the_folder_is_all_holiday() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_song_with_its_own_speed_plays_at_it() {
+    use player_core::decode::{GAIN_NOTES, GainNote, Tags};
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    let song = std::env::temp_dir().join(format!("player-songspeed-{}.flac", std::process::id()));
+    let pcm: Vec<f32> = (0..8 * 44_100).flat_map(|i| [(i as f32 * 0.06).sin() * 0.1; 2]).collect();
+    encode_pcm(&pcm, 44_100, &Tags::default(), &song, EncodeFormat::Flac).unwrap();
+    GAIN_NOTES.lock().unwrap().insert(song.clone(), GainNote { speed: 1.5, ..GainNote::default() });
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![song.clone()], 0));
+    std::thread::sleep(Duration::from_millis(500));
+    let a = e.status();
+    std::thread::sleep(Duration::from_millis(1000));
+    let b = e.status();
+    assert_eq!((b.tempo, b.song_speed), (1.0, 1.5), "the player's speed stays 1");
+    let moved = b.pos_ms - a.pos_ms;
+    assert!((1300..1700).contains(&moved), "moved {moved} ms in 1 s");
+    e.send(Cmd::Stop);
+    std::thread::sleep(Duration::from_millis(200));
+    GAIN_NOTES.lock().unwrap().remove(&song);
+    let _ = std::fs::remove_file(&song);
+}

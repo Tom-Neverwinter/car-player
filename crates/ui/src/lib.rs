@@ -1683,6 +1683,22 @@ impl PlayerApp {
             }
             return;
         }
+        if let Some((speed, path)) = node_id.strip_prefix("speed\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
+            let speed: f32 = speed.parse().unwrap_or(0.0);
+            if let Some(lib) = self.ensure_lib()
+                && lib.set_song_speed(path, speed).is_ok()
+            {
+                let status = self.core.engine.status();
+                if status.path == path {
+                    // re-read the song's notes, then re-cut the buffered audio from here
+                    self.core.engine.send(Cmd::SetPreampDb(status.preamp_db));
+                    self.core.engine.send(Cmd::SetSpeed { tempo: status.tempo, pitch: status.pitch });
+                }
+                let msg = if speed > 0.0 { format!("Speed for this song: {speed}×") } else { "This song plays at the usual speed".into() };
+                self.show_toast(msg, None);
+            }
+            return;
+        }
         if let Some((n, path)) = node_id.strip_prefix("stars\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
             let n: u8 = n.parse().unwrap_or(0);
             if let Some(lib) = self.ensure_lib()
@@ -1846,6 +1862,18 @@ impl PlayerApp {
                             let name = if db == 0.0 { "As is".to_string() } else { format!("{db:+.0} dB") };
                             if ui.selectable_label(notes.user_db == db, name).clicked() {
                                 *jump_out = Some((format!("gain\u{1f}{db}\u{1f}{path}"), String::new()));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                ui.menu_button("Speed for this song", |ui| {
+                    let notes = player_core::decode::GAIN_NOTES.lock().unwrap().get(Path::new(path)).copied().unwrap_or_default();
+                    ui.horizontal_wrapped(|ui| {
+                        for s in [0.0f32, 0.75, 0.9, 1.1, 1.25, 1.5] {
+                            let name = if s == 0.0 { "Usual".to_string() } else { format!("{s}×") };
+                            if ui.selectable_label(notes.speed == s, name).clicked() {
+                                *jump_out = Some((format!("speed\u{1f}{s}\u{1f}{path}"), String::new()));
                                 ui.close();
                             }
                         }

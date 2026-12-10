@@ -137,6 +137,8 @@ pub struct Status {
     /// Playback speed (1 = normal; 0 is read as 1) and pitch shift in semitones.
     pub tempo: f32,
     pub pitch: f32,
+    /// The playing song's own speed (0 = none, the player's speed applies).
+    pub song_speed: f32,
     /// Live 12-band audio level envelope (0.0 ..= 1.0) for the Now Playing spectrum visualizer.
     pub bars: [f32; 12],
     /// The last file or output that failed, for the UI.
@@ -383,7 +385,7 @@ impl Engine {
 fn snapshot(sh: &Shared) -> Status {
     let mut s = sh.status.lock().unwrap().clone();
     if s.state != State::Stopped && s.rate > 0 {
-        let tempo = if s.tempo > 0.0 { s.tempo as f64 } else { 1.0 };
+        let tempo = if s.song_speed > 0.0 { s.song_speed as f64 } else if s.tempo > 0.0 { s.tempo as f64 } else { 1.0 };
         // at 1.5× speed each second of output is 1.5 s of the song
         s.pos_ms = s.base_ms + (sh.played.load(Relaxed).saturating_sub(s.start) as f64 * 1000.0 / s.rate as f64 * tempo) as u64;
     }
@@ -405,6 +407,7 @@ struct Track {
     tags: Tags,
     dur_ms: u64,
     gain_lin: f32,
+    song_speed: f32,
 }
 
 impl Track {
@@ -417,6 +420,7 @@ impl Track {
             tags: d.tags.clone(),
             dur_ms,
             gain_lin,
+            song_speed: d.gain_note.speed,
         }
     }
 }
@@ -580,6 +584,8 @@ struct Run {
     stretch: Option<crate::dsp::TimeStretch>,
     pitch_rs: Option<StereoResampler>,
     speed_rate: u32,
+    /// The tempo the stretch stage was built for.
+    speed_built: f32,
     /// Lookahead staging tail (up to `crossfade_ms` of stereo output samples) held before `sh.buf` so track EOF
     /// can mix seamlessly with the incoming track without relying on header duration estimates.
     hold: VecDeque<f32>,
@@ -638,6 +644,7 @@ impl Run {
             stretch: None,
             pitch_rs: None,
             speed_rate: 0,
+            speed_built: 1.0,
             hold: VecDeque::new(),
             dec_index: 0,
             index: 0,
@@ -652,6 +659,9 @@ impl Run {
         {
             // the song's volume note may have changed since it opened
             d.gain_note = crate::decode::GAIN_NOTES.lock().unwrap().get(p).copied().unwrap_or_default();
+            if self.dec_index == self.index {
+                self.sh.status.lock().unwrap().song_speed = d.gain_note.speed;
+            }
         }
         if let Some(d) = &self.dec {
             self.cur_gain = compute_gain(d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
@@ -1475,13 +1485,16 @@ impl Run {
 
     /// Speed and pitch: time-stretch by tempo/pitch-ratio, then resample by the pitch ratio (shorter = higher).
     fn speed_stages(&mut self, pcm: Vec<f32>) -> Vec<f32> {
-        if self.tempo == 1.0 && self.pitch == 0.0 {
+        // the decoding song's own speed, else the player's
+        let tempo = self.dec.as_ref().map(|d| d.gain_note.speed).filter(|&s| s > 0.0).unwrap_or(self.tempo).clamp(0.5, 2.0);
+        if tempo == 1.0 && self.pitch == 0.0 {
             return pcm;
         }
         let rate = self.out.as_ref().map_or(48_000, |o| o.rate);
         let ratio = 2f32.powf(self.pitch / 12.0);
-        if self.speed_rate != rate || (self.stretch.is_none() && self.pitch_rs.is_none()) {
-            let stretch = self.tempo / ratio;
+        if self.speed_rate != rate || tempo != self.speed_built || (self.stretch.is_none() && self.pitch_rs.is_none()) {
+            self.speed_built = tempo;
+            let stretch = tempo / ratio;
             self.stretch = ((stretch - 1.0).abs() > 1e-3).then(|| crate::dsp::TimeStretch::new(rate, stretch));
             self.pitch_rs = (self.pitch != 0.0).then(|| StereoResampler::new((rate as f32 * ratio).round() as u32, rate));
             self.speed_rate = rate;
@@ -1704,6 +1717,7 @@ impl Run {
         s.rg_mode = self.rg_mode;
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
+        s.song_speed = t.song_speed;
         s.tempo = self.tempo;
         s.pitch = self.pitch;
         s.untagged_db = self.untagged_db;
