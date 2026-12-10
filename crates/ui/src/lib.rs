@@ -578,6 +578,8 @@ pub struct PlayerApp {
     cached_node_key: String,
     cached_rev: u64,
     cached_summary: (i64, i64, i64, i64, i64),
+    /// Listening stats for Settings, re-read at most once a minute.
+    cached_stats: Option<(Instant, player_core::library::ListeningStats)>,
 
     // Queue cache
     cached_queue_seq: u64,
@@ -714,6 +716,7 @@ impl PlayerApp {
             cached_node_key: String::new(),
             cached_rev: 0,
             cached_summary: (0, 0, 0, 0, 0),
+            cached_stats: None,
             cached_queue_seq: u64::MAX,
             cached_queue_rows: Vec::new(),
             cached_queue_ms: 0,
@@ -888,6 +891,12 @@ impl PlayerApp {
                     id: "recent_albums".into(),
                     title: "Recently Added Albums".into(),
                     subtitle: "Newest first".into(),
+                    playable: false,
+                },
+                Item {
+                    id: "most_month".into(),
+                    title: "Most Played This Month".into(),
+                    subtitle: "Last 30 days".into(),
                     playable: false,
                 },
                 Item {
@@ -2063,7 +2072,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "never" | "years" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {
@@ -3057,6 +3066,27 @@ impl PlayerApp {
             let mut do_export_liked = false;
             let mut do_import = None;
             let mut open_converter = false;
+            settings_section(ui, &p, card_cr, "Listening Stats", |ui| {
+                if self.cached_stats.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60))
+                    && let Some(lib) = self.ensure_lib()
+                {
+                    self.cached_stats = Some((Instant::now(), lib.listening_stats(player_core::library::now_unix())));
+                }
+                if let Some((_, st)) = &self.cached_stats {
+                    let line = |plays: i64, hours: f64| format!("{plays} plays · {hours:.1} h");
+                    ui.label(RichText::new(format!("Last 30 days: {}", line(st.plays_month, st.hours_month))).size(13.5).color(p.text_primary));
+                    ui.label(RichText::new(format!("All time: {}", line(st.plays_all, st.hours_all))).size(13.0).color(p.text_secondary));
+                    if !st.top_artists.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Top artists this month").size(12.5).color(p.text_muted));
+                        for (i, (a, n)) in st.top_artists.iter().enumerate() {
+                            ui.label(RichText::new(format!("{}. {a} — {n}", i + 1)).size(13.0).color(p.text_secondary));
+                        }
+                    }
+                    ui.label(RichText::new("Counted since this version; older plays only appear in Most Played.").size(11.5).color(p.text_muted));
+                }
+            });
+
             settings_section(ui, &p, card_cr, "Library & Tools", |ui| {
                 let msg = self.core.scan_msg.lock().unwrap().clone();
                 let (total_n, liked_n, _, _, _) = self.cached_summary;

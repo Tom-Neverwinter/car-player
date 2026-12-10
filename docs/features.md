@@ -116,7 +116,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **All tracks** *(PA, BP)*
 - [x] ✅ **Recently added** (tracks and albums) *(PA, BP)*
 - [x] ✅ **Recently played** *(BP)*
-- [ ] **Most played** (all time / this month) *(PA, BP)*
+- [x] ✅ **Most played** (all time / this month) *(PA, BP)*
 - [x] ✅ **Never played** *(BP)*
 - [ ] **Top rated** *(PA, BP)*
 - [x] ✅ **Favorites** *(BP)*
@@ -145,7 +145,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Ratings written to file tags** (POPM, FMPS, APE, MP4) when idle 📋 *(Plan)*
 - [x] **Import ratings already in tags** (from BlackPlayer/Poweramp/MusicBee) 📋 *(PA, Plan)*
 - [ ] **5-star ratings** as well as 👍/👎 *(PA, BP)*
-- [ ] **Play counts and listening statistics** (time played, tracks per month, top artists) *(BP)*
+- [x] ✅ **Play counts and listening statistics** (time played, tracks per month, top artists) *(BP)*
 - [ ] **"Count as played" threshold** (✅ decided: 50% or 4 min) *(PA)*
 - [ ] **Export/import statistics** *(BP)*
 

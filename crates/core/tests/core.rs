@@ -194,6 +194,15 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     let titles = |n: &str| lib.tracks_at(n, jul_15_2026).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
     assert_eq!(titles("played"), [title_b.as_str(), "Tone C"]);
     assert_eq!(titles("most"), [title_b.as_str(), "Tone C"]);
+    // Two plays of C six weeks ago: C leads all time, B leads this month
+    for t in [0, 10] {
+        lib.record_outcome_at(&path_c, 60_000, 60_000, false, jul_15_2026 - 45 * 86_400 + t).unwrap();
+    }
+    assert_eq!(titles("most"), ["Tone C", title_b.as_str()]);
+    assert_eq!(titles("most_month"), [title_b.as_str(), "Tone C"]);
+    let st = lib.listening_stats(jul_15_2026);
+    assert_eq!((st.plays_month, st.plays_all), (3, 5));
+    assert!((st.hours_all - 5.0 / 60.0).abs() < 1e-6, "{}", st.hours_all);
 
     // Like -> Car Keepers
     let st = lib.rate_at(&path_c, 1, jul_15_2026).unwrap();

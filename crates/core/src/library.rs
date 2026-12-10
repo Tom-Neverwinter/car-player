@@ -101,6 +101,16 @@ pub struct Play {
     pub album: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ListeningStats {
+    pub plays_month: i64,
+    pub hours_month: f64,
+    pub plays_all: i64,
+    pub hours_all: f64,
+    /// (artist, plays) over the last 30 days.
+    pub top_artists: Vec<(String, i64)>,
+}
+
 /// Per-track rating, cooldown, and seasonal status.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrackStats {
@@ -231,7 +241,12 @@ impl Library {
                  CREATE TABLE IF NOT EXISTS playlists(
                     path TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
-                    mtime INTEGER NOT NULL);",
+                    mtime INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS plays_log(
+                    path TEXT NOT NULL,
+                    at INTEGER NOT NULL,
+                    ms INTEGER NOT NULL);
+                 CREATE INDEX IF NOT EXISTS plays_log_at ON plays_log(at);",
             )
             .map_err(|e| e.to_string())?;
             let has_col: bool = db
@@ -547,6 +562,9 @@ impl Library {
                     "UPDATE stats SET plays = plays + 1, started = started + 1, last_played = ?2 WHERE path = ?1",
                     params![path, now],
                 )
+                .map_err(|e| e.to_string())?;
+            self.db
+                .execute("INSERT INTO plays_log(path, at, ms) VALUES(?1, ?2, ?3)", params![path, now, played_ms as i64])
                 .map_err(|e| e.to_string())?;
         } else if manual_skip && played_ms >= 1_500 {
             let skip_hrs = self.skip_cooldown_hours();
@@ -1055,6 +1073,14 @@ impl Library {
                 vec![],
             ),
             "year" => ("t.year = ?1".into(), format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![rest.into()]),
+            "most_month" => {
+                let since = now - 30 * 86_400;
+                (
+                    format!("t.path IN (SELECT path FROM plays_log WHERE at >= {since})"),
+                    format!("(SELECT COUNT(*) FROM plays_log p WHERE p.path = t.path AND p.at >= {since}) DESC, s.last_played DESC LIMIT 200"),
+                    vec![],
+                )
+            }
             "most" => (
                 "COALESCE(s.plays, 0) > 0".into(),
                 format!("s.plays DESC, s.last_played DESC, {WHO} COLLATE NOCASE LIMIT 200"),
@@ -1210,6 +1236,27 @@ impl Library {
     }
 
     /// Summary counts `(total_tracks, liked_keepers, in_season_tracks, cooling_down, review_count)`.
+    /// Listening totals from the play log (kept since this version): plays and hours over the last 30 days and all
+    /// time, and the month's top artists.
+    pub fn listening_stats(&self, now: i64) -> ListeningStats {
+        let since = now - 30 * 86_400;
+        let q = |from: i64| -> (i64, f64) {
+            self.db
+                .query_row("SELECT COUNT(*), COALESCE(SUM(ms), 0) FROM plays_log WHERE at >= ?1", [from], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as f64 / 3.6e6)))
+                .unwrap_or((0, 0.0))
+        };
+        let ((plays_month, hours_month), (plays_all, hours_all)) = (q(since), q(0));
+        let top_artists = self
+            .db
+            .prepare(&format!(
+                "SELECT {WHO} AS w, COUNT(*) AS n FROM plays_log p JOIN tracks t ON t.path = p.path
+                 WHERE p.at >= ?1 AND w != '' GROUP BY w ORDER BY n DESC, w COLLATE NOCASE LIMIT 5"
+            ))
+            .and_then(|mut st| st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default();
+        ListeningStats { plays_month, hours_month, plays_all, hours_all, top_artists }
+    }
+
     pub fn summary_counts(&self) -> (i64, i64, i64, i64, i64) {
         let now = now_unix();
         let total = self.count().unwrap_or(0);
