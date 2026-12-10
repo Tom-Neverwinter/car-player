@@ -61,6 +61,9 @@ final class Native {
     /** Android's car mode (Android Auto) on or off, for the car profile. */
     static native void setCarMode(boolean on);
 
+    /** A text file the user picked: kind says what for ("peq": an AutoEQ ParametricEQ.txt). */
+    static native void textPicked(String kind, String name, String text);
+
     /** Imports the Last.fm CSVs copied into this folder (then removes it). */
     static native void importLastfm(String dir);
 }

@@ -54,7 +54,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 2. Sound (DSP)
 - [x] ✅ **10-band graphic EQ** *(PA, BP)*
-- [x] **Parametric EQ with AutoEQ headphone presets** 📋 *(PA)*
+- [x] ✅ **Parametric EQ with AutoEQ headphone presets** 📋 *(PA)*
 - [x] ✅ **ReplayGain**: track/album, preamp, preamp for untagged files, clipping prevention *(PA)*
 - [x] ✅ **Limiter** *(PA)*
 - [x] ✅ **Car profile**: EQ and compression for road noise, switched on when Android Auto connects 📋 *(Plan)*

@@ -336,6 +336,15 @@ impl Engine {
         self.sh.dsp.lock().unwrap().spectrum()
     }
 
+    /// Headphone correction (AutoEQ); `None` turns it off.
+    pub fn set_parametric(&self, p: Option<crate::dsp::ParametricEq>) {
+        self.sh.dsp.lock().unwrap().set_parametric(p);
+    }
+
+    pub fn parametric_name(&self) -> Option<String> {
+        self.sh.dsp.lock().unwrap().parametric().map(|p| p.name.clone())
+    }
+
     pub fn set_reverb(&self, p: crate::dsp::ReverbPreset) {
         self.sh.dsp.lock().unwrap().set_reverb(p);
     }

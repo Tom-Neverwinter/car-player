@@ -135,6 +135,9 @@ impl CoreContext {
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         engine.set_compress(settings.get("compress").is_some_and(|v| v == "1"));
         engine.set_reverb(player_core::dsp::ReverbPreset::parse(settings.get("reverb").map_or("", |v| v.as_str())));
+        if let Some((name, text)) = settings.get("peq").and_then(|v| v.split_once('\n')) {
+            engine.set_parametric(player_core::dsp::ParametricEq::parse(name, text));
+        }
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
@@ -466,6 +469,23 @@ impl CoreContext {
             self.engine.set_compress(setting("compress") == "1");
         }
         self.repaint();
+    }
+
+    /// An AutoEQ / Equalizer APO `ParametricEQ.txt` as headphone correction (saved for next time).
+    pub fn load_parametric(&self, file_name: &str, text: &str) {
+        let name = file_name.trim_end_matches(".txt").trim_end_matches("ParametricEQ").trim_end_matches([' ', '-', '_']);
+        let name = if name.is_empty() { "Headphone correction" } else { name };
+        match player_core::dsp::ParametricEq::parse(name, text) {
+            Some(p) => {
+                let msg = format!("{name}: {} filters, preamp {:+.1} dB", p.filters.len(), p.preamp);
+                if let Ok(lib) = self.open_lib() {
+                    let _ = lib.set_setting("peq", &format!("{name}\n{text}"));
+                }
+                self.engine.set_parametric(Some(p));
+                self.notify(msg);
+            }
+            None => self.notify(format!("{file_name} has no parametric EQ filters (use AutoEQ's ParametricEQ.txt)")),
+        }
     }
 
     /// The platform's dark mode (Android), for the follow-day/night theme.
@@ -4659,6 +4679,27 @@ impl PlayerApp {
                     self.save_setting("eq_presets", &player_core::dsp::format_presets(&self.eq_presets));
                 }
                 ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Headphone correction:").size(13.0).color(p.text_secondary));
+                    ui.label(self.core.engine.parametric_name().unwrap_or_else(|| "Off".into()));
+                    if ui
+                        .small_button("Load AutoEQ file…")
+                        .on_hover_text("ParametricEQ.txt for your headphones, from autoeq.app (Equalizer APO format)")
+                        .clicked()
+                        && !self.core.platform_call("pickText", "peq".into())
+                    {
+                        // desktop: the file next to the music
+                        let f = self.core.music_dir.lock().unwrap().join("ParametricEQ.txt");
+                        match std::fs::read_to_string(&f) {
+                            Ok(t) => self.core.load_parametric("ParametricEQ.txt", &t),
+                            Err(e) => self.show_toast(format!("Put it at {} ({e})", f.display()), None),
+                        }
+                    }
+                    if self.core.engine.parametric_name().is_some() && ui.small_button("Off").clicked() {
+                        self.core.engine.set_parametric(None);
+                        self.save_setting("peq", "");
+                    }
+                });
                 let spectrum = if status.state == State::Playing { self.core.engine.spectrum() } else { [0.0; 10] };
                 ui.add_enabled_ui(self.eq.on, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -5842,6 +5883,19 @@ mod import_tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::thread::sleep(Duration::from_millis(300)); // let the rescan it starts finish
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn autoeq_file_loads_by_its_headphone_name_and_is_kept() {
+        let root = std::env::temp_dir().join(format!("player-ui-peq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("music")).unwrap();
+        let core = CoreContext::new(root.join("data"), root.join("music"), None);
+        core.load_parametric("Sennheiser HD 600 ParametricEQ.txt", "Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1.0\n");
+        assert_eq!(core.engine.parametric_name().as_deref(), Some("Sennheiser HD 600"));
+        assert!(core.open_lib().unwrap().get_setting("peq").unwrap().starts_with("Sennheiser HD 600\nPreamp"));
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

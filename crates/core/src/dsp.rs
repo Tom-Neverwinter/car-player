@@ -107,8 +107,8 @@ impl Biquad {
                 (al, 0.0, -al, 1.0 + al, -2.0 * cs, 1.0 - al)
             }
             Kind::LowShelf | Kind::HighShelf => {
-                // shelf slope 1
-                let al = sn / 2.0 * std::f32::consts::SQRT_2;
+                // the given Q (AutoEQ's shelves), else shelf slope 1
+                let al = if q > 0.0 { sn / (2.0 * q) } else { sn / 2.0 * std::f32::consts::SQRT_2 };
                 let s = 2.0 * a.sqrt() * al;
                 let sign = if matches!(kind, Kind::LowShelf) { 1.0 } else { -1.0 };
                 let (ap, am) = (a + 1.0, a - 1.0);
@@ -187,6 +187,9 @@ pub struct Dsp {
     comp: bool,
     comp_env: f32,
     reverb: Option<Reverb>,
+    /// Headphone correction (AutoEQ parametric), its filters built for `rate`.
+    param: Option<ParametricEq>,
+    param_filters: Vec<Biquad>,
     /// The spectrum at the EQ's bands, measured only while someone looks (asked within the last second).
     analyzer: Vec<Biquad>,
     levels: [f32; 10],
@@ -205,6 +208,8 @@ impl Default for Dsp {
             comp: false,
             comp_env: 0.0,
             reverb: None,
+            param: None,
+            param_filters: Vec::new(),
             analyzer: Vec::new(),
             levels: [0.0; 10],
             asked: None,
@@ -231,6 +236,42 @@ impl Dsp {
         self.stereo
     }
 
+    pub fn set_parametric(&mut self, p: Option<ParametricEq>) {
+        self.param = p;
+        self.param_filters.clear();
+    }
+
+    pub fn parametric(&self) -> Option<&ParametricEq> {
+        self.param.as_ref()
+    }
+
+    fn process_param(&mut self, o: &mut [f32]) {
+        let Some(p) = &self.param else { return };
+        let rate = self.rate as f32;
+        if self.param_filters.len() != p.filters.len() {
+            self.param_filters = p
+                .filters
+                .iter()
+                .filter(|f| f.freq < rate * 0.45)
+                .map(|f| {
+                    let mut b = Biquad::default();
+                    b.set(f.kind_of(), f.freq, f.gain, f.q, rate);
+                    b
+                })
+                .collect();
+        }
+        let pre = 10f32.powf(p.preamp / 20.0);
+        for fr in o.as_chunks_mut::<2>().0 {
+            let (mut l, mut r) = (fr[0] * pre, fr[1] * pre);
+            for f in &mut self.param_filters {
+                l = f.run(0, l);
+                r = f.run(1, r);
+            }
+            fr[0] = l.clamp(-1.0, 1.0);
+            fr[1] = r.clamp(-1.0, 1.0);
+        }
+    }
+
     pub fn set_reverb(&mut self, p: ReverbPreset) {
         self.reverb = (p != ReverbPreset::Off).then(|| Reverb::new(p, self.rate));
     }
@@ -254,6 +295,7 @@ impl Dsp {
                 self.reverb = Some(Reverb::new(r.preset, rate));
             }
             self.analyzer.clear();
+            self.param_filters.clear();
             self.filters.clear(); // old state is for another rate
             self.rebuild();
         }
@@ -283,6 +325,7 @@ impl Dsp {
 
     /// Equalizer and limiter, then the stereo mode, on interleaved stereo in place.
     pub fn process(&mut self, o: &mut [f32]) {
+        self.process_param(o);
         self.process_eq(o);
         if self.comp {
             self.process_comp(o);
@@ -620,6 +663,87 @@ impl TimeStretch {
         }
         best.1
     }
+}
+
+/// One filter of a parametric EQ.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParamFilter {
+    /// "PK", "LSC" or "HSC".
+    pub kind: char,
+    pub freq: f32,
+    pub gain: f32,
+    pub q: f32,
+}
+
+impl ParamFilter {
+    fn kind_of(&self) -> Kind {
+        match self.kind {
+            'L' => Kind::LowShelf,
+            'H' => Kind::HighShelf,
+            _ => Kind::Peak,
+        }
+    }
+}
+
+/// A parametric EQ such as AutoEQ's headphone corrections.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParametricEq {
+    pub name: String,
+    pub preamp: f32,
+    pub filters: Vec<ParamFilter>,
+}
+
+impl ParametricEq {
+    /// AutoEQ's / Equalizer APO's `ParametricEQ.txt`:
+    /// `Preamp: -6.2 dB` and `Filter 1: ON PK Fc 105 Hz Gain -2.2 dB Q 0.70` (also LSC/LS and HSC/HS).
+    pub fn parse(name: &str, text: &str) -> Option<Self> {
+        let mut preamp: f32 = 0.0;
+        let mut filters = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("Preamp:") {
+                preamp = v.trim().trim_end_matches("dB").trim().parse().unwrap_or(0.0);
+                continue;
+            }
+            let Some((_, spec)) = line.split_once(':') else { continue };
+            let w: Vec<&str> = spec.split_whitespace().collect();
+            if !line.starts_with("Filter") || w.first() != Some(&"ON") {
+                continue;
+            }
+            let kind = match w.get(1).copied() {
+                Some("PK" | "PEQ") => 'P',
+                Some("LSC" | "LS") => 'L',
+                Some("HSC" | "HS") => 'H',
+                _ => continue,
+            };
+            let after = |key: &str| w.iter().position(|x| *x == key).and_then(|i| w.get(i + 1)).and_then(|v| v.parse::<f32>().ok());
+            let (Some(freq), Some(gain)) = (after("Fc"), after("Gain")) else { continue };
+            let q = after("Q").unwrap_or(if kind == 'P' { 1.0 } else { 0.0 });
+            filters.push(ParamFilter { kind, freq, gain: gain.clamp(-24.0, 24.0), q: q.clamp(0.0, 20.0) });
+        }
+        (!filters.is_empty()).then(|| ParametricEq { name: name.to_string(), preamp: preamp.clamp(-30.0, 12.0), filters })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn autoeq_file_parses_and_shapes_the_sound() {
+    let text = "Preamp: -6.4 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6.0 dB Q 0.70\nFilter 2: ON PK Fc 3000 Hz Gain -5.0 dB Q 2.00\nFilter 3: OFF PK Fc 50 Hz Gain 3 dB Q 1\nFilter 4: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.70\n";
+    let p = ParametricEq::parse("HD 600", text).unwrap();
+    assert_eq!(p.preamp, -6.4);
+    assert_eq!(p.filters.len(), 3, "the OFF filter is left out");
+    assert_eq!((p.filters[1].kind, p.filters[1].freq, p.filters[1].gain, p.filters[1].q), ('P', 3000.0, -5.0, 2.0));
+    let level = |hz: f32| {
+        let mut d = Dsp::default();
+        d.set_parametric(Some(p.clone()));
+        let mut buf: Vec<f32> = (0..48_000).flat_map(|i| [0.1 * (2.0 * PI * hz * i as f32 / 48_000.0).sin(); 2]).collect();
+        d.process(&mut buf);
+        let t = &buf[24_000..];
+        20.0 * ((t.iter().map(|x| x * x).sum::<f32>() / t.len() as f32).sqrt() / (0.1 / 2f32.sqrt())).log10()
+    };
+    assert!((level(40.0) - (6.0 - 6.4)).abs() < 0.6, "bass shelf + preamp: {}", level(40.0));
+    assert!((level(3000.0) - (-5.0 - 6.4)).abs() < 0.6, "the dip: {}", level(3000.0));
+    assert!(ParametricEq::parse("x", "nothing here").is_none());
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

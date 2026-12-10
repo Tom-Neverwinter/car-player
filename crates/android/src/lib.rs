@@ -312,6 +312,24 @@ mod jni_glue {
         res.is_ok()
     }
 
+    /// `void textPicked(String kind, String name, String text)`: a text file the user picked (kind "peq": AutoEQ).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_textPicked<'a>(
+        mut env: EnvUnowned<'a>,
+        _c: JClass<'a>,
+        kind: JString<'a>,
+        name: JString<'a>,
+        text: JString<'a>,
+    ) {
+        env.with_env(|env| -> Result<(), Error> {
+            if kind.try_to_string(env)? == "peq" {
+                core().load_parametric(&name.try_to_string(env)?, &text.try_to_string(env)?);
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `void setCarMode(boolean on)`: Android's car mode, which Android Auto turns on.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_setCarMode<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, on: jni::sys::jboolean) {

@@ -156,7 +156,17 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44, REQ_COVER = 45, REQ_WRITE = 46;
+    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44, REQ_COVER = 45, REQ_WRITE = 46, REQ_TEXT = 47;
+    private String pendingTextKind;
+
+    /** The system file picker for a text file; its contents go back to the app as Native.textPicked(kind, …). */
+    public void pickText(String kind) {
+        runOnUiThread(() -> {
+            pendingTextKind = kind;
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/*");
+            startActivityForResult(i, REQ_TEXT);
+        });
+    }
     /** Files waiting for write permission: their MediaStore uri and the staged new contents. */
     private final ArrayList<Uri> pendingWriteUris = new ArrayList<>();
     private final ArrayList<String> pendingWriteFiles = new ArrayList<>();
@@ -253,6 +263,24 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_DELETE) Native.filesDeleted(result == RESULT_OK ? pendingDeleteCount : 0);
+        if (req == REQ_TEXT) {
+            String kind = pendingTextKind;
+            if (result != RESULT_OK || data == null || data.getData() == null || kind == null) return;
+            Uri uri = data.getData();
+            new Thread(() -> {
+                String name = "file";
+                try (android.database.Cursor c = getContentResolver().query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) name = c.getString(0);
+                }
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    byte[] b = in.readNBytes(256 * 1024); // a text file, not a song
+                    Native.textPicked(kind, name, new String(b, java.nio.charset.StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    Native.notice("Couldn't read " + name + ": " + e.getMessage());
+                }
+            }, "text-pick").start();
+            return;
+        }
         if (req == REQ_WRITE) {
             ArrayList<Uri> uris = new ArrayList<>(pendingWriteUris);
             ArrayList<String> files = new ArrayList<>(pendingWriteFiles);
