@@ -2265,7 +2265,9 @@ impl PlayerApp {
             && alphabetical
             && total_rows >= 8
             && ((self.nav_stack.is_empty() && self.page != LibPage::Playlists) || cur_node.starts_with("artist_all"));
-        let rail_w = if show_az_rail { 24.0 } else { 0.0 };
+        // every other long list gets a draggable fast-scroll thumb (Contacts-style) with the same floating label
+        let show_thumb = !show_az_rail && total_rows >= 40;
+        let rail_w = if show_az_rail || show_thumb { 24.0 } else { 0.0 };
 
         let outer_rect = ui.available_rect_before_wrap();
         let rail_rect = Rect::from_min_max(
@@ -2290,6 +2292,23 @@ impl PlayerApp {
                     jump_scroll_y = Some(idx as f32 * row_h);
                 }
                 self.alpha_hud_char = slot_to_alpha_char(slot);
+                self.alpha_hud_until = Some(Instant::now() + Duration::from_millis(900));
+                ui.ctx().request_repaint();
+            }
+        }
+
+        let max_scroll = (total_rows as f32 * row_h - outer_rect.height()).max(1.0);
+        if show_thumb && rail_rect.height() > 60.0 {
+            let resp = ui.interact(rail_rect, ui.scope_id().with("fast_thumb"), Sense::click_and_drag());
+            if (resp.is_pointer_button_down_on() || resp.clicked())
+                && let Some(pt) = resp.interact_pointer_pos()
+            {
+                rail_interacting = true;
+                let frac = ((pt.y - rail_rect.top()) / rail_rect.height()).clamp(0.0, 1.0);
+                let y = frac * max_scroll;
+                jump_scroll_y = Some(y);
+                let idx = ((y / row_h) as usize).min(total_rows - 1);
+                self.alpha_hud_char = section_char(&self.cached_items[idx].title);
                 self.alpha_hud_until = Some(Instant::now() + Duration::from_millis(900));
                 ui.ctx().request_repaint();
             }
@@ -2450,7 +2469,25 @@ impl PlayerApp {
             if show_az_rail && !rail_interacting {
                 self.alpha_hud_char = slot_to_alpha_char(top_slot);
                 self.alpha_hud_until = Some(Instant::now() + Duration::from_millis(800));
+            } else if show_thumb && !rail_interacting {
+                self.alpha_hud_char = section_char(&self.cached_items[first_visible_idx].title);
+                self.alpha_hud_until = Some(Instant::now() + Duration::from_millis(800));
             }
+        }
+
+        // the fast-scroll thumb: a pill showing where in the list you are; brighter while dragged or scrolling
+        if show_thumb && rail_rect.height() > 60.0 {
+            let rp = ui.painter();
+            let frac = (cur_scroll_y / max_scroll).clamp(0.0, 1.0);
+            let thumb_h = 44.0;
+            let cy = rail_rect.top() + thumb_h / 2.0 + frac * (rail_rect.height() - thumb_h);
+            let active = rail_interacting || self.alpha_hud_until.is_some();
+            let w = if active { 10.0 } else { 6.0 };
+            rp.rect_filled(
+                Rect::from_center_size(Pos2::new(rail_rect.center().x, cy), Vec2::new(w, thumb_h)),
+                w / 2.0,
+                if active { ice } else { with_alpha(p.text_muted, 140) },
+            );
         }
 
         // Paint Right-Edge A-Z Fast-Scroll Rail (`#`, `A`..`Z`)
@@ -2495,7 +2532,7 @@ impl PlayerApp {
         }
 
         // Paint Floating Frosted-Glass Big-Letter Badge (`A`, `B`, `C`...) during list scrolling or A-Z scrubbing
-        if show_az_rail
+        if (show_az_rail || show_thumb)
             && let Some(until) = self.alpha_hud_until
         {
             let now = Instant::now();
@@ -3996,6 +4033,16 @@ fn alpha_slot(title: &str) -> usize {
     0
 }
 
+/// The fast-scroll label for a title: its first letter or digit, as written ("日" for 日本, "É" for Éric),
+/// skipping a leading "The ".
+fn section_char(title: &str) -> char {
+    let title = title.get(..4).filter(|p| p.eq_ignore_ascii_case("the ")).map_or(title, |_| &title[4..]);
+    title
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or('#', |c| if c.is_ascii_digit() { '#' } else { c.to_uppercase().next().unwrap_or(c) })
+}
+
 fn slot_to_alpha_char(slot: usize) -> char {
     if (1..=26).contains(&slot) {
         (b'A' + (slot - 1) as u8) as char
@@ -4265,4 +4312,13 @@ pub fn generate_app_icon_rgba(size: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod fast_scroll_tests {
+    #[test]
+    fn section_char_uses_the_first_letter_as_written() {
+        let c = super::section_char;
+        assert_eq!([c("The Beatles"), c("éric"), c("日本の歌"), c("2Pac"), c("...And Justice"), c("")], ['B', 'É', '日', '#', 'A', '#']);
+    }
 }
