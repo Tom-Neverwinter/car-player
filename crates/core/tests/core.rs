@@ -1875,3 +1875,35 @@ fn smart_fade_trims_silence_at_both_ends() {
     trim_fade_silence(&mut silent, &mut also);
     assert!(silent.is_empty() && also.is_empty());
 }
+
+#[test]
+fn smart_playlist_picks_songs_by_its_rules() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::{Library, SmartRules};
+    let root = std::env::temp_dir().join(format!("player-smart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm: Vec<f32> = (0..22_050).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+    for (n, g) in [("rock4", "Rock"), ("rock2", "Hard Rock"), ("jazz5", "Jazz")] {
+        encode_pcm(&pcm, 44_100, &Tags { title: n.into(), genre: g.into(), ..Tags::default() }, &m.join(format!("{n}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let p = |n: &str| m.join(format!("{n}.flac")).to_string_lossy().into_owned();
+    lib.set_stars(&p("rock4"), 4).unwrap();
+    lib.set_stars(&p("rock2"), 2).unwrap();
+    lib.set_stars(&p("jazz5"), 5).unwrap();
+    let rules = SmartRules { min_stars: 3, genre: "rock".into(), ..SmartRules::default() };
+    assert_eq!(SmartRules::parse(&rules.to_setting()), rules);
+    lib.set_smart_list("Good rock", Some(&rules)).unwrap();
+    let titles = |name: &str| lib.tracks(&format!("smart\u{1f}{name}")).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(titles("Good rock"), ["rock4"]);
+    lib.set_smart_list("Top", Some(&SmartRules { min_stars: 1, limit: 2, ..SmartRules::default() })).unwrap();
+    assert_eq!(titles("Top").len(), 2);
+    lib.set_smart_list("Good rock", None).unwrap();
+    assert_eq!(lib.smart_lists().len(), 1);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

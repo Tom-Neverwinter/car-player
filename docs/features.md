@@ -135,7 +135,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Import/export playlists** (M3U), import Android's system playlists *(PA, BP)*
 - [ ] **Synchronized playlists** (kept in step with an .m3u file) *(BP)*
 - [x] ✅ **Auto-backup of playlists** *(BP)*
-- [x] **Smart playlists** (`score ≥ 3 AND not played in 30 days AND in season…`) 📋 *(Plan)*
+- [x] ✅ **Smart playlists** (`score ≥ 3 AND not played in 30 days AND in season…`) 📋 *(Plan)*
 
 ## 7. Ratings, stats and smart lists (yours)
 - [x] **👍/👎 in Android Auto and the notification** ✅ buttons (they write a log only) 📋 full model *(Plan)*

@@ -1097,6 +1097,8 @@ pub struct PlayerApp {
     lyrics_editor: Option<(String, String)>,
     /// The tag editor: song path, each field's text as loaded, and as edited.
     tag_editor: Option<(String, Vec<String>, Vec<String>)>,
+    /// Smart playlist editor: the name and rules being edited.
+    smart_editor: Option<(String, player_core::library::SmartRules)>,
     /// A blurred copy of the cover behind Now Playing.
     art_background: bool,
     /// Follow the system's dark mode: Daylight by day, the chosen dark theme at night. `shown_theme` is the result.
@@ -1268,6 +1270,7 @@ impl PlayerApp {
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
             tag_editor: None,
+            smart_editor: None,
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
             follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
             pause_fade_ms: cfg.get("pause_fade_ms").and_then(|v| v.parse().ok()).unwrap_or(150),
@@ -1522,6 +1525,15 @@ impl PlayerApp {
                     playable: false,
                 },
             ];
+            for (name, rules) in lib.smart_lists() {
+                pls.push(Item { id: format!("smart{SEP}{name}"), title: name, subtitle: rules.describe(), playable: false });
+            }
+            pls.push(Item {
+                id: "smart_edit".into(),
+                title: "Smart Playlists…".into(),
+                subtitle: "Make or change one from rules (stars, score, not played lately…)".into(),
+                playable: false,
+            });
             if summary.2 > 0 {
                 pls.push(Item {
                     id: "season".into(),
@@ -2143,6 +2155,101 @@ impl PlayerApp {
                 let text = Field::ALL.iter().zip(orig.iter().zip(&vals)).filter(|(_, (a, b))| a != b).map(|(f, (_, b))| (*f, b.clone())).collect();
                 self.core.write_tags(vec![(PathBuf::from(path), TagEdit { text, ..TagEdit::default() })]);
             }
+        }
+    }
+
+    /// Smart playlist editor: rules, a name, and the saved ones to load or delete.
+    fn draw_smart_editor(&mut self, ctx: &egui::Context) {
+        let Some((mut name, mut r)) = self.smart_editor.take() else { return };
+        let saved = self.ensure_lib().map(|l| l.smart_lists()).unwrap_or_default();
+        let (mut close, mut save, mut delete) = (false, false, None);
+        let modal = egui::Modal::new(egui::Id::new("smart_editor")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 460.0));
+            ui.label(RichText::new("Smart playlist").size(16.0).strong());
+            ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(ui, |ui| {
+                if !saved.is_empty() {
+                    ui.label(RichText::new("Yours").size(12.5));
+                    for (n, rules) in &saved {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(n).on_hover_text(rules.describe()).clicked() {
+                                (name, r) = (n.clone(), rules.clone());
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                delete = Some(n.clone());
+                            }
+                        });
+                    }
+                    ui.separator();
+                }
+                ui.label(RichText::new("Name").size(12.5));
+                ui.add(TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+                ui.label(RichText::new("Songs that…  (0 = any)").size(12.5));
+                ui.horizontal(|ui| {
+                    ui.label("have at least");
+                    ui.add(egui::DragValue::new(&mut r.min_stars).range(0..=5));
+                    ui.label("stars");
+                });
+                ui.horizontal(|ui| {
+                    let mut on = r.min_score.is_some();
+                    ui.checkbox(&mut on, "score at least");
+                    let mut v = r.min_score.unwrap_or(3.0);
+                    ui.add_enabled(on, egui::DragValue::new(&mut v).range(-10.0..=20.0).speed(0.5));
+                    r.min_score = on.then_some(v);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("weren't played in the last");
+                    ui.add(egui::DragValue::new(&mut r.unplayed_days).range(0..=3650));
+                    ui.label("days");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("were added in the last");
+                    ui.add(egui::DragValue::new(&mut r.added_days).range(0..=3650));
+                    ui.label("days");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("were played at least");
+                    ui.add(egui::DragValue::new(&mut r.min_plays).range(0..=10_000));
+                    ui.label("times");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("genre has");
+                    ui.add(TextEdit::singleline(&mut r.genre).desired_width(140.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("at most");
+                    ui.add(egui::DragValue::new(&mut r.limit).range(0..=10_000));
+                    ui.label("songs (best score first)");
+                });
+                ui.label(RichText::new(format!("{} · out-of-season and hidden songs are left out", r.describe())).size(11.5));
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                    save = true;
+                }
+            });
+        });
+        if let Some(n) = delete
+            && let Some(lib) = self.ensure_lib()
+        {
+            let _ = lib.set_smart_list(&n, None);
+            self.cached_rev = u64::MAX; // re-read the lists
+        }
+        if save
+            && let Some(lib) = self.ensure_lib()
+        {
+            let n = name.trim().to_string();
+            if lib.set_smart_list(&n, Some(&r)).is_ok() {
+                self.cached_rev = u64::MAX; // re-read the lists
+                self.show_toast(format!("Saved \"{n}\" in Playlists"), None);
+            }
+            return;
+        }
+        if !(close || modal.should_close()) {
+            self.smart_editor = Some((name, r));
         }
     }
 
@@ -3772,6 +3879,10 @@ impl PlayerApp {
                 self.search_query.clear();
                 if item.id == "duplicates" {
                     self.core.hash_duplicates_job();
+                }
+                if item.id == "smart_edit" {
+                    self.smart_editor = Some((String::new(), player_core::library::SmartRules::default()));
+                    return;
                 }
                 self.nav_stack.push((item.id, item.title));
             }
@@ -5613,6 +5724,7 @@ impl eframe::App for PlayerApp {
         self.draw_delete_dialog(&ctx);
         self.draw_lyrics_editor(&ctx);
         self.draw_tag_editor(&ctx);
+        self.draw_smart_editor(&ctx);
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 4)))

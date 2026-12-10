@@ -209,6 +209,97 @@ pub static IN_CAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Where the sound goes now ("bt", "wired" or "speaker"; empty if not known), for per-device EQ presets.
 pub static OUTPUT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+/// A song's score in SQL (the same as [`TrackStats::score`]): 👍×3 + completion×2 − 👎×2 − early-skip patterns.
+const SCORE_SQL: &str = "(COALESCE(s.likes, 0) * 3.0 + CASE WHEN COALESCE(s.started, 0) > 0 THEN 2.0 * s.plays / s.started ELSE 0 END
+    - COALESCE(s.dislikes, 0) * 2.0 - COALESCE(s.early_skips, 0) / 3)";
+
+/// A smart playlist's rules; 0 / empty means "any". Out-of-season and hidden songs are always left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SmartRules {
+    pub min_stars: u8,
+    /// Score at least this (`None` = any).
+    pub min_score: Option<f32>,
+    /// Not played in this many days (never played counts).
+    pub unplayed_days: u32,
+    /// Added in the last this many days.
+    pub added_days: u32,
+    /// Played at least this many times.
+    pub min_plays: u32,
+    /// Genre containing this.
+    pub genre: String,
+    /// At most this many songs (best score first).
+    pub limit: u32,
+}
+
+impl SmartRules {
+    /// "stars=4;score=3;unplayed=30;added=60;plays=5;genre=rock;limit=100".
+    pub fn to_setting(&self) -> String {
+        let mut p = Vec::new();
+        let mut num = |k: &str, v: u32| {
+            if v > 0 {
+                p.push(format!("{k}={v}"));
+            }
+        };
+        num("stars", self.min_stars as u32);
+        num("unplayed", self.unplayed_days);
+        num("added", self.added_days);
+        num("plays", self.min_plays);
+        num("limit", self.limit);
+        if let Some(s) = self.min_score {
+            p.push(format!("score={s}"));
+        }
+        if !self.genre.is_empty() {
+            p.push(format!("genre={}", self.genre.replace([';', '\t', '\n'], " ")));
+        }
+        p.join(";")
+    }
+
+    pub fn parse(s: &str) -> Self {
+        let mut r = SmartRules::default();
+        for (k, v) in s.split(';').filter_map(|kv| kv.split_once('=')) {
+            let n = || v.trim().parse::<u32>().unwrap_or(0);
+            match k.trim() {
+                "stars" => r.min_stars = n().min(5) as u8,
+                "unplayed" => r.unplayed_days = n(),
+                "added" => r.added_days = n(),
+                "plays" => r.min_plays = n(),
+                "limit" => r.limit = n(),
+                "score" => r.min_score = v.trim().parse().ok(),
+                "genre" => r.genre = v.trim().to_string(),
+                _ => {}
+            }
+        }
+        r
+    }
+
+    /// The rules in words, for the list's subtitle.
+    pub fn describe(&self) -> String {
+        let mut p = Vec::new();
+        if self.min_stars > 0 {
+            p.push(format!("{}★ and up", self.min_stars));
+        }
+        if let Some(s) = self.min_score {
+            p.push(format!("score {s}+"));
+        }
+        if self.unplayed_days > 0 {
+            p.push(format!("not played in {} days", self.unplayed_days));
+        }
+        if self.added_days > 0 {
+            p.push(format!("added in the last {} days", self.added_days));
+        }
+        if self.min_plays > 0 {
+            p.push(format!("played {}+ times", self.min_plays));
+        }
+        if !self.genre.is_empty() {
+            p.push(format!("genre \"{}\"", self.genre));
+        }
+        if self.limit > 0 {
+            p.push(format!("top {}", self.limit));
+        }
+        if p.is_empty() { "Every song in season".into() } else { p.join(", ") }
+    }
+}
+
 /// "On Bluetooth" etc. for an [`OUTPUT`] kind.
 pub fn output_label(kind: &str) -> &'static str {
     match kind {
@@ -1622,10 +1713,9 @@ impl Library {
                 // driving mode: only songs that have earned their place (the same score as TrackStats::score)
                 let driving = self.get_setting("driving_mode").as_deref() == Some("1") || IN_CAR.load(std::sync::atomic::Ordering::Relaxed);
                 let safe = if driving {
-                    " AND COALESCE(s.likes, 0) * 3.0 + CASE WHEN COALESCE(s.started, 0) > 0 THEN 2.0 * s.plays / s.started ELSE 0 END
-                       - COALESCE(s.dislikes, 0) * 2.0 - COALESCE(s.early_skips, 0) / 3 >= 0"
+                    format!(" AND {SCORE_SQL} >= 0")
                 } else {
-                    ""
+                    String::new()
                 };
                 (format!("{active_rotation}{safe}"), format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![])
             }
@@ -1640,6 +1730,32 @@ impl Library {
                     _ => format!("t.title = '', t.title COLLATE NOCASE, {WHO} COLLATE NOCASE, t.album COLLATE NOCASE, {in_album}"),
                 };
                 (season_only, order, vec![])
+            }
+            "smart" => {
+                let Some(r) = self.smart_lists().into_iter().find(|l| l.0 == rest).map(|l| l.1) else { return Ok(Vec::new()) };
+                let mut f = vec![season_only.clone()];
+                if r.min_stars > 0 {
+                    f.push(format!("COALESCE(s.stars, 0) >= {}", r.min_stars));
+                }
+                if let Some(sc) = r.min_score.filter(|s| s.is_finite()) {
+                    f.push(format!("{SCORE_SQL} >= {sc}"));
+                }
+                if r.unplayed_days > 0 {
+                    f.push(format!("COALESCE(s.last_played, 0) < {}", now - r.unplayed_days as i64 * 86_400));
+                }
+                if r.added_days > 0 {
+                    f.push(format!("t.mtime >= {}", now - r.added_days as i64 * 86_400));
+                }
+                if r.min_plays > 0 {
+                    f.push(format!("COALESCE(s.plays, 0) >= {}", r.min_plays));
+                }
+                let mut args = Vec::new();
+                if !r.genre.is_empty() {
+                    f.push("t.path IN (SELECT path FROM credits WHERE kind = 'genre' AND name LIKE ?1)".into());
+                    args.push(format!("%{}%", r.genre));
+                }
+                let limit = if r.limit > 0 { format!(" LIMIT {}", r.limit) } else { String::new() };
+                (f.join(" AND "), format!("{SCORE_SQL} DESC, {WHO} COLLATE NOCASE, t.album, {in_album}{limit}"), args)
             }
             "rated" => (
                 "COALESCE(s.stars, 0) > 0".into(),
@@ -1918,6 +2034,23 @@ impl Library {
             Some(gains) => crate::dsp::EqSettings { on: true, gains, ..mine },
             None => mine,
         }
+    }
+
+    /// Saved smart playlists, by name (setting "smart_lists": a name, a tab and the rules per line).
+    pub fn smart_lists(&self) -> Vec<(String, SmartRules)> {
+        let raw = self.get_setting("smart_lists").unwrap_or_default();
+        raw.lines().filter_map(|l| l.split_once('\t')).map(|(n, r)| (n.to_string(), SmartRules::parse(r))).collect()
+    }
+
+    /// Saves (or with `None` deletes) a smart playlist.
+    pub fn set_smart_list(&self, name: &str, rules: Option<&SmartRules>) -> Result<(), String> {
+        let name = name.replace(['\t', '\n'], " ");
+        let mut lists: Vec<String> =
+            self.smart_lists().into_iter().filter(|l| l.0 != name).map(|(n, r)| format!("{n}\t{}", r.to_setting())).collect();
+        if let Some(r) = rules {
+            lists.push(format!("{name}\t{}", r.to_setting()));
+        }
+        self.set_setting("smart_lists", &lists.join("\n"))
     }
 
     /// Every song with stars: path and stars.
