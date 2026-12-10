@@ -901,6 +901,28 @@ impl Library {
 
     /// Rates `path`: `+1` = 👍 (Car Keepers, clears cooldown/review), `-1` = 👎 (30d → 90d → Review list),
     /// `0` = clear cooldown/review (e.g. "Keep" from Review list). Returns updated [`TrackStats`].
+    /// The rating columns of a song as they are now, so a rating can be taken back ([`Self::restore_rating`]).
+    pub fn rating_snapshot(&self, path: &str) -> Option<[i64; 6]> {
+        self.ensure_stats(path).ok()?;
+        self.db
+            .query_row(
+                "SELECT likes, dislikes, cooldown_until, review, last_dislike, early_skips FROM stats WHERE path = ?1",
+                [path],
+                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]),
+            )
+            .ok()
+    }
+
+    pub fn restore_rating(&self, path: &str, s: [i64; 6]) -> Result<(), String> {
+        self.db
+            .execute(
+                "UPDATE stats SET likes = ?2, dislikes = ?3, cooldown_until = ?4, review = ?5, last_dislike = ?6, early_skips = ?7 WHERE path = ?1",
+                params![path, s[0], s[1], s[2], s[3], s[4], s[5]],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     pub fn rate(&self, path: &str, v: i32) -> Result<TrackStats, String> {
         self.rate_at(path, v, now_unix())
     }

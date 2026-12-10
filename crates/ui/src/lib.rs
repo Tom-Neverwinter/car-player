@@ -64,6 +64,8 @@ pub struct CoreContext {
     platform_hook: Mutex<Option<Arc<dyn Fn(&'static str, String) + Send + Sync>>>,
     /// The platform's dark mode: -1 unknown, 0 light, 1 dark.
     system_night: std::sync::atomic::AtomicI8,
+    /// The last 👍/👎 and the song's rating before it, for undo.
+    last_rating: Mutex<Option<(String, [i64; 6])>>,
     /// The car profile is in use (car mode on and the setting enabled).
     pub car_profile_active: AtomicBool,
     /// Bumped when a cover changes by hand, so the UI reloads the one it shows.
@@ -193,6 +195,7 @@ impl CoreContext {
             system_night: std::sync::atomic::AtomicI8::new(-1),
             art_epoch: AtomicU64::new(0),
             car_profile_active: AtomicBool::new(false),
+            last_rating: Mutex::new(None),
             notice: Mutex::new(None),
         });
 
@@ -857,12 +860,25 @@ impl CoreContext {
             return None;
         }
         let lib = self.open_lib().ok()?;
+        let before = lib.rating_snapshot(&st.path);
         let stats = lib.rate(&st.path, v).ok()?;
+        *self.last_rating.lock().unwrap() = before.map(|b| (st.path.clone(), b));
         self.bump_rev();
         if v < 0 {
             self.engine.send(Cmd::Next);
         }
         Some((st.path, stats))
+    }
+
+    /// Takes back the last 👍 or 👎; returns what was undone, in words.
+    pub fn undo_rating(&self) -> String {
+        let Some((path, before)) = self.last_rating.lock().unwrap().take() else { return "Nothing to undo".into() };
+        let Ok(lib) = self.open_lib() else { return String::new() };
+        if lib.restore_rating(&path, before).is_err() {
+            return String::new();
+        }
+        self.bump_rev();
+        "Rating undone".into()
     }
 
     pub fn flush_outcomes(&self) {
@@ -4614,6 +4630,10 @@ impl PlayerApp {
                         ("play_on_headset", "Play when a wired headset is plugged in"),
                         ("play_on_bt", "Play when Bluetooth audio connects (car, headphones, speaker)"),
                         ("play_on_car", "Play when Android Auto connects"),
+                        (
+                            "button_gestures",
+                            "Button gestures: play/pause twice = 👍, next twice = 👎, previous then next = undo (next/previous wait ½ s)",
+                        ),
                         ("keep_over_others", "Keep playing when another app plays sound (don't pause for navigation, calls or other players)"),
                         ("no_duck", "Don't lower the music for notifications and navigation prompts"),
                     ] {

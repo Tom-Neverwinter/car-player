@@ -1936,3 +1936,20 @@ fn playlists_stay_in_step_with_their_m3u_file() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn a_rating_can_be_taken_back() {
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-undo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    let before = lib.rating_snapshot("/m/a.flac").unwrap();
+    lib.rate("/m/a.flac", -1).unwrap();
+    assert_eq!(lib.track_stats("/m/a.flac").unwrap().dislikes, 1);
+    lib.restore_rating("/m/a.flac", before).unwrap();
+    let st = lib.track_stats("/m/a.flac").unwrap();
+    assert_eq!((st.dislikes, st.cooldown_until, st.review), (0, 0, false));
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

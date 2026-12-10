@@ -233,6 +233,13 @@ mod jni_glue {
         .resolve::<ThrowRuntimeExAndDefault>()
     }
 
+    /// `String undoRating()`: takes back the last 👍/👎; what was done, in words.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_undoRating<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>) -> JObject<'a> {
+        env.with_env(|env| -> Result<JObject<'a>, Error> { Ok(env.new_string(core().undo_rating())?.into()) })
+            .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `byte[] art(String path)`: embedded or folder cover art bytes (JPEG/PNG) for Android Auto & lock screen, or null.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_art<'a>(

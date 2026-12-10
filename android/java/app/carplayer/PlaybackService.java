@@ -610,21 +610,59 @@ public class PlaybackService extends MediaBrowserService {
     private final Runnable resolvePresses = () -> {
         int n = presses;
         presses = 0;
+        boolean gestures = "1".equals(Native.setting("button_gestures"));
         if (n == 1) {
             if (state == PlaybackState.STATE_PLAYING) callback.onPause();
             else callback.onPlay();
-        } else if (n == 2) {
+        } else if (gestures && n == 2) {
+            confirm(Native.rate(1));
+        } else if (n == (gestures ? 3 : 2)) {
             callback.onSkipToNext();
         } else if (n >= 3) {
             callback.onSkipToPrevious();
         }
     };
 
+    /** With button gestures on, a next or previous key waits a moment for the key that may follow it. */
+    private int pendingKey;
+    private final Runnable resolveKey = () -> {
+        int k = pendingKey;
+        pendingKey = 0;
+        if (k == android.view.KeyEvent.KEYCODE_MEDIA_NEXT) callback.onSkipToNext();
+        else if (k == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) callback.onSkipToPrevious();
+    };
+
+    /** Next twice = thumbs down (which skips), previous then next = undo the last rating; anything else as usual. */
+    private void gestureKey(int code) {
+        int before = pendingKey;
+        main.removeCallbacks(resolveKey);
+        pendingKey = 0;
+        if (code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT && before == code) {
+            confirm(Native.rate(-1));
+            return;
+        }
+        if (code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT && before == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+            confirm(Native.undoRating());
+            return;
+        }
+        if (before != 0) {
+            pendingKey = before;
+            resolveKey.run();
+        }
+        pendingKey = code;
+        main.postDelayed(resolveKey, 500);
+    }
+
     private final class Callback extends MediaSession.Callback {
         @Override
         public boolean onMediaButtonEvent(Intent i) {
             android.view.KeyEvent k = i.getParcelableExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent.class);
             int code = k == null ? 0 : k.getKeyCode();
+            if ((code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || code == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    && "1".equals(Native.setting("button_gestures"))) {
+                if (k.getAction() == android.view.KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0) gestureKey(code);
+                return true;
+            }
             if (code != android.view.KeyEvent.KEYCODE_HEADSETHOOK && code != android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
                 return super.onMediaButtonEvent(i); // dedicated play, pause, next, previous keys act at once
             }

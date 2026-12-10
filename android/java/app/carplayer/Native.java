@@ -24,6 +24,9 @@ final class Native {
     /** +1 likes the playing track (Car Keepers); -1 dislikes it (cooldown / Review list) and skips. */
     /** Returns what was done, in words ("Liked", "Resting for a month"), for the spoken confirmation. */
     static native String rate(int v);
+
+    /** Takes back the last thumbs up/down; what was undone, for the spoken confirmation. */
+    static native String undoRating();
     /** Embedded or folder cover art bytes (JPEG/PNG) for {@code path}, or null if none. */
     static native byte[] art(String path);
     /** Reports live visible Android system bar / cutout / IME insets in physical pixels to the Rust UI. */
