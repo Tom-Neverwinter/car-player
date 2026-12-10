@@ -218,11 +218,19 @@ fn engine_pause_freezes_position_and_skips_work() {
     e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("c-48k.mp3")], 0));
     std::thread::sleep(Duration::from_millis(400));
     e.send(Cmd::Pause);
-    std::thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(350)); // the 150 ms fade-out plays first
     let p = e.status();
     assert_eq!(p.state, State::Paused);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(e.status().pos_ms, p.pos_ms);
+    // resume continues from where the fade ended, not from the audio decoded past it
+    e.send(Cmd::Play);
+    std::thread::sleep(Duration::from_millis(150));
+    let r = e.status();
+    assert_eq!(r.state, State::Playing);
+    assert!(r.pos_ms >= p.pos_ms && r.pos_ms < p.pos_ms + 400, "paused at {} resumed at {}", p.pos_ms, r.pos_ms);
+    e.send(Cmd::Pause);
+    std::thread::sleep(Duration::from_millis(350));
     e.send(Cmd::Next);
     let s = e.wait(e.status().seq, Duration::from_secs(2));
     assert_eq!((s.index, s.state, s.tags.title.as_str()), (1, State::Playing, "Tone C"));
@@ -235,6 +243,63 @@ fn engine_pause_freezes_position_and_skips_work() {
     assert_eq!(s.index, 0);
     e.send(Cmd::Stop);
     assert_eq!(e.wait(s.seq, Duration::from_secs(2)).state, State::Stopped);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_manual_skip_blends_into_the_next_track() {
+    let e = Engine::new();
+    e.send(Cmd::SetCrossfadeMs(500));
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac")], 0));
+    std::thread::sleep(Duration::from_millis(300));
+    e.send(Cmd::Next);
+    std::thread::sleep(Duration::from_millis(100));
+    let s = e.status();
+    assert_eq!((s.index, s.state), (1, State::Playing));
+    assert!(s.error.is_empty(), "{}", s.error);
+    assert!(s.pos_ms < 300, "the new track starts at its beginning: {}", s.pos_ms);
+    e.send(Cmd::Stop);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(e.status().state, State::Stopped);
+}
+
+/// 0.5 s silence, 0.5 s tone, 0.5 s silence: with skip silence on only the tone plays.
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_skip_silence_trims_both_ends() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    let rate = 44_100u32;
+    let half = rate as usize / 2;
+    let mut pcm = vec![0.0f32; half * 2];
+    pcm.extend((0..half).flat_map(|i| {
+        let x = (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.3;
+        [x, x]
+    }));
+    pcm.extend(vec![0.0f32; half * 2]);
+    let wav = std::env::temp_dir().join(format!("player-core-quiet-{}.wav", std::process::id()));
+    encode_pcm(&pcm, rate, &Tags::default(), &wav, EncodeFormat::Wav16).unwrap();
+    let play = |skip: bool| {
+        let e = Engine::new();
+        e.send(Cmd::SetSkipSilence(skip));
+        e.send(Cmd::Queue(vec![wav.clone()], 0));
+        let t0 = Instant::now();
+        let mut seq = 0;
+        let mut started = false;
+        loop {
+            let s = e.wait(seq, Duration::from_secs(5));
+            assert!(s.seq != seq, "engine stalled");
+            seq = s.seq;
+            started |= s.state == State::Playing;
+            if started && s.state == State::Stopped {
+                return t0.elapsed();
+            }
+        }
+    };
+    let (full, trimmed) = (play(false), play(true));
+    let _ = std::fs::remove_file(&wav);
+    assert!(full > Duration::from_millis(1300), "{full:?}");
+    assert!(trimmed < full - Duration::from_millis(700), "full {full:?}, trimmed {trimmed:?}");
 }
 
 #[test]

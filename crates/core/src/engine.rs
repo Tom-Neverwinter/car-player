@@ -112,6 +112,7 @@ pub struct Status {
     pub prevent_clipping: bool,
     pub preamp_db: f32,
     pub gapless: bool,
+    pub skip_silence: bool,
     pub smooth_fade: bool,
     /// Cross-track crossfade duration in milliseconds (`0` = Off, `500 ..= 12_000` = active overlap).
     pub crossfade_ms: u32,
@@ -152,6 +153,8 @@ pub enum Cmd {
     SetPreventClipping(bool),
     SetPreampDb(f32),
     SetGapless(bool),
+    /// Drop silence at the start and end of tracks.
+    SetSkipSilence(bool),
     SetSmoothFade(bool),
     SetCrossfadeMs(u32),
     /// Load a saved queue and position without auto-starting audio playback (`Paused` / ready state).
@@ -194,6 +197,7 @@ impl Default for Shared {
                 prevent_clipping: true,
                 preamp_db: 0.0,
                 gapless: true,
+                skip_silence: false,
                 smooth_fade: true,
                 ..Status::default()
             }),
@@ -428,6 +432,11 @@ struct Run {
     prevent_clipping: bool,
     preamp_db: f32,
     gapless: bool,
+    skip_silence: bool,
+    /// The decoder is still at its track's opening (skip-silence trims it).
+    lead_trim: bool,
+    /// Silent audio held back until sound resumes; dropped at the end of a track (skip silence).
+    quiet: Vec<f32>,
     smooth_fade: bool,
     crossfade_ms: u32,
     album_gain: bool,
@@ -448,7 +457,12 @@ struct Run {
     pushed: u64,
     /// Tracks decoded behind the current one on the same stream, not yet reached by the output.
     next: VecDeque<Track>,
+    /// Where to pick up after a faded pause (the fade dropped the audio decoded past it).
+    resume_at: Option<u64>,
 }
+
+/// Pause/stop fade-out, and the manual-skip blend when crossfade is off.
+const FADE_MS: u32 = 150;
 
 impl Run {
     fn new(sh: Arc<Shared>) -> Self {
@@ -463,12 +477,16 @@ impl Run {
             prevent_clipping: true,
             preamp_db: 0.0,
             gapless: true,
+            skip_silence: false,
+            lead_trim: false,
+            quiet: Vec::new(),
             smooth_fade: true,
             crossfade_ms: 0,
             album_gain: false,
             cur_gain: 1.0,
             fade_in_rem: 0,
             fade_in_total: 0,
+            resume_at: None,
             out: None,
             dec: None,
             resamp: None,
@@ -499,6 +517,7 @@ impl Run {
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
         s.gapless = self.gapless;
+        s.skip_silence = self.skip_silence;
         s.smooth_fade = self.smooth_fade;
         s.crossfade_ms = self.crossfade_ms;
         s.album_gain = self.album_gain;
@@ -592,16 +611,17 @@ impl Run {
             }
             Cmd::QueueMode { paths, index, album } => {
                 self.emit_outcome(true);
+                let tail = self.take_tail(if self.smooth_fade { FADE_MS } else { 0 });
                 self.queue = paths;
                 self.play_next_at = None;
                 self.album_gain = album;
                 self.sync_queue_mirror();
-                self.start(index);
+                self.start_with(index, tail);
             }
             Cmd::JumpTo(i) => {
                 if i < self.queue.len() {
                     self.emit_outcome(true);
-                    self.start(i);
+                    self.skip_to(i);
                 }
             }
             Cmd::RemoveAt(i) => {
@@ -692,6 +712,10 @@ impl Run {
                 self.refresh_cur_gain();
                 self.sync_settings_status();
             }
+            Cmd::SetSkipSilence(on) => {
+                self.skip_silence = on;
+                self.sync_settings_status();
+            }
             Cmd::SetGapless(on) => {
                 self.gapless = on;
                 if !on {
@@ -742,6 +766,9 @@ impl Run {
             }
             Cmd::Play => match self.state {
                 State::Paused => {
+                    if let Some(ms) = self.resume_at.take() {
+                        self.seek(ms);
+                    }
                     if self.smooth_fade {
                         let frames = (self.out.as_ref().map_or(48_000, |o| o.rate) as usize) / 60; // ~16 ms ramp
                         self.fade_in_total = frames.max(64);
@@ -764,6 +791,9 @@ impl Run {
             Cmd::Pause => self.pause(),
             Cmd::Stop => {
                 self.emit_outcome(false);
+                if self.smooth_fade {
+                    self.fade_out(FADE_MS);
+                }
                 self.stop(String::new());
             }
             Cmd::Next => {
@@ -773,7 +803,7 @@ impl Run {
                 } else {
                     self.index + 1
                 };
-                self.start(next_i);
+                self.skip_to(next_i);
             }
             Cmd::Prev => {
                 if snapshot(&self.sh).pos_ms > 3000 {
@@ -785,7 +815,7 @@ impl Run {
                     } else {
                         self.index.saturating_sub(1)
                     };
-                    self.start(prev_i);
+                    self.skip_to(prev_i);
                 }
             }
             Cmd::Seek(ms) => self.seek(ms),
@@ -804,7 +834,61 @@ impl Run {
     }
 
     /// Plays queue entry `i`, skipping forward past files that will not open; stops past the end.
-    fn start(&mut self, mut i: usize) {
+    fn start(&mut self, i: usize) {
+        self.start_with(i, Vec::new());
+    }
+
+    /// A skip the user asked for: the audio not yet heard blends into the new track (crossfade length, at most
+    /// 2 s, or a short anti-click blend when crossfade is off).
+    fn skip_to(&mut self, i: usize) {
+        let ms = if self.crossfade_ms > 0 { self.crossfade_ms.min(2000) } else if self.smooth_fade { FADE_MS } else { 0 };
+        let tail = self.take_tail(ms);
+        self.start_with(i, tail);
+    }
+
+    /// Takes up to `ms` of what is about to be heard out of the output buffer (then the crossfade lookahead) and
+    /// drops the rest; the caller blends it into a new track or plays it back faded.
+    fn take_tail(&mut self, ms: u32) -> Vec<f32> {
+        let Some(rate) = self.out.as_ref().map(|o| o.rate) else { return Vec::new() };
+        if ms == 0 || self.state != State::Playing {
+            return Vec::new();
+        }
+        let want = rate as usize * ms as usize / 1000 * 2;
+        let mut tail: Vec<f32> = {
+            let mut b = self.sh.buf.lock().unwrap();
+            let n = want.min(b.len()) & !1;
+            let t = b.drain(..n).collect();
+            b.clear();
+            self.pushed = self.sh.played.load(Relaxed);
+            t
+        };
+        let more = (want - tail.len()).min(self.hold.len()) & !1;
+        tail.extend(self.hold.drain(..more));
+        self.hold.clear();
+        tail
+    }
+
+    /// Fades out the next `ms` of audio, drops what follows and waits for the fade to play: no click on pause/stop.
+    fn fade_out(&mut self, ms: u32) -> bool {
+        let Some(rate) = self.out.as_ref().map(|o| o.rate) else { return false };
+        let mut tail = self.take_tail(ms);
+        let frames = tail.len() / 2;
+        if frames == 0 {
+            return false;
+        }
+        for (k, f) in tail.chunks_exact_mut(2).enumerate() {
+            let w = 1.0 - (k as f32 + 0.5) / frames as f32;
+            f[0] *= w;
+            f[1] *= w;
+        }
+        self.pushed += frames as u64;
+        self.sh.buf.lock().unwrap().extend(tail);
+        std::thread::sleep(Duration::from_millis(frames as u64 * 1000 / rate as u64 + 40));
+        true
+    }
+
+    fn start_with(&mut self, mut i: usize, mut tail: Vec<f32>) {
+        self.resume_at = None;
         self.dec = None;
         self.resamp = None;
         self.hold.clear();
@@ -825,6 +909,7 @@ impl Run {
             }
         };
         if self.out.as_ref().is_none_or(|o| o.rate != d.rate) {
+            tail.clear(); // a new stream at another rate: the old tail would play at the wrong speed
             self.out = None;
             log(&format!("output at {} Hz", d.rate));
             match open_out(&self.sh, d.rate) {
@@ -850,6 +935,20 @@ impl Run {
         let t = Track::new(i, &self.queue[i], &d, self.pushed, gain);
         self.cur_gain = t.gain_lin;
         (self.index, self.dec_index, self.dec, self.state) = (i, i, Some(d), State::Playing);
+        (self.lead_trim, self.quiet) = (true, Vec::new());
+        if !tail.is_empty() {
+            self.fade_in_rem = 0; // the blend is the fade-in
+            let mut incoming = Vec::with_capacity(tail.len());
+            while incoming.len() < tail.len() {
+                let Some(pcm) = self.decode_next_scaled() else { break };
+                incoming.extend(pcm);
+            }
+            let left = mix_crossfade_tail(&mut tail, &incoming).to_vec();
+            self.pushed += ((tail.len() + left.len()) / 2) as u64;
+            let mut b = self.sh.buf.lock().unwrap();
+            b.extend(tail);
+            b.extend(left);
+        }
         self.publish(t, err);
     }
 
@@ -890,7 +989,7 @@ impl Run {
             if buffered >= ahead && self.hold.len() >= xfade_cap {
                 return;
             }
-            match self.decode_next_scaled() {
+            match self.decode_audible() {
                 Some(pcm) => {
                     if xfade_cap == 0 {
                         self.pushed += (pcm.len() / 2) as u64;
@@ -909,7 +1008,13 @@ impl Run {
                 None => {
                     self.dec = None;
                     self.resamp = None;
-                    if xfade_cap > 0 && !self.hold.is_empty() {
+                    // smart fade: one album folder plays gaplessly, crossfade only between albums
+                    let same_album = self
+                        .next_auto_index(self.dec_index)
+                        .and_then(|n| self.queue.get(n))
+                        .zip(self.queue.get(self.dec_index))
+                        .is_some_and(|(a, b)| a.parent() == b.parent());
+                    if xfade_cap > 0 && !self.hold.is_empty() && !same_album {
                         self.crossfade_into_next();
                     } else {
                         if !self.hold.is_empty() {
@@ -937,6 +1042,42 @@ impl Run {
             } else {
                 self.stop(String::new());
             }
+        }
+    }
+
+    /// `decode_next_scaled`, minus the silence at a track's start and, held back until sound resumes, at its end.
+    /// Silences over 10 s are meant (a hidden track) and play.
+    /// shortcut: the position display counts the trimmed silence out, so it runs up to the trim ahead of the file.
+    fn decode_audible(&mut self) -> Option<Vec<f32>> {
+        if !self.skip_silence {
+            return self.decode_next_scaled();
+        }
+        const QUIET: f32 = 0.001; // -60 dBFS
+        let cap = self.out.as_ref().map_or(48_000, |o| o.rate as usize) * 2 * 10;
+        let loud = |f: &[f32]| f[0].abs() > QUIET || f[1].abs() > QUIET;
+        loop {
+            let Some(mut pcm) = self.decode_next_scaled() else {
+                self.quiet.clear(); // the end of the track: its trailing silence is dropped
+                return None;
+            };
+            let Some(first) = pcm.chunks_exact(2).position(loud) else {
+                self.quiet.extend(pcm);
+                if self.quiet.len() > cap {
+                    self.lead_trim = false;
+                    return Some(std::mem::take(&mut self.quiet));
+                }
+                continue;
+            };
+            if self.lead_trim {
+                self.lead_trim = false;
+                self.quiet.clear();
+                pcm.drain(..first * 2);
+            }
+            let last = pcm.chunks_exact(2).rposition(loud).unwrap_or(0);
+            let held = pcm.split_off((last + 1) * 2);
+            let mut out = std::mem::replace(&mut self.quiet, held);
+            out.extend(pcm);
+            return Some(out);
         }
     }
 
@@ -1064,11 +1205,12 @@ impl Run {
             let t = Track::new(i, p, &d, self.pushed, gain);
             self.cur_gain = t.gain_lin;
             self.next.push_back(t);
-            (self.dec_index, self.dec) = (i, Some(d));
+            (self.dec_index, self.dec, self.lead_trim) = (i, Some(d), true);
         }
     }
 
     fn seek(&mut self, ms: u64) {
+        self.resume_at = None;
         if self.queue.is_empty() || self.index >= self.queue.len() {
             return;
         }
@@ -1092,6 +1234,7 @@ impl Run {
         }
         self.next.clear();
         self.hold.clear();
+        (self.lead_trim, self.quiet) = (false, Vec::new());
         if let Some(d) = &mut self.dec
             && d.seek(ms).is_ok()
         {
@@ -1123,6 +1266,9 @@ impl Run {
 
     fn pause(&mut self) {
         if self.state == State::Playing {
+            if self.smooth_fade && self.fade_out(FADE_MS) {
+                self.resume_at = Some(snapshot(&self.sh).pos_ms);
+            }
             if let Some(o) = &self.out {
                 let _ = o.pause();
             }
@@ -1133,6 +1279,7 @@ impl Run {
     /// Releases the output (nothing holds the audio device while stopped); the queue and index stay for Play.
     fn stop(&mut self, err: String) {
         log(&format!("stop {err}"));
+        self.resume_at = None;
         (self.out, self.dec, self.resamp) = (None, None, None);
         self.hold.clear();
         self.next.clear();
@@ -1173,6 +1320,7 @@ impl Run {
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
         s.gapless = self.gapless;
+        s.skip_silence = self.skip_silence;
         s.smooth_fade = self.smooth_fade;
         s.crossfade_ms = self.crossfade_ms;
         s.album_gain = self.album_gain;

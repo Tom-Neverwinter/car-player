@@ -244,7 +244,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 17. From other players (research)
 - [ ] **Smart fades**: crossfade shaped by how tracks end and begin, none between tracks of the same album *(Research)*
 - [ ] **Beat-matched transitions** (AutoMix style; needs BPM) *(Research)*
-- [ ] **Skip silence** at the start/end of tracks *(Research)*
+- [x] ✅ **Skip silence** at the start/end of tracks *(Research)*
 - [x] ✅ **Automatic track/album ReplayGain** (album gain when a whole album plays in order) *(Research)*
 - [x] ✅ **ReplayGain 2.0 and R128 tags** (`R128_TRACK_GAIN` in Opus, -18 LUFS reference) *(Research)*
 - [ ] **On-device sonic analysis** (BPM, key, energy, similarity), check model licenses first *(Research)*

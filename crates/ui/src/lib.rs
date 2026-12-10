@@ -87,6 +87,9 @@ impl CoreContext {
         if let Some(gap) = settings.get("gapless") {
             engine.send(Cmd::SetGapless(gap != "0"));
         }
+        if settings.get("skip_silence").is_some_and(|v| v == "1") {
+            engine.send(Cmd::SetSkipSilence(true));
+        }
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
@@ -2471,6 +2474,7 @@ impl PlayerApp {
             let mut new_preamp: Option<f32> = None;
             let mut new_xfade_ms: Option<u32> = None;
             let mut new_gapless: Option<bool> = None;
+            let mut new_skip_silence: Option<bool> = None;
             let mut new_fade: Option<bool> = None;
             let mut new_step: Option<u64> = None;
             let mut new_resume: Option<bool> = None;
@@ -2557,6 +2561,10 @@ impl PlayerApp {
                 if ui.checkbox(&mut gap, "Gapless album playback").changed() {
                     new_gapless = Some(gap);
                 }
+                let mut quiet = status.skip_silence;
+                if ui.checkbox(&mut quiet, "Skip silence at the start and end of tracks").changed() {
+                    new_skip_silence = Some(quiet);
+                }
                 let mut fade = status.smooth_fade;
                 if ui.checkbox(&mut fade, "Smooth anti-click ramp on skip / resume").changed() {
                     new_fade = Some(fade);
@@ -2596,6 +2604,10 @@ impl PlayerApp {
             if let Some(c) = new_clip {
                 self.core.engine.send(Cmd::SetPreventClipping(c));
                 self.save_setting("prevent_clipping", if c { "1" } else { "0" });
+            }
+            if let Some(q) = new_skip_silence {
+                self.core.engine.send(Cmd::SetSkipSilence(q));
+                self.save_setting("skip_silence", if q { "1" } else { "0" });
             }
             if let Some(g) = new_gapless {
                 self.core.engine.send(Cmd::SetGapless(g));
