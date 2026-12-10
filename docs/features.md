@@ -227,7 +227,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 16. Android platform (Google changes, 2024–2026)
 - [x] ✅ **Predictive back breaks Back on Android 16+** (`onBackPressed` is never called at targetSdk 36): use `OnBackInvokedCallback` and forward Back to egui *(Google)*
-- [ ] **Android 17 background-audio hardening**: start playback only from a user action or with the foreground service running; test with `cmd audio set-enable-hardening throw` *(Google)*
+- [x] ✅ **Android 17 background-audio hardening**: start playback only from a user action or with the foreground service running; test with `cmd audio set-enable-hardening throw` *(Google)*
 - [x] ✅ **Start the foreground service before requesting audio focus** on every path (Android Auto starting playback in the background) *(Google)*
 - [x] ✅ **16 KB page size: check the GNU_RELRO alignment** in `build-apk.sh` and smoke-test the Pixel in 16 KB mode *(Google)*
 - [ ] **targetSdk 37 prep**: `ACCESS_LOCAL_NETWORK` permission for Kodi/Home Assistant; no `System.load` from writable paths *(Google)*

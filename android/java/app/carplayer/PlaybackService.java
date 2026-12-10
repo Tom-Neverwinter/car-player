@@ -240,6 +240,11 @@ public class PlaybackService extends MediaBrowserService {
         }
         // the engine idle before anything has played: leave foreground alone so Android 17 does not mute pending start
         if (state == PlaybackState.STATE_STOPPED && (was == PlaybackState.STATE_NONE || was == PlaybackState.STATE_STOPPED)) return;
+        if (state == PlaybackState.STATE_PAUSED && resumeOnGain && foreground) {
+            // a call or navigation prompt: keep the foreground service, or Android 17 silences the resume afterwards
+            getSystemService(NotificationManager.class).notify(1, n);
+            return;
+        }
         if (noisyOn) {
             try {
                 unregisterReceiver(noisy);
@@ -451,6 +456,7 @@ public class PlaybackService extends MediaBrowserService {
 
         @Override
         public void onPause() {
+            resumeOnGain = false; // paused by hand during a call: stay paused afterwards
             Native.cmd(Native.PAUSE, 0);
         }
 
