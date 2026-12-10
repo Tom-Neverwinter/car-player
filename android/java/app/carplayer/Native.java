@@ -32,4 +32,7 @@ final class Native {
     /** Android Back: true if the UI steps back itself, false if the activity should go to the background. */
     static native boolean back();
     static native String setting(String key);
+
+    /** The system delete dialog's answer: how many files went (0 = refused). */
+    static native void filesDeleted(int n);
 }

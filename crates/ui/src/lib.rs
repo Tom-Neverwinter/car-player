@@ -56,6 +56,10 @@ pub struct CoreContext {
     on_play_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Turns the platform's keep-screen-on window flag on or off (Android).
     screen_on_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
+    /// Asks the platform to delete these files (Android: the system's delete confirmation). None: delete directly.
+    delete_hook: Mutex<Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>>,
+    /// A message for the UI's toast from another thread (e.g. the result of a delete).
+    pub notice: Mutex<Option<String>>,
 }
 
 impl CoreContext {
@@ -143,6 +147,8 @@ impl CoreContext {
             sleep_gen: AtomicU64::new(0),
             on_play_hook: Mutex::new(None),
             screen_on_hook: Mutex::new(None),
+            delete_hook: Mutex::new(None),
+            notice: Mutex::new(None),
         });
 
         let saver_ctx = Arc::clone(&ctx);
@@ -282,6 +288,42 @@ impl CoreContext {
         };
         self.engine.send(Cmd::RestoreSession { paths: paths.0, index: paths.1, pos_ms });
         true
+    }
+
+    pub fn set_delete_hook(&self, hook: Arc<dyn Fn(Vec<String>) + Send + Sync>) {
+        *self.delete_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Whether deleting goes through the platform's own confirmation (so the app needn't ask first).
+    pub fn delete_confirmed_by_platform(&self) -> bool {
+        self.delete_hook.lock().unwrap().is_some()
+    }
+
+    /// Deletes music files: through the platform when it has a hook, else from disk. Then rescans.
+    pub fn delete_files(self: &Arc<Self>, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(h) = self.delete_hook.lock().unwrap().clone() {
+            return h(paths); // the result comes back through `files_deleted`
+        }
+        let gone: Vec<String> = paths.into_iter().filter(|p| std::fs::remove_file(p).is_ok()).collect();
+        self.files_deleted(gone.len());
+    }
+
+    /// The platform deleted `n` files (0: refused or failed).
+    pub fn files_deleted(self: &Arc<Self>, n: usize) {
+        *self.notice.lock().unwrap() = Some(match n {
+            0 => "Nothing was deleted".to_string(),
+            1 => "Deleted 1 file".to_string(),
+            n => format!("Deleted {n} files"),
+        });
+        if n > 0 {
+            self.trigger_scan();
+        }
+        if let Some(c) = self.ui_ctx.lock().unwrap().as_ref() {
+            c.request_repaint();
+        }
     }
 
     pub fn set_screen_on_hook(&self, hook: Arc<dyn Fn(bool) + Send + Sync>) {
@@ -672,6 +714,8 @@ pub struct PlayerApp {
     pl_dialog: Option<(PlDialog, String)>,
     /// Delete pressed once on this playlist: a second press deletes.
     pl_confirm_delete: Option<String>,
+    /// Files waiting for "Delete?" (platforms without their own confirmation).
+    confirm_delete: Option<Vec<String>>,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -810,6 +854,7 @@ impl PlayerApp {
             ab_a: None,
             pl_dialog: None,
             pl_confirm_delete: None,
+            confirm_delete: None,
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -1167,6 +1212,10 @@ impl PlayerApp {
 
     /// Jumps directly into a Library browse group (Album, Artist, Folder, or Genre) and scrolls to the playing song.
     fn open_group(&mut self, node_id: String, title: String) {
+        if let Some(path) = node_id.strip_prefix("delete\u{1f}") {
+            self.ask_delete(vec![path.to_string()]);
+            return;
+        }
         if let Some(song) = node_id.strip_prefix("newpl\u{1f}") {
             self.pl_dialog = Some((PlDialog::New(song.into()), String::new()));
             return;
@@ -1245,6 +1294,13 @@ impl PlayerApp {
                 *jump_out = Some((id.clone(), name.clone()));
                 ui.close();
             }
+            if let Some((mix, _)) = &links.mix
+                && let Some(path) = mix.strip_prefix("mix\u{1f}")
+                && ui.button("Delete file…").clicked()
+            {
+                *jump_out = Some((format!("delete\u{1f}{path}"), String::new()));
+                ui.close();
+            }
             if !links.add_to.is_empty() {
                 ui.menu_button("Add to playlist", |ui| {
                     for (id, name) in &links.add_to {
@@ -1256,6 +1312,50 @@ impl PlayerApp {
                 });
             }
         });
+    }
+
+    /// Deletes files: Android shows its own confirmation; elsewhere the app asks first.
+    fn ask_delete(&mut self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.core.delete_confirmed_by_platform() {
+            self.core.delete_files(paths);
+        } else {
+            self.confirm_delete = Some(paths);
+        }
+    }
+
+    fn draw_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(paths) = self.confirm_delete.take() else { return };
+        let mut done: Option<bool> = None;
+        let modal = egui::Modal::new(egui::Id::unique("delete_dialog")).show(ctx, |ui| {
+            ui.set_width(280.0);
+            let what = if paths.len() == 1 {
+                Path::new(&paths[0]).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                format!("{} files", paths.len())
+            };
+            ui.label(RichText::new(format!("Delete {what}?")).size(16.0).strong());
+            ui.label("This removes it from the device. It can't be undone.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+                if ui.button(RichText::new("Delete").color(Color32::from_rgb(230, 90, 90))).clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        if modal.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        match done {
+            None => self.confirm_delete = Some(paths),
+            Some(true) => self.core.delete_files(paths),
+            Some(false) => {}
+        }
     }
 
     /// New playlist / rename: a name box over the app.
@@ -2212,6 +2312,14 @@ impl PlayerApp {
             .strip_prefix("playlist\u{1f}")
             .filter(|pl| [".m3u", ".m3u8"].iter().any(|e| pl.to_ascii_lowercase().ends_with(e)))
             .map(str::to_string);
+        if (cur_node.starts_with("folder\u{1f}") || cur_node.starts_with("dir\u{1f}"))
+            && ui.button(RichText::new("Delete folder…").size(12.0).color(p.text_muted)).clicked()
+            && let Ok(lib) = self.core.open_lib()
+        {
+            // the folder's songs; the system deletes the files, the empty folder stays
+            let paths = lib.tracks(&cur_node).map(|t| t.into_iter().map(|t| t.0).collect()).unwrap_or_default();
+            self.ask_delete(paths);
+        }
         if let Some(pl) = &edit_pl {
             ui.horizontal(|ui| {
                 if ui.button("Rename").clicked() {
@@ -2342,6 +2450,7 @@ impl PlayerApp {
         let mut delete_bookmark: Option<i64> = None;
         // playlist edit: (row, -1 up / +1 down / 0 remove)
         let mut pl_edit: Option<(usize, i32)> = None;
+        let mut delete_path: Option<String> = None;
         let mut first_visible_idx: usize = 0;
 
         let list_rect = Rect::from_min_size(outer_rect.min, Vec2::new(list_w, outer_rect.height()));
@@ -2446,6 +2555,14 @@ impl PlayerApp {
                         }
                     }
 
+                    if cur_node == "duplicates" && !item_path.is_empty() {
+                        row_resp.context_menu(|ui| {
+                            if ui.button("Delete this copy…").clicked() {
+                                delete_path = Some(item_path.to_string());
+                                ui.close();
+                            }
+                        });
+                    }
                     if edit_pl.is_some() {
                         row_resp.context_menu(|ui| {
                             for (label, d) in [("Move up", -1), ("Move down", 1), ("Remove from playlist", 0)] {
@@ -2457,6 +2574,7 @@ impl PlayerApp {
                         });
                     }
                     let held_on_action = edit_pl.is_none()
+                        && cur_node != "duplicates"
                         && (row_resp.long_touched() || row_resp.secondary_clicked())
                         && ui.ctx().input(|i| i.pointer.interact_pos()).is_some_and(|pt| action_rect.contains(pt));
                     let bookmark_id = item.id.strip_prefix("bm\u{1f}").and_then(|n| n.parse::<i64>().ok());
@@ -2609,6 +2727,9 @@ impl PlayerApp {
                 }
                 self.core.bump_rev();
             }
+        }
+        if let Some(path) = delete_path {
+            self.ask_delete(vec![path]);
         }
         if let Some(id) = delete_bookmark
             && let Ok(lib) = self.core.open_lib()
@@ -3960,6 +4081,10 @@ impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         fonts::install(&ctx);
+        let notice = self.core.notice.lock().unwrap().take();
+        if let Some(msg) = notice {
+            self.show_toast(msg, None);
+        }
         self.sync_theme(&ctx);
 
         self.core.ui_ctx.lock().unwrap().get_or_insert_with(|| ctx.clone());
@@ -4007,6 +4132,7 @@ impl eframe::App for PlayerApp {
                 self.draw_bottom_nav(ui);
             });
         self.draw_playlist_dialog(&ctx);
+        self.draw_delete_dialog(&ctx);
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 4)))

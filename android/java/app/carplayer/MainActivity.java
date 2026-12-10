@@ -2,7 +2,10 @@ package app.carplayer;
 
 import android.Manifest;
 import android.app.NativeActivity;
+import android.content.ContentUris;
 import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.os.Bundle;
@@ -13,6 +16,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 
 /** Hosts the Rust egui/eframe phone UI (including the Antigravity snow effect) via NativeActivity while ensuring
  *  runtime media/notification permissions, live WindowInsets safe-area reporting, auto-hiding bottom soft navigation
@@ -27,6 +31,44 @@ public class MainActivity extends NativeActivity {
     private Intent pendingSearch;
 
     private static volatile WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
+
+    private static final int REQ_DELETE = 41;
+    /** How many files the open delete dialog covers. */
+    private int pendingDeleteCount;
+
+    /**
+     * Called from Rust (any thread): deletes music files through the system's own confirmation dialog, which an app
+     * needs for files it didn't create. Paths are joined by newlines. Answers with Native.filesDeleted.
+     */
+    public void requestDelete(String joined) {
+        runOnUiThread(() -> {
+            Uri coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            ArrayList<Uri> uris = new ArrayList<>();
+            for (String p : joined.split("\n")) {
+                try (Cursor c = getContentResolver().query(coll, new String[] {MediaStore.Audio.Media._ID},
+                        MediaStore.Audio.Media.DATA + "=?", new String[] {p}, null)) {
+                    if (c != null && c.moveToFirst()) uris.add(ContentUris.withAppendedId(coll, c.getLong(0)));
+                }
+            }
+            if (uris.isEmpty()) {
+                Native.filesDeleted(0);
+                return;
+            }
+            try {
+                pendingDeleteCount = uris.size();
+                startIntentSenderForResult(MediaStore.createDeleteRequest(getContentResolver(), uris).getIntentSender(),
+                        REQ_DELETE, null, 0, 0, 0);
+            } catch (Exception e) {
+                Native.filesDeleted(0);
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int req, int result, Intent data) {
+        super.onActivityResult(req, result, data);
+        if (req == REQ_DELETE) Native.filesDeleted(result == RESULT_OK ? pendingDeleteCount : 0);
+    }
 
     @Override
     protected void onCreate(Bundle b) {

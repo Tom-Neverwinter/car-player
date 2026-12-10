@@ -274,6 +274,12 @@ mod jni_glue {
         .resolve::<ThrowRuntimeExAndDefault>()
     }
 
+    /// `void filesDeleted(int n)`: the system delete dialog's answer.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_filesDeleted<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, n: jni::sys::jint) {
+        core().files_deleted(n.max(0) as usize);
+    }
+
     /// `boolean back()`: Android Back; true if the UI steps back, false if the activity should go to the background.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_back<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) -> jboolean {
@@ -292,6 +298,22 @@ mod jni_glue {
             use android_activity::WindowManagerFlags as F;
             let (add, remove) = if on { (F::KEEP_SCREEN_ON, F::empty()) } else { (F::empty(), F::KEEP_SCREEN_ON) };
             window.set_window_flags(add, remove);
+        }));
+        // deleting goes through MainActivity.requestDelete (the system's confirmation for files the app didn't create)
+        let (vm_ptr, act_ptr) = (app.vm_as_ptr() as usize, app.activity_as_ptr() as usize);
+        ctx.set_delete_hook(Arc::new(move |paths: Vec<String>| {
+            // SAFETY: the VM and the activity's global ref live as long as the process / NativeActivity
+            let vm = unsafe { jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) };
+            let res = vm.attach_current_thread(|env| -> Result<(), Error> {
+                let act = unsafe { JObject::from_raw(env, act_ptr as jni::sys::jobject) };
+                let s = env.new_string(paths.join("\n"))?;
+                env.call_method(&act, jni::jni_str!("requestDelete"), jni::jni_sig!("(Ljava/lang/String;)V"), &[jni::objects::JValue::Object(&s)])?;
+                Ok(())
+            });
+            if let Err(e) = res {
+                log(&format!("delete request failed: {e}"));
+                core().files_deleted(0);
+            }
         }));
         log("starting egui NativeActivity UI");
         let options = eframe::NativeOptions {
