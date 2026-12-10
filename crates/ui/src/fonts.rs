@@ -60,3 +60,38 @@ mod tests {
         assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, "Hello")));
     }
 }
+
+/// Text fonts to choose from: a name and the files to try (phone first, then Windows, then Linux).
+pub const CHOICES: &[(&str, &[&str])] = &[
+    ("Clean", &["/system/fonts/Roboto-Regular.ttf", "C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]),
+    ("Serif", &["/system/fonts/NotoSerif-Regular.ttf", "C:/Windows/Fonts/georgia.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"]),
+    ("Mono", &["/system/fonts/DroidSansMono.ttf", "C:/Windows/Fonts/consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"]),
+    ("Rounded", &["/system/fonts/ComingSoon.ttf", "C:/Windows/Fonts/comic.ttf"]),
+    ("Narrow", &["/system/fonts/CarroisGothicSC-Regular.ttf", "C:/Windows/Fonts/bahnschrift.ttf"]),
+];
+
+/// The file for a font choice on this device, if it has one.
+pub fn choice_path(name: &str) -> Option<&'static str> {
+    CHOICES.iter().find(|c| c.0 == name)?.1.iter().copied().find(|p| std::path::Path::new(p).exists())
+}
+
+/// Makes the chosen font (by [`CHOICES`] name; "" = egui's own) the main text font. The fallback fonts stay.
+pub fn set_main(ctx: &egui::Context, name: &str) {
+    let mut defs = egui::FontDefinitions::default();
+    if let Some(bytes) = choice_path(name).and_then(|p| std::fs::read(p).ok()) {
+        defs.font_data.insert("main".into(), Arc::new(FontData::from_owned(bytes)));
+        defs.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "main".into());
+    }
+    ctx.set_fonts(defs);
+}
+
+#[cfg(test)]
+#[test]
+fn chosen_font_becomes_the_first_proportional_font() {
+    let Some(name) = CHOICES.iter().map(|c| c.0).find(|n| choice_path(n).is_some()) else { return };
+    let ctx = egui::Context::default();
+    set_main(&ctx, name);
+    ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    let first = ctx.fonts(|f| f.definitions().families[&egui::FontFamily::Proportional][0].clone());
+    assert_eq!(first, "main");
+}

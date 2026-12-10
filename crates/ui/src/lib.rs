@@ -910,6 +910,9 @@ pub struct PlayerApp {
     active_saved_queue: Option<String>,
     /// Spoken "Title, by Artist" on each new song, and spoken 👍/👎 results (PlaybackService reads these settings).
     speak_track: bool,
+    /// Main text font (a fonts::CHOICES name, "" = built-in) and the one last applied.
+    font_choice: String,
+    applied_font: Option<String>,
     speak_rating: bool,
     saved_queue_name: String,
     shown_theme: AppTheme,
@@ -1066,6 +1069,8 @@ impl PlayerApp {
             pause_fade_ms: cfg.get("pause_fade_ms").and_then(|v| v.parse().ok()).unwrap_or(150),
             active_saved_queue: None,
             speak_track: cfg.get("speak_track").is_some_and(|v| v == "1"),
+            font_choice: cfg.get("font").cloned().unwrap_or_default(),
+            applied_font: None,
             speak_rating: cfg.get("speak_rating").is_some_and(|v| v == "1"),
             saved_queue_name: String::new(),
             notif_buttons: match cfg.get("notif_buttons").map(String::as_str) {
@@ -3639,6 +3644,17 @@ impl PlayerApp {
                         self.save_setting("show_format", if f { "1" } else { "0" });
                     }
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Text font:").size(13.0).color(p.text_secondary));
+                    let choices = std::iter::once("").chain(fonts::CHOICES.iter().map(|c| c.0).filter(|n| fonts::choice_path(n).is_some()));
+                    for name in choices.collect::<Vec<_>>() {
+                        let label = if name.is_empty() { "Standard" } else { name };
+                        if ui.selectable_label(self.font_choice == name, label).clicked() {
+                            self.font_choice = name.to_string();
+                            self.save_setting("font", name);
+                        }
+                    }
+                });
                 if ui.checkbox(&mut self.art_background, "Blurred cover behind Now Playing").changed() {
                     let v = if self.art_background { "1" } else { "0" };
                     self.save_setting("art_background", v);
@@ -4944,6 +4960,10 @@ impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         fonts::install(&ctx);
+        if self.applied_font.as_deref() != Some(self.font_choice.as_str()) {
+            fonts::set_main(&ctx, &self.font_choice);
+            self.applied_font = Some(self.font_choice.clone());
+        }
         let notice = self.core.notice.lock().unwrap().take();
         if let Some(msg) = notice {
             self.show_toast(msg, None);
