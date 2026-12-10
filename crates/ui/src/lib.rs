@@ -199,10 +199,8 @@ impl CoreContext {
                 }
             }
             let due = st.path != path || st.state != state || (st.state == State::Playing && saved_at.elapsed() >= Duration::from_secs(10));
-            if st.state != state
-                && let Some(c) = self.ui_ctx.lock().unwrap().as_ref()
-            {
-                c.request_repaint(); // e.g. keep-screen-on "while playing" follows a pause from the notification
+            if st.state != state {
+                self.repaint(); // e.g. keep-screen-on "while playing" follows a pause from the notification
             }
             if st.path.is_empty() || !due {
                 continue;
@@ -321,7 +319,14 @@ impl CoreContext {
     /// Shows `text` as a toast (from any thread).
     pub fn notify(&self, text: impl Into<String>) {
         *self.notice.lock().unwrap() = Some(text.into());
-        if let Some(c) = self.ui_ctx.lock().unwrap().as_ref() {
+        self.repaint();
+    }
+
+    /// Asks the UI to redraw, from any thread. The context is cloned out first: holding `ui_ctx` while egui takes
+    /// its own lock deadlocked against the UI thread, which takes `ui_ctx` during a frame.
+    fn repaint(&self) {
+        let c = self.ui_ctx.lock().unwrap().clone();
+        if let Some(c) = c {
             c.request_repaint();
         }
     }
@@ -430,9 +435,7 @@ impl CoreContext {
                 && lib.hash_duplicates() > 0
             {
                 me.bump_rev();
-                if let Some(c) = me.ui_ctx.lock().unwrap().as_ref() {
-                    c.request_repaint();
-                }
+                me.repaint();
             }
         });
     }
@@ -524,9 +527,7 @@ impl CoreContext {
             return false;
         }
         self.back_pending.store(true, Ordering::Relaxed);
-        if let Some(c) = self.ui_ctx.lock().unwrap().as_ref() {
-            c.request_repaint();
-        }
+        self.repaint();
         true
     }
 

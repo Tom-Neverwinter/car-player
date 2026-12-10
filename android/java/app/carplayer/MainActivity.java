@@ -45,6 +45,14 @@ public class MainActivity extends NativeActivity {
      * Called from Rust (any thread): deletes music files through the system's own confirmation dialog, which an app
      * needs for files it didn't create. Paths are joined by newlines. Answers with Native.filesDeleted.
      */
+    /** Called from native code: "1" keeps the screen on, anything else lets it sleep. */
+    public void keepScreenOn(String on) {
+        runOnUiThread(() -> {
+            if ("1".equals(on)) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
+    }
+
     public void requestDelete(String joined) {
         runOnUiThread(() -> {
             Uri coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;

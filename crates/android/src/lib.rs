@@ -339,13 +339,6 @@ mod jni_glue {
             .internal_data_path()
             .unwrap_or_else(|| PathBuf::from("/data/user/0/app.carplayer/files"));
         let ctx = Arc::clone(ensure_core(data_dir, PathBuf::from("/storage/emulated/0/Music")));
-        let window = app.clone();
-        ctx.set_screen_on_hook(Arc::new(move |on| {
-            use android_activity::WindowManagerFlags as F;
-            let (add, remove) = if on { (F::KEEP_SCREEN_ON, F::empty()) } else { (F::empty(), F::KEEP_SCREEN_ON) };
-            window.set_window_flags(add, remove);
-        }));
-        // deleting goes through MainActivity.requestDelete (the system's confirmation for files the app didn't create)
         let (vm_ptr, act_ptr) = (app.vm_as_ptr() as usize, app.activity_as_ptr() as usize);
         // calls `void <method>(String)` on MainActivity
         let call = move |method: &'static str, arg: String| -> Result<(), Error> {
@@ -359,6 +352,13 @@ mod jni_glue {
                 Ok(())
             })
         };
+        // through Java: android-activity's set_window_flags hung the UI (2026-12, android-activity 0.6.1)
+        ctx.set_screen_on_hook(Arc::new(move |on| {
+            if let Err(e) = call("keepScreenOn", if on { "1" } else { "0" }.to_string()) {
+                log(&format!("keep screen on failed: {e}"));
+            }
+        }));
+        // deleting goes through MainActivity.requestDelete (the system's confirmation for files the app didn't create)
         ctx.set_delete_hook(Arc::new(move |paths: Vec<String>| {
             if let Err(e) = call("requestDelete", paths.join("\n")) {
                 log(&format!("delete request failed: {e}"));
