@@ -2261,9 +2261,20 @@ impl PlayerApp {
                     ui.vertical_centered(|ui| {
                         for (i, line) in ly.lines.iter().enumerate() {
                             let now = cur == Some(i);
-                            let text = RichText::new(&line.text).size(if now { 16.5 } else { 14.0 });
-                            let text = if now { text.color(p.primary).strong() } else { text.color(p.text_secondary) };
-                            let r = ui.add(egui::Label::new(text).wrap());
+                            let r = if let Some(sung) = ly.sung_len(i, pos).filter(|_| now) {
+                                // word-synced: the words sung so far in the accent, the rest dimmed
+                                let mut job = egui::text::LayoutJob::default();
+                                let font = FontId::proportional(16.5);
+                                let (done, todo) = line.text.split_at(sung.min(line.text.len()));
+                                job.append(done, 0.0, egui::TextFormat::simple(font.clone(), p.primary));
+                                job.append(todo, 0.0, egui::TextFormat::simple(font, p.text_secondary));
+                                job.halign = Align::Center;
+                                ui.add(egui::Label::new(job).wrap())
+                            } else {
+                                let text = RichText::new(&line.text).size(if now { 16.5 } else { 14.0 });
+                                let text = if now { text.color(p.primary).strong() } else { text.color(p.text_secondary) };
+                                ui.add(egui::Label::new(text).wrap())
+                            };
                             if now && jump {
                                 r.scroll_to_me(Some(Align::Center));
                             }
@@ -2272,7 +2283,8 @@ impl PlayerApp {
                 });
                 self.lyrics_line = cur;
                 if ly.synced && status.state == State::Playing {
-                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                    let words = cur.is_some_and(|i| !ly.lines[i].words.is_empty());
+                    ui.ctx().request_repaint_after(Duration::from_millis(if words { 100 } else { 250 }));
                 }
             } else {
                 draw_cover_art(ui, art_rect, self.art.as_ref(), &p, ice, self.corner(10.0));
