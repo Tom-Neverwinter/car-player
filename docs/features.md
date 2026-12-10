@@ -262,7 +262,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Waveform seekbar** *(Research)* · UI
 - [ ] **Crossfeed** for headphones *(Research)*
 - [ ] **Per-track volume/speed/EQ offsets** *(Research)*
-- [ ] **Repeat a track N times**, sleep timer by track count *(Research)*
+- [x] ✅ **Repeat a track N times**, sleep timer by track count *(Research)*
 - [ ] **Pause at zero volume** *(Research)*
 - [ ] **Duplicate track detection** *(Research)*
 - [ ] **Inbox for newly added files** (MusicBee style) *(Research)*

@@ -568,6 +568,29 @@ fn engine_repeat_n_times_then_moves_on() {
 
 #[test]
 #[ignore = "needs an audio output device; run with --ignored"]
+fn engine_sleep_timer_after_two_songs() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac"), fx("c-48k.mp3")], 0));
+    e.send(Cmd::StopAfterSongs(2));
+    let mut seq = 0;
+    let mut seen = Vec::new();
+    loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled");
+        seq = s.seq;
+        if seen.last() != Some(&s.index) && s.state == State::Playing {
+            seen.push(s.index);
+        }
+        if s.state == State::Stopped && !seen.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(seen, [0, 1], "stopped after two songs");
+    assert_eq!(e.status().stop_after_songs, 0);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
 fn engine_ab_loop_keeps_playing_between_a_and_b() {
     let e = Engine::new();
     e.send(Cmd::Queue(vec![fx("a-44k.flac")], 0)); // 1 s: it would end well inside the wait below

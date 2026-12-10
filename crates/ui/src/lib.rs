@@ -2774,7 +2774,7 @@ impl PlayerApp {
                     ui.label(RichText::new("Sleep timer:").size(13.0).color(p.text_secondary));
                     let left = self.core.sleep_remaining();
                     let end_of_track = status.stop_after_current;
-                    if ui.selectable_label(left.is_none() && !end_of_track, "Off").clicked() {
+                    if ui.selectable_label(left.is_none() && !end_of_track && status.stop_after_songs == 0, "Off").clicked() {
                         self.core.set_sleep_timer(None);
                         self.core.engine.send(Cmd::StopAfterCurrent(false));
                     }
@@ -2784,9 +2784,20 @@ impl PlayerApp {
                             self.core.set_sleep_timer(Some(Duration::from_secs(min * 60)));
                         }
                     }
+                    let end_of_track = end_of_track && status.stop_after_songs == 0;
                     if ui.selectable_label(end_of_track, "End of track").clicked() {
                         self.core.set_sleep_timer(None);
                         self.core.engine.send(Cmd::StopAfterCurrent(true));
+                    }
+                    for n in [2u32, 3, 5] {
+                        if ui.button(format!("{n} songs")).clicked() {
+                            self.core.set_sleep_timer(None);
+                            self.core.engine.send(Cmd::StopAfterSongs(n));
+                        }
+                    }
+                    if status.stop_after_songs > 0 {
+                        let n = status.stop_after_songs + 1;
+                        ui.label(RichText::new(format!("stops after {n} more songs")).size(13.0).color(p.primary));
                     }
                     if let Some(left) = left {
                         if ui.button("+5m").clicked() {

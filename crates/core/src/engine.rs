@@ -121,6 +121,8 @@ pub struct Status {
     pub has_previous: bool,
     /// Times the current song will still play again before the queue moves on.
     pub repeat_left: u32,
+    /// Sleep timer by songs: how many more songs start before it stops (0 = off).
+    pub stop_after_songs: u32,
     /// A–B loop on the current song, ms.
     pub ab_loop: Option<(u64, u64)>,
     pub gapless: bool,
@@ -183,6 +185,8 @@ pub enum Cmd {
     SetSkipSilence(bool),
     /// Stop when the current track ends (sleep timer); cleared by the stop.
     StopAfterCurrent(bool),
+    /// Sleep timer by songs: stop after this song and n-1 more (0 cancels).
+    StopAfterSongs(u32),
     SetSmoothFade(bool),
     SetCrossfadeMs(u32),
     /// Load a saved queue and position without auto-starting audio playback (`Paused` / ready state).
@@ -235,6 +239,7 @@ impl Default for Shared {
                 queue_ended: 0,
                 has_previous: false,
                 repeat_left: 0,
+                stop_after_songs: 0,
                 ab_loop: None,
                 gapless: true,
                 skip_silence: false,
@@ -494,6 +499,7 @@ struct Run {
     /// The queue before the last replace: paths, index, position, album gain.
     previous: Option<(Vec<PathBuf>, usize, u64, bool)>,
     repeat_left: u32,
+    stop_after_songs: u32,
     /// A–B loop: the song it was set on, A and B in ms.
     ab: Option<(String, u64, u64)>,
     gapless: bool,
@@ -546,6 +552,7 @@ impl Run {
             gap_ms: 0,
             previous: None,
             repeat_left: 0,
+            stop_after_songs: 0,
             ab: None,
             gapless: true,
             skip_silence: false,
@@ -592,6 +599,7 @@ impl Run {
         s.gap_ms = self.gap_ms;
         s.has_previous = self.previous.is_some();
         s.repeat_left = self.repeat_left;
+        s.stop_after_songs = self.stop_after_songs;
         s.ab_loop = self.ab.as_ref().map(|a| (a.1, a.2));
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
@@ -875,8 +883,14 @@ impl Run {
                 self.refresh_cur_gain();
                 self.sync_settings_status();
             }
+            Cmd::StopAfterSongs(n) => {
+                self.stop_after_current = n == 1;
+                self.stop_after_songs = n.saturating_sub(1);
+                self.sync_settings_status();
+            }
             Cmd::StopAfterCurrent(on) => {
                 self.stop_after_current = on;
+                self.stop_after_songs = 0;
                 self.sync_settings_status();
             }
             Cmd::SetSkipSilence(on) => {
@@ -1000,6 +1014,15 @@ impl Run {
             Repeat::One => Some(after.min(self.queue.len() - 1)),
             Repeat::All => Some((after + 1) % self.queue.len()),
             Repeat::Off => (after + 1 < self.queue.len()).then_some(after + 1),
+        }
+    }
+
+    /// A new song started on its own: the song-count sleep timer counts it, and stops after the last one.
+    fn song_started(&mut self) {
+        if self.stop_after_songs > 0 {
+            self.stop_after_songs -= 1;
+            self.stop_after_current = self.stop_after_songs == 0;
+            self.sync_settings_status();
         }
     }
 
@@ -1168,6 +1191,7 @@ impl Run {
             let t = self.next.pop_front().unwrap();
             self.index = t.index;
             self.publish(t, String::new());
+            self.song_started();
         }
         let (mut buffered, ahead) = (self.buffered(), self.ahead());
         let xfade_cap = self.xfade_samples();
@@ -1242,6 +1266,7 @@ impl Run {
             if let Some(next_i) = self.next_auto_index(self.dec_index) {
                 self.used_repeat(next_i);
                 self.start(next_i);
+                self.song_started();
             } else {
                 let ran_out = !self.stop_after_current;
                 self.stop(String::new());
@@ -1493,6 +1518,7 @@ impl Run {
         log(&format!("stop {err}"));
         self.resume_at = None;
         self.stop_after_current = false; // the sleep timer's "end of track" is used up
+        self.stop_after_songs = 0;
         (self.out, self.dec, self.resamp) = (None, None, None);
         self.hold.clear();
         self.next.clear();
@@ -1504,6 +1530,7 @@ impl Run {
         let mut s = self.sh.status.lock().unwrap();
         s.state = State::Stopped;
         s.stop_after_current = false;
+        s.stop_after_songs = 0;
         s.index = self.index;
         s.queue_len = self.queue.len();
         if !err.is_empty() {
@@ -1537,6 +1564,7 @@ impl Run {
         s.gap_ms = self.gap_ms;
         s.has_previous = self.previous.is_some();
         s.repeat_left = self.repeat_left;
+        s.stop_after_songs = self.stop_after_songs;
         s.ab_loop = self.ab.as_ref().map(|a| (a.1, a.2));
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
