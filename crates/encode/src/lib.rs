@@ -199,9 +199,49 @@ pub fn encode_pcm_with_progress(
 // Shared DSP Helpers: Sample Quantization, Catmull-Rom Resampler & ID3v2.3 Writer
 // =============================================================================
 
+thread_local! {
+    static DITHER_RNG: std::cell::Cell<u32> = const { std::cell::Cell::new(0x9E37_79B9) };
+}
+
+/// TPDF dither: the sum of two uniform ±0.5 LSB values, so the rounding error becomes plain noise instead of
+/// distortion that follows the music (heard on fades and quiet passages).
+#[inline]
+fn tpdf_lsb() -> f32 {
+    DITHER_RNG.with(|c| {
+        let mut x = c.get();
+        let mut next = || {
+            // xorshift32
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32 - 0.5
+        };
+        let v = next() + next();
+        c.set(x);
+        v
+    })
+}
+
+/// Float to 16-bit with TPDF dither; digital silence stays silent.
 #[inline]
 fn f32_to_i16(s: f32) -> i16 {
-    (s.clamp(-1.0, 1.0) * 32_767.0).round() as i16
+    if s == 0.0 {
+        return 0;
+    }
+    (s.clamp(-1.0, 1.0) * 32_767.0 + tpdf_lsb()).round().clamp(-32_768.0, 32_767.0) as i16
+}
+
+#[cfg(test)]
+#[test]
+fn dither_turns_a_sub_lsb_tone_into_noise_not_silence() {
+    // a sine smaller than one 16-bit step: without dither it rounds to all zeros and is lost
+    let tiny: Vec<i16> = (0..48_000).map(|i| f32_to_i16((i as f32 * 0.01).sin() * 0.4 / 32_767.0)).collect();
+    assert!(tiny.iter().any(|&v| v != 0));
+    assert!(tiny.iter().all(|&v| v.abs() <= 2), "only ±1–2 LSB of noise");
+    let mean = tiny.iter().map(|&v| v as f64).sum::<f64>() / tiny.len() as f64;
+    assert!(mean.abs() < 0.05, "unbiased: {mean}");
+    assert_eq!(f32_to_i16(0.0), 0);
+    assert_eq!(f32_to_i16(1.0), 32_767);
 }
 
 #[inline]

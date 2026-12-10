@@ -48,7 +48,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Ignore audio focus / no ducking** options *(PA)*
 - [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*
 - [ ] **High-quality resampler** (SoX-class) instead of Android's *(PA)*
-- [ ] **Dither / noise shaping** when reducing bit depth *(PA)*
+- [x] ✅ **Dither / noise shaping** when reducing bit depth *(PA)*
 - [ ] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*
 - [x] ✅ **Surround downmix** (5.1 → stereo; today only front L/R plays) *(New)*
 
