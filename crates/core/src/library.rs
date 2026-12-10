@@ -418,6 +418,7 @@ impl Library {
                  CREATE TABLE IF NOT EXISTS lyrics_edit(path TEXT PRIMARY KEY, text TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS loudness_checked(path TEXT PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS art_override(folder TEXT PRIMARY KEY, image TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS lastfm_tags(path TEXT PRIMARY KEY, tags TEXT NOT NULL, holiday INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS lastfm_outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, artist TEXT NOT NULL,
                     title TEXT NOT NULL, album TEXT NOT NULL, at INTEGER NOT NULL, dur INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS saved_queues(name TEXT PRIMARY KEY, paths TEXT NOT NULL, idx INTEGER NOT NULL,
@@ -673,8 +674,38 @@ impl Library {
             }
             tx.commit().map_err(e)?;
         }
+        if changed > 0 {
+            // a rescanned song keeps what its Last.fm tags said
+            self.db
+                .execute("UPDATE tracks SET auto_holiday = 1 WHERE auto_holiday = 0 AND path IN (SELECT path FROM lastfm_tags WHERE holiday = 1)", [])
+                .map_err(e)?;
+        }
 
         Ok(changed)
+    }
+
+    /// Songs whose Last.fm tags haven't been fetched yet: (path, artist, title).
+    pub fn lastfm_tags_todo(&self) -> Vec<(String, String, String)> {
+        let sql = format!("SELECT t.path, {WHO}, t.title FROM tracks t WHERE t.title != '' AND {WHO} != '' AND t.path NOT IN (SELECT path FROM lastfm_tags) ORDER BY t.path");
+        let Ok(mut q) = self.db.prepare(&sql) else { return Vec::new() };
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Keeps a song's Last.fm tags (most-used first); if the top five call it a holiday song, it becomes one.
+    pub fn save_lastfm_tags(&self, path: &str, tags: &[String]) -> Result<bool, String> {
+        const HOLIDAY: [&str; 6] = ["christmas", "xmas", "holiday", "navidad", "weihnacht", "noel"];
+        let hol = tags.iter().take(5).any(|t| {
+            let t = t.to_lowercase();
+            HOLIDAY.iter().any(|h| t.contains(h))
+        });
+        let e = |e: rusqlite::Error| e.to_string();
+        self.db
+            .execute("INSERT OR REPLACE INTO lastfm_tags(path, tags, holiday) VALUES(?1, ?2, ?3)", params![path, tags.join(";"), i64::from(hol)])
+            .map_err(e)?;
+        if hol {
+            self.db.execute("UPDATE tracks SET auto_holiday = 1 WHERE path = ?1", [path]).map_err(e)?;
+        }
+        Ok(hol)
     }
 
     /// Forces a full tag & duration rebuild of every playable file under `root`.

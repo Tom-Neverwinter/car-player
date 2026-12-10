@@ -95,6 +95,33 @@ pub fn love(base: &str, c: &Creds, artist: &str, title: &str, on: bool) -> Resul
     call(base, vec![p("method", method), p("artist", artist), p("track", title), p("api_key", &c.key), p("sk", &c.session)], &c.secret).map(|_| ())
 }
 
+/// A song's top tags on Last.fm, most-used first (only the API key is needed).
+pub fn top_tags(base: &str, key: &str, artist: &str, title: &str) -> Result<Vec<String>, String> {
+    let mut res = crate::net::agent()
+        .get(base)
+        .query_pairs([("method", "track.gettoptags"), ("artist", artist), ("track", title), ("autocorrect", "1"), ("api_key", key), ("format", "json")])
+        .call()
+        .map_err(|e| crate::net::error_text(&e))?;
+    let body = res.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| crate::net::error_text(&e))?;
+    if body.contains("\"error\"") {
+        // "Track not found" is an answer, not a failure: no tags
+        return if body.contains("\"error\":6") { Ok(Vec::new()) } else { Err(json_str(&body, "message").unwrap_or_else(|| "error".into())) };
+    }
+    Ok(tag_names(&body))
+}
+
+/// Every tag's "name" in a gettoptags answer, in order (the track's own name sits under "@attr" as "track").
+fn tag_names(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(i) = rest.find("\"name\":\"") {
+        let Some(v) = json_str(&rest[i..], "name") else { break };
+        out.push(v);
+        rest = &rest[i + 8..];
+    }
+    out
+}
+
 /// A string value from a small JSON answer (`"key":"value"`), with the usual escapes undone.
 fn json_str(body: &str, key: &str) -> Option<String> {
     let start = body.find(&format!("\"{key}\":\""))? + key.len() + 4;
@@ -127,6 +154,12 @@ mod tests {
     fn signs_like_last_fm() {
         let params = vec![p("username", "user"), p("method", "auth.getMobileSession"), p("password", "pw"), p("api_key", "K"), p("format", "json")];
         assert_eq!(sign(&params, "SECRET"), "ffdd1057e0c1901e55d8b1c7594a53f6");
+    }
+
+    #[test]
+    fn reads_tag_names_in_order() {
+        let body = r#"{"toptags":{"tag":[{"count":100,"name":"christmas","url":"u"},{"count":40,"name":"pop","url":"v"}],"@attr":{"artist":"A","track":"T"}}}"#;
+        assert_eq!(tag_names(body), ["christmas", "pop"]);
     }
 
     #[test]

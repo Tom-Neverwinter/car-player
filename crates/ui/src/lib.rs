@@ -920,6 +920,45 @@ impl CoreContext {
         }
     }
 
+    /// Fetches every song's Last.fm tags (a few a second, as Last.fm asks) and marks holiday songs; notes when done.
+    pub fn lastfm_tag_scan(self: &Arc<Self>) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return self.notify("Already checking Last.fm tags");
+        }
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name("lastfm-tags".into()).spawn(move || {
+            let msg = match me.open_lib() {
+                Err(e) => e,
+                Ok(lib) => {
+                    let key = lib.get_setting("lastfm_key").unwrap_or_default();
+                    let (mut done, mut holiday, mut err) = (0, 0, String::new());
+                    for (path, artist, title) in lib.lastfm_tags_todo() {
+                        match player_core::lastfm::top_tags(player_core::lastfm::API, &key, &artist, &title) {
+                            Ok(tags) => {
+                                holiday += usize::from(lib.save_lastfm_tags(&path, &tags).unwrap_or(false));
+                                done += 1;
+                            }
+                            Err(e) => {
+                                err = e;
+                                break;
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    me.bump_rev();
+                    let tail = if err.is_empty() { String::new() } else { format!(" (stopped: {err}; run it again to go on)") };
+                    format!("Checked {done} songs' Last.fm tags, {holiday} more holiday songs{tail}")
+                }
+            };
+            BUSY.store(false, Ordering::Release);
+            me.notify(msg);
+        });
+        if spawned.is_err() {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+
     /// Logs in to Last.fm once with the user's own API key and secret; keeps the session key, not the password.
     pub fn lastfm_connect(self: &Arc<Self>, key: String, secret: String, user: String, password: String) {
         let me = Arc::clone(self);
@@ -5424,6 +5463,13 @@ impl PlayerApp {
                     if waiting > 0 || !status.is_empty() {
                         let s = if status.is_empty() { String::new() } else { format!(" · last try: {status}") };
                         ui.label(RichText::new(format!("{waiting} waiting to send{s}")).size(12.0).color(p.text_muted));
+                    }
+                    if ui
+                        .small_button("Find holiday songs from Last.fm tags")
+                        .on_hover_text("Looks up each song's top tags once (a few a second) and marks ones tagged Christmas or holiday")
+                        .clicked()
+                    {
+                        self.core.lastfm_tag_scan();
                     }
                     ui.horizontal(|ui| {
                         if waiting > 0 && ui.small_button("Send now").clicked() {

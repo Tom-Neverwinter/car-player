@@ -2082,3 +2082,35 @@ fn lastfm_outbox_queues_counted_plays_and_loves() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn lastfm_holiday_tags_mark_a_song_and_survive_a_rescan() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-lfmtags-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm: Vec<f32> = (0..8_000).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+    let song = m.join("s.flac");
+    let tags = Tags { title: "Last Christmas Eve Party".into(), artist: "Band".into(), genre: "Pop".into(), ..Tags::default() };
+    let tags = Tags { title: "Snow Party".into(), ..tags };
+    encode_pcm(&pcm, 8_000, &tags, &song, EncodeFormat::Flac).unwrap();
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let p = song.to_string_lossy().into_owned();
+    assert_eq!(lib.lastfm_tags_todo().len(), 1);
+    assert!(!lib.track_stats(&p).unwrap().is_holiday);
+    assert!(lib.save_lastfm_tags(&p, &["pop".into(), "Christmas".into()]).unwrap());
+    assert!(lib.track_stats(&p).unwrap().is_holiday);
+    assert!(lib.lastfm_tags_todo().is_empty());
+    // the file changes and is rescanned: still a holiday song
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    encode_pcm(&pcm, 8_000, &Tags { title: "Snow Party (remaster)".into(), ..tags }, &song, EncodeFormat::Flac).unwrap();
+    lib.update(&m).unwrap();
+    assert!(lib.track_stats(&p).unwrap().is_holiday);
+    assert!(!lib.save_lastfm_tags(&p, &["a".into(), "b".into(), "c".into(), "d".into(), "e".into(), "christmas".into()]).unwrap(), "only the top five count");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
