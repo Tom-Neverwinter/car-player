@@ -2338,6 +2338,15 @@ impl PlayerApp {
                 {
                     self.core.engine.send(Cmd::Queue(Vec::new(), 0));
                 }
+                if status.has_previous
+                    && ui
+                        .add(egui::Button::new(RichText::new("Previous").size(12.0).color(p.text_muted)).fill(Color32::TRANSPARENT))
+                        .on_hover_text("Back to the queue before this one")
+                        .clicked()
+                {
+                    self.core.notify_user_play();
+                    self.core.engine.send(Cmd::RestorePrevious);
+                }
                 if status.queue_len > 1
                     && ui
                         .add(egui::Button::new(RichText::new("Shuffle").size(12.0).color(ice)).fill(Color32::TRANSPARENT))

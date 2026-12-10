@@ -437,6 +437,30 @@ fn engine_silence_between_tracks() {
 
 #[test]
 #[ignore = "needs an audio output device; run with --ignored"]
+fn engine_restores_the_previous_queue() {
+    let e = Engine::new();
+    let settle = || std::thread::sleep(Duration::from_millis(150));
+    e.send(Cmd::Queue(vec![fx("a-44k.flac")], 0));
+    settle();
+    assert!(!e.status().has_previous);
+    e.send(Cmd::QueueMode { paths: vec![fx("b-44k.flac"), fx("c-48k.mp3")], index: 1, album: false });
+    settle();
+    assert!(e.status().has_previous);
+    e.send(Cmd::RestorePrevious);
+    settle();
+    assert_eq!(e.queue(), vec![fx("a-44k.flac")]);
+    e.send(Cmd::RestorePrevious); // and back again, at the song it was on
+    settle();
+    assert_eq!((e.queue().len(), e.status().index), (2, 1));
+    e.send(Cmd::Queue(Vec::new(), 0)); // Clear can be undone too
+    settle();
+    e.send(Cmd::RestorePrevious);
+    settle();
+    assert_eq!(e.queue().len(), 2);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
 fn engine_sleep_timer_end_of_track_stops_there() {
     let e = Engine::new();
     e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac")], 0));

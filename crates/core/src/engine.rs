@@ -117,6 +117,8 @@ pub struct Status {
     pub gap_ms: u32,
     /// Bumped each time playback runs off the end of the queue (not a sleep-timer stop).
     pub queue_ended: u64,
+    /// A queue replaced by a new one can be brought back (RestorePrevious).
+    pub has_previous: bool,
     pub gapless: bool,
     pub skip_silence: bool,
     /// Sleep timer "end of track": stop when the current track ends.
@@ -148,6 +150,8 @@ pub enum Cmd {
     JumpTo(usize),
     /// Remove an item from the existing queue.
     RemoveAt(usize),
+    /// Swap back to the queue the last Queue/QueueMode replaced, at the song and place it was left.
+    RestorePrevious,
     /// Move a queue entry (drag to reorder); what's playing keeps playing.
     Move { from: usize, to: usize },
     /// Add a track either right after the current track (`play_next = true`) or at the end of the queue.
@@ -221,6 +225,7 @@ impl Default for Shared {
                 untagged_db: 0.0,
                 gap_ms: 0,
                 queue_ended: 0,
+                has_previous: false,
                 gapless: true,
                 skip_silence: false,
                 stop_after_current: false,
@@ -476,6 +481,8 @@ struct Run {
     preamp_db: f32,
     untagged_db: f32,
     gap_ms: u32,
+    /// The queue before the last replace: paths, index, position, album gain.
+    previous: Option<(Vec<PathBuf>, usize, u64, bool)>,
     gapless: bool,
     skip_silence: bool,
     stop_after_current: bool,
@@ -524,6 +531,7 @@ impl Run {
             preamp_db: 0.0,
             untagged_db: 0.0,
             gap_ms: 0,
+            previous: None,
             gapless: true,
             skip_silence: false,
             stop_after_current: false,
@@ -567,6 +575,7 @@ impl Run {
         s.preamp_db = self.preamp_db;
         s.untagged_db = self.untagged_db;
         s.gap_ms = self.gap_ms;
+        s.has_previous = self.previous.is_some();
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;
@@ -576,6 +585,14 @@ impl Run {
         s.applied_gain_db = if self.cur_gain > 0.0 { 20.0 * self.cur_gain.log10() } else { 0.0 };
         s.seq += 1;
         self.sh.cv.notify_all();
+    }
+
+    /// Keeps the queue about to be replaced, so RestorePrevious can bring it back.
+    fn remember_queue(&mut self) {
+        if !self.queue.is_empty() {
+            let pos = snapshot(&self.sh).pos_ms;
+            self.previous = Some((self.queue.clone(), self.index, pos, self.album_gain));
+        }
     }
 
     fn sync_queue_mirror(&mut self) {
@@ -655,6 +672,7 @@ impl Run {
         match c {
             Cmd::Queue(q, i) => {
                 self.emit_outcome(true);
+                self.remember_queue();
                 self.queue = q;
                 self.play_next_at = None;
                 self.album_gain = false;
@@ -663,12 +681,27 @@ impl Run {
             }
             Cmd::QueueMode { paths, index, album } => {
                 self.emit_outcome(true);
+                self.remember_queue();
                 let tail = self.take_tail(if self.smooth_fade { FADE_MS } else { 0 });
                 self.queue = paths;
                 self.play_next_at = None;
                 self.album_gain = album;
                 self.sync_queue_mirror();
                 self.start_with(index, tail);
+            }
+            Cmd::RestorePrevious => {
+                if let Some((paths, index, pos, album)) = self.previous.take() {
+                    self.emit_outcome(true);
+                    self.remember_queue();
+                    self.queue = paths;
+                    self.play_next_at = None;
+                    self.album_gain = album;
+                    self.sync_queue_mirror();
+                    self.start(index.min(self.queue.len().saturating_sub(1)));
+                    if pos > 0 && self.state != State::Stopped {
+                        self.seek(pos);
+                    }
+                }
             }
             Cmd::JumpTo(i) => {
                 if i < self.queue.len() {
@@ -1437,6 +1470,7 @@ impl Run {
         s.preamp_db = self.preamp_db;
         s.untagged_db = self.untagged_db;
         s.gap_ms = self.gap_ms;
+        s.has_previous = self.previous.is_some();
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;

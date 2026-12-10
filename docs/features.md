@@ -128,7 +128,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 6. Queue and playlists
 - [x] ✅ **Queue view**: reorder, remove, clear, show total duration *(PA, BP)* · UI
 - [x] ✅ **Play next / add to queue** *(PA, BP)*
-- [ ] **Restore the previous queue** *(BP)*
+- [x] ✅ **Restore the previous queue** *(BP)*
 - [x] ✅ **What happens at the end of the queue** (stop, return to the category, repeat) *(PA)*
 - [ ] **Playlists**: create, rename, delete, reorder, add/remove tracks *(PA, BP)*
 - [x] ✅ **No duplicates when adding** *(PA)*
