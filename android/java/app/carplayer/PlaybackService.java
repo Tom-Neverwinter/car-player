@@ -54,6 +54,15 @@ public class PlaybackService extends MediaBrowserService {
         if (state != PlaybackState.STATE_PLAYING) getSystemService(NotificationManager.class).cancel(1);
     }
     private boolean foreground, resumeOnGain, noisyOn, hasFocus, lastAutoHideNav = true;
+    /** Paused because the media volume hit zero (setting pause_at_zero); turning it up plays again. */
+    private boolean pausedAtZero;
+    /** Android has no public volume listener; this system broadcast is the long-standing way apps hear volume changes. */
+    private final android.content.BroadcastReceiver volumeReceiver = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            if (i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) == AudioManager.STREAM_MUSIC) onVolumeChanged();
+        }
+    };
     private volatile boolean pauseOnNoisy = true;
     private int state;
     private long lastPos, lastPosAt, lastQueueId = -1;
@@ -93,6 +102,7 @@ public class PlaybackService extends MediaBrowserService {
         session.setPlaybackState(playbackState(PlaybackState.STATE_NONE, 0, -1));
         session.setActive(true);
         setSessionToken(session.getSessionToken());
+        registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
         Thread w = new Thread(this::watch, "status");
         w.setDaemon(true);
         w.start();
@@ -253,7 +263,7 @@ public class PlaybackService extends MediaBrowserService {
         }
         // the engine idle before anything has played: leave foreground alone so Android 17 does not mute pending start
         if (state == PlaybackState.STATE_STOPPED && (was == PlaybackState.STATE_NONE || was == PlaybackState.STATE_STOPPED)) return;
-        if (state == PlaybackState.STATE_PAUSED && resumeOnGain && foreground) {
+        if (state == PlaybackState.STATE_PAUSED && (resumeOnGain || pausedAtZero) && foreground) {
             // a call or navigation prompt: keep the foreground service, or Android 17 silences the resume afterwards
             getSystemService(NotificationManager.class).notify(1, n);
             return;
@@ -537,6 +547,7 @@ public class PlaybackService extends MediaBrowserService {
         @Override
         public void onPause() {
             resumeOnGain = false; // paused by hand during a call: stay paused afterwards
+            pausedAtZero = false;
             Native.cmd(Native.PAUSE, 0);
         }
 
@@ -573,8 +584,20 @@ public class PlaybackService extends MediaBrowserService {
         }
     }
 
+    private void onVolumeChanged() {
+        int v = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (v == 0 && state == PlaybackState.STATE_PLAYING && "1".equals(Native.setting("pause_at_zero"))) {
+            pausedAtZero = true;
+            Native.cmd(Native.PAUSE, 0);
+        } else if (v > 0 && pausedAtZero) {
+            pausedAtZero = false;
+            if (state == PlaybackState.STATE_PAUSED) Native.cmd(Native.PLAY, 0);
+        }
+    }
+
     @Override
     public void onDestroy() {
+        unregisterReceiver(volumeReceiver);
         Native.cmd(Native.STOP, 0);
         if (noisyOn) unregisterReceiver(noisy);
         session.release();

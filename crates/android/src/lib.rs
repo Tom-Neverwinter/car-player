@@ -263,6 +263,17 @@ mod jni_glue {
         core().auto_hide_nav.load(Ordering::Relaxed)
     }
 
+    /// `String setting(String key)`: a saved setting for the Java side, "" when unset.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_setting<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, key: JString<'a>) -> JObject<'a> {
+        env.with_env(|env| -> Result<JObject<'a>, Error> {
+            let k = key.try_to_string(env)?;
+            let v = core().open_lib().ok().and_then(|l| l.get_setting(&k)).unwrap_or_default();
+            Ok(env.new_string(v)?.into())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `boolean back()`: Android Back; true if the UI steps back, false if the activity should go to the background.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_back<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) -> jboolean {

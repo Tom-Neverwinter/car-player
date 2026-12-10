@@ -2722,6 +2722,12 @@ impl PlayerApp {
                 if ui.checkbox(&mut gap, "Gapless album playback").changed() {
                     new_gapless = Some(gap);
                 }
+                if cfg!(target_os = "android") {
+                    let mut zero = self.ensure_lib().and_then(|l| l.get_setting("pause_at_zero")).is_some_and(|v| v == "1");
+                    if ui.checkbox(&mut zero, "Pause when the volume is turned to zero, play when turned back up").changed() {
+                        self.save_setting("pause_at_zero", if zero { "1" } else { "0" });
+                    }
+                }
                 let mut quiet = status.skip_silence;
                 if ui.checkbox(&mut quiet, "Skip silence at the start and end of tracks").changed() {
                     new_skip_silence = Some(quiet);

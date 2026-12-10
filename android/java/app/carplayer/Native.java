@@ -31,4 +31,5 @@ final class Native {
     static native boolean isAutoHideNav();
     /** Android Back: true if the UI steps back itself, false if the activity should go to the background. */
     static native boolean back();
+    static native String setting(String key);
 }
