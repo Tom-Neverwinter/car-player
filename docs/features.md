@@ -157,7 +157,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Download missing covers** from the internet *(PA, BP)*: needs an outside service (MusicBrainz Cover Art Archive is free)
 - [ ] **Artist images and biographies** *(BP)*: Last.fm no longer serves artist images; bios work
 - [x] **Tag editor** 📋 *(BP)* · UI
-- [ ] **Lyrics**: embedded tags and `.lrc` files, synced scrolling, offset *(PA, BP)* · UI
+- [x] ✅ **Lyrics**: embedded tags and `.lrc` files, synced scrolling, offset *(PA, BP)* · UI
 - [ ] **Edit and save lyrics** *(BP)* · UI
 - [ ] **Search the web for lyrics** *(BP)*
 
@@ -266,7 +266,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Pause at zero volume** *(Research)*
 - [x] ✅ **Duplicate track detection** *(Research)*
 - [x] ✅ **Inbox for newly added files** (MusicBee style) *(Research)*
-- [ ] **Typo-tolerant search and search inside lyrics** *(Research)*
+- [x] ✅ **Typo-tolerant search and search inside lyrics** *(Research)*
 - [ ] **Embedded chapters** (M4B/MP3 CHAP) *(Research)*
 - [x] ✅ **Yearly listening recap** *(Research)* · UI
 - [x] ✅ **Vocal reduction** *(Research)*

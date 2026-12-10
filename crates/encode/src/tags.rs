@@ -8,6 +8,8 @@ pub struct Tags {
     pub album_artist: String,
     pub genre: String,
     pub composer: String,
+    /// Unsynced or LRC lyrics from the tags, as written.
+    pub lyrics: String,
     pub year: u32,
     pub track: u32,
     pub disc: u32,

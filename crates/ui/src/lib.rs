@@ -830,6 +830,13 @@ pub struct PlayerApp {
     art: Option<ArtCache>,
     art_requested_path: String,
     pending_art: Arc<Mutex<Option<DecodedArt>>>,
+    /// The playing song's lyrics (loaded with its cover), whether they replace the cover, the line last scrolled to,
+    /// and the user's timing offset (positive = lines show earlier).
+    lyrics: Option<player_core::lyrics::Lyrics>,
+    pending_lyrics: Arc<Mutex<Option<(String, Option<player_core::lyrics::Lyrics>)>>>,
+    show_lyrics: bool,
+    lyrics_line: Option<usize>,
+    lyrics_offset_ms: i64,
 
     // Custom seekbar drag state
     scrub_frac: Option<f32>,
@@ -971,6 +978,11 @@ impl PlayerApp {
             art: None,
             art_requested_path: String::from("\0init"),
             pending_art: Arc::new(Mutex::new(None)),
+            lyrics: None,
+            pending_lyrics: Arc::new(Mutex::new(None)),
+            show_lyrics: cfg.get("show_lyrics").is_some_and(|v| v == "1"),
+            lyrics_line: None,
+            lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             scrub_frac: None,
             cached_letter_first_idx: [None; 27],
             last_lib_scroll_y: 0.0,
@@ -1272,6 +1284,8 @@ impl PlayerApp {
         // Non-blocking background cover art decode: never perform FUSE disk I/O or JPEG decoding on the UI thread!
         if status.path != self.art_requested_path {
             self.art_requested_path = status.path.clone();
+            self.lyrics = None;
+            self.lyrics_line = None;
             if status.path.is_empty() {
                 self.art = Some(ArtCache {
                     tex: None,
@@ -1280,6 +1294,7 @@ impl PlayerApp {
             } else {
                 let req_path = status.path.clone();
                 let slot = Arc::clone(&self.pending_art);
+                let ly_slot = Arc::clone(&self.pending_lyrics);
                 let ctx_clone = ctx.clone();
                 std::thread::Builder::new()
                     .name("cover-art".into())
@@ -1287,9 +1302,17 @@ impl PlayerApp {
                         let decoded = decode_art_off_thread(&req_path);
                         *slot.lock().unwrap() = Some(decoded);
                         ctx_clone.request_repaint();
+                        let ly = player_core::lyrics::Lyrics::load(Path::new(&req_path));
+                        *ly_slot.lock().unwrap() = Some((req_path, ly));
+                        ctx_clone.request_repaint();
                     })
                     .ok();
             }
+        }
+        if let Some((path, ly)) = self.pending_lyrics.lock().unwrap().take()
+            && path == self.art_requested_path
+        {
+            self.lyrics = ly;
         }
         if let Some(ready) = self.pending_art.lock().unwrap().take()
             && ready.path == self.art_requested_path
@@ -1983,7 +2006,34 @@ impl PlayerApp {
                     self.core.engine.send(if d.x < 0.0 { Cmd::Next } else { Cmd::Prev });
                 }
             }
-            draw_cover_art(ui, art_rect, self.art.as_ref(), &p, ice, self.corner(10.0));
+            if self.show_lyrics
+                && let Some(ly) = &self.lyrics
+            {
+                ui.painter().rect_filled(art_rect, self.corner(10.0), p.bg_card);
+                let pos = (status.pos_ms as i64 + self.lyrics_offset_ms).max(0) as u64;
+                let cur = ly.current(pos);
+                let jump = cur != self.lyrics_line;
+                let mut box_ui = ui.new_child(egui::UiBuilder::new().max_rect(art_rect.shrink(12.0)));
+                ScrollArea::vertical().id_salt("lyrics").auto_shrink([false, false]).show(&mut box_ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        for (i, line) in ly.lines.iter().enumerate() {
+                            let now = cur == Some(i);
+                            let text = RichText::new(&line.text).size(if now { 16.5 } else { 14.0 });
+                            let text = if now { text.color(p.primary).strong() } else { text.color(p.text_secondary) };
+                            let r = ui.add(egui::Label::new(text).wrap());
+                            if now && jump {
+                                r.scroll_to_me(Some(Align::Center));
+                            }
+                        }
+                    });
+                });
+                self.lyrics_line = cur;
+                if ly.synced && status.state == State::Playing {
+                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                }
+            } else {
+                draw_cover_art(ui, art_rect, self.art.as_ref(), &p, ice, self.corner(10.0));
+            }
             if has_track {
                 if art_resp.hovered() {
                     ui.painter().rect_stroke(
@@ -2001,6 +2051,35 @@ impl PlayerApp {
                 }
             } else if art_resp.clicked() && status.queue_len == 0 {
                 self.trigger_play_item("shuffle");
+            }
+
+            if let Some(synced) = self.lyrics.as_ref().map(|l| l.synced) {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let synced_w = if self.show_lyrics && synced { 150.0 } else { 0.0 };
+                    ui.add_space(((ui.available_width() - 70.0 - synced_w) / 2.0).max(0.0));
+                    if ui.selectable_label(self.show_lyrics, "Lyrics").clicked() {
+                        self.show_lyrics = !self.show_lyrics;
+                        self.lyrics_line = None;
+                        let v = if self.show_lyrics { "1" } else { "0" };
+                        self.save_setting("show_lyrics", v);
+                    }
+                    if self.show_lyrics && synced {
+                        let mut step = 0;
+                        if ui.small_button("−0.5 s").on_hover_text("Lines later").clicked() {
+                            step = -500;
+                        }
+                        ui.label(RichText::new(format!("{:+.1}", self.lyrics_offset_ms as f32 / 1000.0)).size(11.5).color(p.text_muted));
+                        if ui.small_button("+0.5 s").on_hover_text("Lines earlier").clicked() {
+                            step = 500;
+                        }
+                        if step != 0 {
+                            self.lyrics_offset_ms += step;
+                            let v = self.lyrics_offset_ms.to_string();
+                            self.save_setting("lyrics_offset_ms", &v);
+                        }
+                    }
+                });
             }
 
             ui.add_space(10.0);

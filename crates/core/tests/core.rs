@@ -1420,13 +1420,35 @@ fn search_forgives_typos() {
     }
     let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
     lib.update(&m).unwrap();
-    let titles = |q: &str| lib.tracks(&format!("search\u{1f}{q}")).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
-    assert_eq!(titles("adele sky"), ["Skyfall"], "exact words still work");
-    assert_eq!(titles("adlee skyfll"), ["Skyfall"]);
-    assert_eq!(titles("linkn"), ["Numb"]);
-    assert!(titles("zzzzzz").is_empty());
+    let titles = |lib: &Library, q: &str| lib.tracks(&format!("search\u{1f}{q}")).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(titles(&lib, "adele sky"), ["Skyfall"], "exact words still work");
+    assert_eq!(titles(&lib, "adlee skyfll"), ["Skyfall"]);
+    assert_eq!(titles(&lib, "linkn"), ["Numb"]);
+    assert!(titles(&lib, "zzzzzz").is_empty());
+    // words from the lyrics tag find the song too
+    let tags = Tags { title: "Untitled".into(), lyrics: "[00:01.00]Hold the line\n".into(), ..Tags::default() };
+    encode_pcm(&pcm, 44_100, &tags, &m.join("lyr.flac"), EncodeFormat::Flac).unwrap();
+    lib.update(&m).unwrap();
+    assert_eq!(titles(&lib, "hold the line"), ["Untitled"]);
+    let ly = player_core::lyrics::Lyrics::load(&m.join("lyr.flac")).expect("embedded lyrics");
+    assert_eq!(ly.lines[0].text, "Hold the line");
     let items = lib.children("search\u{1f}lnkin park").unwrap();
     assert!(items.iter().any(|i| i.title == "Numb"), "{:?}", items.iter().map(|i| &i.title).collect::<Vec<_>>());
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn lyrics_load_from_an_lrc_beside_the_song() {
+    use player_core::lyrics::Lyrics;
+    let dir = std::env::temp_dir().join(format!("player-lrc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let song = dir.join("song.flac");
+    std::fs::copy(fx("a-44k.flac"), &song).unwrap();
+    assert_eq!(Lyrics::load(&song), None, "the fixture has no lyrics tag and no .lrc yet");
+    std::fs::write(dir.join("song.lrc"), "[00:01.00]Hello\n[00:03.00]World\n").unwrap();
+    let l = Lyrics::load(&song).expect("lyrics");
+    assert!(l.synced);
+    assert_eq!(l.current(2_000).map(|i| l.lines[i].text.as_str()), Some("Hello"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

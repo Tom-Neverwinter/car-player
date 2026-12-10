@@ -271,7 +271,7 @@ impl Library {
                     path TEXT PRIMARY KEY, folder TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
                     title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, album_artist TEXT NOT NULL,
                     genre TEXT NOT NULL, year INTEGER NOT NULL, track INTEGER NOT NULL, disc INTEGER NOT NULL,
-                    dur_ms INTEGER NOT NULL, auto_holiday INTEGER NOT NULL DEFAULT 0, composer TEXT NOT NULL DEFAULT '');
+                    dur_ms INTEGER NOT NULL, auto_holiday INTEGER NOT NULL DEFAULT 0, composer TEXT NOT NULL DEFAULT '', lyrics TEXT NOT NULL DEFAULT '');
                  CREATE TABLE IF NOT EXISTS stats(
                     path TEXT PRIMARY KEY,
                     likes INTEGER NOT NULL DEFAULT 0,
@@ -338,6 +338,15 @@ impl Library {
             if !has_composer {
                 let _ = db.execute("ALTER TABLE tracks ADD COLUMN composer TEXT NOT NULL DEFAULT ''", []);
                 // older rows never read the composer tag: the next scan re-reads every file once
+                let _ = db.execute("UPDATE tracks SET mtime = -1", []);
+            }
+            let has_lyrics: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'lyrics'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_lyrics {
+                // lyrics tags, for searching inside lyrics: likewise read by one full re-scan
+                let _ = db.execute("ALTER TABLE tracks ADD COLUMN lyrics TEXT NOT NULL DEFAULT ''", []);
                 let _ = db.execute("UPDATE tracks SET mtime = -1", []);
             }
             ready_set.lock().unwrap().insert(path.to_path_buf());
@@ -438,9 +447,9 @@ impl Library {
                 let tx = self.db.transaction().map_err(e)?;
                 for (key, folder, mtime, size, t, dur, hol) in rows {
                     tx.execute(
-                        "INSERT OR REPLACE INTO tracks(path,folder,mtime,size,title,artist,album,album_artist,genre,year,track,disc,dur_ms,auto_holiday,composer)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                        params![key, folder, mtime, size, t.title, t.artist, t.album, t.album_artist, t.genre, t.year, t.track, t.disc, dur, hol, t.composer],
+                        "INSERT OR REPLACE INTO tracks(path,folder,mtime,size,title,artist,album,album_artist,genre,year,track,disc,dur_ms,auto_holiday,composer,lyrics)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                        params![key, folder, mtime, size, t.title, t.artist, t.album, t.album_artist, t.genre, t.year, t.track, t.disc, dur, hol, t.composer, t.lyrics],
                     )
                     .map_err(e)?;
                     changed += 1;
@@ -1595,7 +1604,7 @@ impl Library {
                     return Ok(Vec::new());
                 }
                 let f = (1..=words.len())
-                    .map(|i| format!("(t.title || ' ' || t.artist || ' ' || t.album || ' ' || t.album_artist) LIKE ?{i}"))
+                    .map(|i| format!("(t.title || ' ' || t.artist || ' ' || t.album || ' ' || t.album_artist || ' ' || t.lyrics) LIKE ?{i}"))
                     .collect::<Vec<_>>()
                     .join(" AND ");
                 (f, format!("{WHO} COLLATE NOCASE, t.album, {in_album} LIMIT 200"), words)
@@ -1619,7 +1628,7 @@ impl Library {
             return q.into();
         }
         let hay = "lower(t.title || ' ' || t.artist || ' ' || t.album || ' ' || t.album_artist)";
-        let cond = (1..=words.len()).map(|i| format!("{hay} LIKE ?{i}")).collect::<Vec<_>>().join(" AND ");
+        let cond = (1..=words.len()).map(|i| format!("lower({hay} || ' ' || t.lyrics) LIKE ?{i}")).collect::<Vec<_>>().join(" AND ");
         let pats: Vec<String> = words.iter().map(|w| format!("%{w}%")).collect();
         let found = self
             .db

@@ -54,6 +54,7 @@ impl TagRead for Tags {
             "albumartist" | "album artist" | "album_artist" => s(&mut self.album_artist),
             "genre" => s(&mut self.genre),
             "composer" => s(&mut self.composer),
+            "lyrics" | "unsyncedlyrics" | "uslt" | "©lyr" => s(&mut self.lyrics),
             "date" | "year" if self.year == 0 => self.year = num(),
             "tracknumber" | "track" if self.track == 0 => self.track = num(),
             "discnumber" | "disc" if self.disc == 0 => self.disc = num(),
@@ -82,6 +83,7 @@ impl TagRead for Tags {
                 Some(StandardTagKey::AlbumArtist) => "albumartist",
                 Some(StandardTagKey::Genre) => "genre",
                 Some(StandardTagKey::Composer) => "composer",
+                Some(StandardTagKey::Lyrics) => "lyrics",
                 Some(StandardTagKey::Date) => "date",
                 Some(StandardTagKey::TrackNumber) => "tracknumber",
                 Some(StandardTagKey::DiscNumber) => "discnumber",
@@ -616,6 +618,25 @@ fn decode_metadata_block_picture(b64: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(raw[img_off..img_off + data_len].to_vec())
+}
+
+/// Lyrics stored in the file's tags (ID3 USLT, Vorbis LYRICS / UNSYNCEDLYRICS, MP4 ©lyr), as written.
+pub fn embedded_lyrics(path: &Path) -> Option<String> {
+    const KEYS: [&str; 4] = ["LYRICS", "UNSYNCEDLYRICS", "USLT", "©lyr"];
+    if is_opus(path) {
+        let r = OggOpusReader::new(BufReader::new(File::open(path).ok()?)).ok()?;
+        return KEYS.iter().find_map(|k| r.tags().get(k)).map(str::to_string).filter(|t| !t.trim().is_empty());
+    }
+    let mut p = probe(path).ok()?;
+    let find = |r: &MetadataRevision| {
+        r.tags()
+            .iter()
+            .find(|t| t.std_key == Some(StandardTagKey::Lyrics) || KEYS.iter().any(|k| t.key.eq_ignore_ascii_case(k)))
+            .map(|t| t.value.to_string())
+            .filter(|t| !t.trim().is_empty())
+    };
+    let from_format = p.format.metadata().current().and_then(find);
+    from_format.or_else(|| p.metadata.get().as_ref().and_then(|m| m.current()).and_then(find))
 }
 
 /// Look in the track's folder (cover.jpg…) before its embedded picture; the UI sets it from the `art_folder_first` setting.

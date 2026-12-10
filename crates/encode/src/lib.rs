@@ -437,6 +437,7 @@ fn build_opus_tags(tags: &Tags) -> OpusTags {
     add("ALBUMARTIST", &tags.album_artist);
     add("GENRE", &tags.genre);
     add("COMPOSER", &tags.composer);
+    add("LYRICS", &tags.lyrics);
     if tags.year > 0 {
         add("DATE", &tags.year.to_string());
     }
@@ -583,6 +584,7 @@ fn build_vorbis_comment_payload(tags: &Tags) -> Vec<u8> {
     push("ALBUMARTIST", &tags.album_artist);
     push("GENRE", &tags.genre);
     push("COMPOSER", &tags.composer);
+    push("LYRICS", &tags.lyrics);
     if tags.year > 0 {
         push("DATE", &tags.year.to_string());
     }
