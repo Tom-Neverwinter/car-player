@@ -127,6 +127,9 @@ impl CoreContext {
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
+        if let Some(ms) = settings.get("pause_fade_ms").and_then(|s| s.parse::<u32>().ok()) {
+            engine.send(Cmd::SetPauseFadeMs(ms));
+        }
         if let Some(xfade) = settings.get("crossfade_ms").and_then(|s| s.parse::<u32>().ok()) {
             engine.send(Cmd::SetCrossfadeMs(xfade));
         }
@@ -855,6 +858,7 @@ pub struct PlayerApp {
     art_background: bool,
     /// Follow the system's dark mode: Daylight by day, the chosen dark theme at night. `shown_theme` is the result.
     follow_system: bool,
+    pause_fade_ms: u32,
     shown_theme: AppTheme,
 
     // Custom seekbar drag state
@@ -1006,6 +1010,7 @@ impl PlayerApp {
             lyrics_editor: None,
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
             follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
+            pause_fade_ms: cfg.get("pause_fade_ms").and_then(|v| v.parse().ok()).unwrap_or(150),
             shown_theme: AppTheme::default(),
             scrub_frac: None,
             cached_letter_first_idx: [None; 27],
@@ -3859,6 +3864,18 @@ impl PlayerApp {
                 let mut fade = status.smooth_fade;
                 if ui.checkbox(&mut fade, "Smooth anti-click ramp on skip / resume").changed() {
                     new_fade = Some(fade);
+                }
+                if fade {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Pause / resume fade:").size(13.0).color(p.text_secondary));
+                        for (ms, name) in [(150, "Quick"), (500, "0.5 s"), (1000, "1 s")] {
+                            if ui.selectable_label(self.pause_fade_ms == ms, name).clicked() {
+                                self.pause_fade_ms = ms;
+                                self.core.engine.send(Cmd::SetPauseFadeMs(ms));
+                                self.save_setting("pause_fade_ms", &ms.to_string());
+                            }
+                        }
+                    });
                 }
                 let mut res_on = self.resume_session;
                 if ui.checkbox(&mut res_on, "Resume last track and position on startup").changed() {

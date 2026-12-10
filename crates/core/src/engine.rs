@@ -190,6 +190,8 @@ pub enum Cmd {
     /// Sleep timer by songs: stop after this song and n-1 more (0 cancels).
     StopAfterSongs(u32),
     SetSmoothFade(bool),
+    /// Length of the pause/stop fade-out and the resume fade-in (with smooth fade on), 50..=1000 ms.
+    SetPauseFadeMs(u32),
     SetCrossfadeMs(u32),
     /// Load a saved queue and position without auto-starting audio playback (`Paused` / ready state).
     RestoreSession {
@@ -523,6 +525,7 @@ struct Run {
     /// Silent audio held back until sound resumes; dropped at the end of a track (skip silence).
     quiet: Vec<f32>,
     smooth_fade: bool,
+    pause_fade_ms: u32,
     crossfade_ms: u32,
     album_gain: bool,
     cur_gain: f32,
@@ -574,6 +577,7 @@ impl Run {
             lead_trim: false,
             quiet: Vec::new(),
             smooth_fade: true,
+            pause_fade_ms: FADE_MS,
             crossfade_ms: 0,
             album_gain: false,
             cur_gain: 1.0,
@@ -926,6 +930,7 @@ impl Run {
                 self.smooth_fade = on;
                 self.sync_settings_status();
             }
+            Cmd::SetPauseFadeMs(ms) => self.pause_fade_ms = ms.clamp(50, 1000), // the output buffer holds ~1 s ahead
             Cmd::SetCrossfadeMs(ms) => {
                 self.crossfade_ms = if ms < 500 { 0 } else { ms.min(12_000) };
                 self.sync_settings_status();
@@ -969,7 +974,9 @@ impl Run {
                         self.seek(ms);
                     }
                     if self.smooth_fade {
-                        let frames = (self.out.as_ref().map_or(48_000, |o| o.rate) as usize) / 60; // ~16 ms ramp
+                        // the same length as the pause fade-out, at least ~16 ms
+                        let rate = self.out.as_ref().map_or(48_000, |o| o.rate) as usize;
+                        let frames = (rate * self.pause_fade_ms as usize / 1000).max(rate / 60);
                         self.fade_in_total = frames.max(64);
                         self.fade_in_rem = self.fade_in_total;
                     }
@@ -991,7 +998,7 @@ impl Run {
             Cmd::Stop => {
                 self.emit_outcome(false);
                 if self.smooth_fade {
-                    self.fade_out(FADE_MS);
+                    self.fade_out(self.pause_fade_ms);
                 }
                 self.stop(String::new());
             }
@@ -1549,7 +1556,7 @@ impl Run {
 
     fn pause(&mut self) {
         if self.state == State::Playing {
-            if self.smooth_fade && self.fade_out(FADE_MS) {
+            if self.smooth_fade && self.fade_out(self.pause_fade_ms) {
                 self.resume_at = Some(snapshot(&self.sh).pos_ms);
             }
             if let Some(o) = &self.out {

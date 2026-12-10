@@ -572,6 +572,20 @@ fn engine_plays_a_queue_through_to_the_end() {
 
 #[test]
 #[ignore = "needs an audio output device; run with --ignored"]
+fn engine_longer_pause_fade_takes_longer() {
+    let e = Engine::new();
+    e.send(Cmd::SetPauseFadeMs(800));
+    e.send(Cmd::Queue(vec![fx("a-44k.flac")], 0));
+    std::thread::sleep(Duration::from_millis(500));
+    e.send(Cmd::Pause);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(e.status().state, State::Playing, "still fading");
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(e.status().state, State::Paused);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
 fn engine_pause_freezes_position_and_skips_work() {
     let e = Engine::new();
     e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("c-48k.mp3")], 0));
