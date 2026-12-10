@@ -282,9 +282,14 @@ public class MainActivity extends NativeActivity {
             new Thread(() -> {
                 File dir = new File(getFilesDir(), "covers");
                 dir.mkdirs();
-                File out = new File(dir, Integer.toHexString(folder.hashCode()) + "-" + System.currentTimeMillis() + ".img");
+                File out = new File(dir, Integer.toHexString(folder.hashCode()) + "-" + System.currentTimeMillis() + ".jpg");
+                // re-saved as a JPEG of at most 1000 px: the photo picker may hand over HEIC or WebP, and phone photos are huge
                 try (InputStream in = getContentResolver().openInputStream(uri); OutputStream o = new FileOutputStream(out)) {
-                    copy(in, o);
+                    android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeStream(in);
+                    if (bmp == null) throw new java.io.IOException("not an image Android can read");
+                    float k = Math.min(1f, 1000f / Math.max(bmp.getWidth(), bmp.getHeight()));
+                    if (k < 1f) bmp = android.graphics.Bitmap.createScaledBitmap(bmp, Math.round(bmp.getWidth() * k), Math.round(bmp.getHeight() * k), true);
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, o);
                     Native.setCover(folder, out.getPath());
                 } catch (Exception e) {
                     Native.notice("Couldn't read that image: " + e.getMessage());

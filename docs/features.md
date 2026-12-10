@@ -153,7 +153,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Album art on the now-playing screen, Android Auto and the lock screen** (embedded, or `cover.jpg`/`folder.jpg`) *(PA, BP)*
 - [x] ✅ **Prefer embedded art over folder art** (or the reverse) *(BP)*
 - [x] ✅ **Set an album cover by hand** from the gallery *(BP)* · UI
-- [ ] **Embed a cover into the files** *(BP)*
+- [x] ✅ **Embed a cover into the files** *(BP)*
 - [ ] **Download missing covers** from the internet *(PA, BP)*: needs an outside service (MusicBrainz Cover Art Archive is free)
 - [ ] **Artist images and biographies** *(BP)*: Last.fm no longer serves artist images; bios work
 - [x] ✅ **Tag editor** 📋 *(BP)* · UI

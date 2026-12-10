@@ -1642,6 +1642,25 @@ impl PlayerApp {
             self.core.platform_call("pickCover", folder.to_string());
             return;
         }
+        if let Some(folder) = node_id.strip_prefix("embedcover\u{1f}") {
+            let img = player_core::decode::ART_OVERRIDES.lock().unwrap().get(Path::new(folder)).cloned();
+            let Some(bytes) = img.and_then(|i| std::fs::read(i).ok()) else { return };
+            let songs: Vec<PathBuf> = self
+                .ensure_lib()
+                .and_then(|l| l.tracks(&format!("folder{SEP}{folder}")).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| PathBuf::from(t.0))
+                .filter(|p| player_core::tagwrite::can_write(p))
+                .collect();
+            if songs.is_empty() {
+                self.show_toast("No FLAC or MP3 songs in this folder to save it into", None);
+                return;
+            }
+            let edit = player_core::tagwrite::TagEdit { cover: Some(bytes), ..Default::default() };
+            self.core.write_tags(songs.into_iter().map(|p| (p, edit.clone())).collect());
+            return;
+        }
         if let Some(folder) = node_id.strip_prefix("uncover\u{1f}") {
             self.core.set_cover(Path::new(folder), None);
             return;
@@ -1810,9 +1829,15 @@ impl PlayerApp {
                             *jump_out = Some((format!("cover\u{1f}{f}"), String::new()));
                             ui.close();
                         }
-                        if player_core::decode::ART_OVERRIDES.lock().unwrap().contains_key(folder) && ui.button("Use the songs' own cover").clicked() {
-                            *jump_out = Some((format!("uncover\u{1f}{f}"), String::new()));
-                            ui.close();
+                        if player_core::decode::ART_OVERRIDES.lock().unwrap().contains_key(folder) {
+                            if ui.button("Use the songs' own cover").clicked() {
+                                *jump_out = Some((format!("uncover\u{1f}{f}"), String::new()));
+                                ui.close();
+                            }
+                            if ui.button("Save this cover into the files").on_hover_text("FLAC and MP3 songs in this folder").clicked() {
+                                *jump_out = Some((format!("embedcover\u{1f}{f}"), String::new()));
+                                ui.close();
+                            }
                         }
                     });
                 }
