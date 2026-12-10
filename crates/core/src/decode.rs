@@ -287,6 +287,10 @@ pub struct Decoder {
     remaining_valid: Option<u64>,
     /// The library's notes on this song's volume, looked up from [`GAIN_NOTES`] when it opens.
     pub gain_note: GainNote,
+    /// A CUE track: where it starts in the real file (ms) and its length in frames (`None` = to the end).
+    cue: Option<(u64, Option<u64>)>,
+    /// Frames of the CUE track still to play.
+    cue_left: Option<u64>,
 }
 
 /// Code pages for old tags saved as "Latin-1" that are really another script: the setting's name and label.
@@ -445,6 +449,9 @@ impl Decoder {
 
     /// `verify`: have the decoder check the file's own checksum (FLAC's MD5), read back by [`Decoder::verify`].
     pub fn open_with(path: &Path, verify: bool) -> Result<Self, String> {
+        if let Some((sheet, n)) = crate::cue::split(path) {
+            return Self::open_cue_track(path, &sheet, n, verify);
+        }
         let mut d = if let Some(custom) = crate::codecs::try_open_custom(path) {
             let c = custom?;
             Decoder {
@@ -455,6 +462,8 @@ impl Decoder {
                 skip: 0,
                 remaining_valid: None,
                 gain_note: GainNote::default(),
+            cue: None,
+            cue_left: None,
             }
         } else if is_opus(path) {
             Self::open_opus(path)?
@@ -472,6 +481,36 @@ impl Decoder {
         }
         d.gain_note = GAIN_NOTES.lock().unwrap().get(path).copied().unwrap_or_default();
         recode_tags(path, &mut d.tags);
+        Ok(d)
+    }
+
+    /// One track of a CUE sheet: the real file, sought to the track's start, ending where the next track begins.
+    fn open_cue_track(path: &Path, sheet: &Path, n: u32, verify: bool) -> Result<Self, String> {
+        let c = crate::cue::parse(sheet).ok_or_else(|| format!("{}: not a usable cue sheet", sheet.display()))?;
+        let (start, end) = c.span(n).ok_or_else(|| format!("{}: no track {n}", sheet.display()))?;
+        let mut d = Self::open_with(&c.file, verify)?;
+        let rate = d.rate as u64;
+        let len = match end {
+            Some(e) => Some(e.saturating_sub(start) * rate / 1000),
+            None => d.frames.map(|f| f.saturating_sub(start * rate / 1000)),
+        };
+        if start > 0 {
+            d.seek(start)?;
+        }
+        (d.cue, d.cue_left, d.frames) = (Some((start, len)), len, len);
+        let t = c.tracks.iter().find(|t| t.n == n).cloned().unwrap_or_default();
+        let tags = &mut d.tags;
+        tags.title = if t.title.is_empty() { format!("Track {n}") } else { t.title };
+        tags.artist = if t.performer.is_empty() { c.performer.clone() } else { t.performer };
+        (tags.album, tags.album_artist, tags.track) = (c.album, c.performer, n);
+        if !c.genre.is_empty() {
+            tags.genre = c.genre;
+        }
+        if c.year > 0 {
+            tags.year = c.year;
+        }
+        tags.gapless_valid = None;
+        d.gain_note = GAIN_NOTES.lock().unwrap().get(path).copied().unwrap_or_default();
         Ok(d)
     }
 
@@ -504,7 +543,7 @@ impl Decoder {
             buf: None,
             gapless_lead,
         };
-        Ok(Decoder { inner, rate, frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default() })
+        Ok(Decoder { inner, rate, frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default(), cue: None, cue_left: None })
     }
 
     fn open_opus(path: &Path) -> Result<Self, String> {
@@ -534,7 +573,7 @@ impl Decoder {
         let trim = Trim::new(head, OPUS_RATE, ch).map_err(err)?;
         let frames = probe_ogg_opus_final_granule(path).map(|gp| gp.saturating_sub(pre_skip));
         let inner = Inner::Opus(Box::new(OpusState { r, dec, trim, ch, block: vec![0.0; MAX_PACKET_SAMPLES * ch] }));
-        Ok(Decoder { inner, rate: OPUS_RATE as u32, frames, tags, skip: 0, remaining_valid: None, gain_note: GainNote::default() })
+        Ok(Decoder { inner, rate: OPUS_RATE as u32, frames, tags, skip: 0, remaining_valid: None, gain_note: GainNote::default(), cue: None, cue_left: None })
     }
 
     fn open_caf_opus(path: &Path) -> Result<Self, String> {
@@ -562,12 +601,26 @@ impl Decoder {
             skip: 0,
             remaining_valid: None,
             gain_note: GainNote::default(),
+            cue: None,
+            cue_left: None,
         })
     }
 
-    /// The next block of interleaved stereo samples; `None` at the end of the file or on an unrecoverable error.
+    /// The next block of interleaved stereo samples; `None` at the end of the file (or CUE track) or on an
+    /// unrecoverable error.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<Vec<f32>> {
+        let Some(left) = self.cue_left else { return self.next_block() };
+        if left == 0 {
+            return None;
+        }
+        let mut v = self.next_block()?;
+        v.truncate((left as usize * 2).min(v.len()));
+        self.cue_left = Some(left - (v.len() / 2) as u64);
+        Some(v)
+    }
+
+    fn next_block(&mut self) -> Option<Vec<f32>> {
         if let Inner::Custom(c) = &mut self.inner {
             return c.next_stereo();
         }
@@ -635,8 +688,15 @@ impl Decoder {
         }
     }
 
-    /// Jumps to `ms` from the start.
+    /// Jumps to `ms` from the start (of the CUE track, for one).
     pub fn seek(&mut self, ms: u64) -> Result<(), String> {
+        let Some((start, len)) = self.cue else { return self.seek_file(ms) };
+        self.seek_file(start + ms)?;
+        self.cue_left = len.map(|l| l.saturating_sub(ms * self.rate as u64 / 1000));
+        Ok(())
+    }
+
+    fn seek_file(&mut self, ms: u64) -> Result<(), String> {
         match &mut self.inner {
             Inner::Sym { fmt, dec, track, tb, gapless_lead, .. } => {
                 let lead_ms = (*gapless_lead as u64 * 1000) / self.rate.max(1) as u64;
@@ -793,6 +853,9 @@ pub static ART_OVERRIDES: std::sync::LazyLock<std::sync::Mutex<std::collections:
     std::sync::LazyLock::new(Default::default);
 
 pub fn art(path: &Path) -> Option<Vec<u8>> {
+    // a CUE track's cover is the album file's
+    let real = crate::cue::split(path).and_then(|(sheet, _)| crate::cue::parse(&sheet)).map(|c| c.file);
+    let path = real.as_deref().unwrap_or(path);
     let picked = path.parent().and_then(|f| ART_OVERRIDES.lock().unwrap().get(f).cloned());
     if let Some(bytes) = picked.and_then(|img| std::fs::read(img).ok()) {
         return Some(bytes);

@@ -2003,3 +2003,45 @@ fn engine_own_resampler_keeps_one_stream_across_rates() {
     assert_eq!(seen, [0, 1, 2]);
     assert!(rates.iter().all(|&r| r == 48_000), "one 48 kHz stream throughout: {rates:?}");
 }
+
+#[test]
+fn cue_sheet_album_shows_and_plays_as_its_tracks() {
+    use player_core::decode::{Decoder, Tags};
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-cue-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    // 3 s: a quiet second, then two loud ones
+    let pcm: Vec<f32> = (0..3 * 44_100).flat_map(|i| [(i as f32 * 0.05).sin() * if i < 44_100 { 0.05 } else { 0.6 }; 2]).collect();
+    encode_pcm(&pcm, 44_100, &Tags::default(), &m.join("Rip.flac"), EncodeFormat::Flac).unwrap();
+    std::fs::write(
+        m.join("Rip.cue"),
+        "PERFORMER \"Band\"\nTITLE \"Live\"\nFILE \"Rip.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"Quiet\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Loud\"\nINDEX 01 00:01:00\n",
+    )
+    .unwrap();
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let all = lib.tracks("all").unwrap();
+    let mut titles: Vec<_> = all.iter().map(|t| t.1.as_str()).collect();
+    titles.sort();
+    assert_eq!(titles, ["Loud", "Quiet"], "the big file is shown as its tracks");
+    let quiet = all.iter().find(|t| t.1 == "Quiet").unwrap().0.clone();
+    let mut d = Decoder::open(std::path::Path::new(&quiet)).unwrap();
+    assert_eq!((d.tags.album.as_str(), d.tags.artist.as_str(), d.tags.track), ("Live", "Band", 1));
+    assert_eq!(d.frames, Some(44_100));
+    let mut got = Vec::new();
+    while let Some(b) = d.next() {
+        got.extend(b);
+    }
+    assert_eq!(got.len(), 44_100 * 2, "exactly the first second");
+    assert!(got.iter().all(|x| x.abs() < 0.1), "and only the quiet part");
+    let loud = all.iter().find(|t| t.1 == "Loud").unwrap().0.clone();
+    let mut d = Decoder::open(std::path::Path::new(&loud)).unwrap();
+    d.seek(1_000).unwrap(); // a second into track 2 = 2 s into the file
+    let n: usize = std::iter::from_fn(|| d.next()).map(|b| b.len()).sum();
+    assert!((n as i64 - 44_100 * 2).abs() < 2_000, "one second left: {n}");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

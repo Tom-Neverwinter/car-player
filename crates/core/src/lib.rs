@@ -2,6 +2,7 @@
 
 pub mod chapters;
 pub mod codecs;
+pub mod cue;
 pub mod decode;
 pub mod encode;
 pub mod dsp;
@@ -44,6 +45,7 @@ pub struct ScannedFiles {
 pub fn scan_all(root: &Path) -> ScannedFiles {
     let mut audio = Vec::new();
     let mut playlists = Vec::new();
+    let mut cues = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
         if d != root && (d.join(".nomedia").exists() || is_system_sound_dir(&d)) {
@@ -62,7 +64,10 @@ pub fn scan_all(root: &Path) -> ScannedFiles {
                 let low = ext.to_ascii_lowercase();
                 let is_aud = EXTENSIONS.contains(&low.as_str());
                 let is_pl = !is_aud && playlist::PLAYLIST_EXTENSIONS.contains(&low.as_str());
-                if is_aud || is_pl {
+                if low == "cue" {
+                    let mtime = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                    cues.push((p, mtime.map_or(0, |d| d.as_secs() as i64)));
+                } else if is_aud || is_pl {
                     let Ok(m) = e.metadata() else { continue };
                     let mtime = m
                         .modified()
@@ -76,6 +81,15 @@ pub fn scan_all(root: &Path) -> ScannedFiles {
                     }
                 }
             }
+        }
+    }
+    // a CUE sheet's album file is listed as the sheet's tracks instead
+    for (sheet, cue_mtime) in cues {
+        let Some(c) = cue::parse(&sheet) else { continue };
+        let Some(i) = audio.iter().position(|a| a.0 == c.file) else { continue };
+        let (_, mtime, size) = audio.swap_remove(i);
+        for t in &c.tracks {
+            audio.push((cue::track_path(&sheet, t.n), mtime.max(cue_mtime), size));
         }
     }
     audio.sort_by(|a, b| a.0.cmp(&b.0));
