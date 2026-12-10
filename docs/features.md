@@ -196,7 +196,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 12. Visualizer
 - [x] **Milkdrop visualizer (projectM)** 📋 *(PA, Plan)*
 - [x] ✅ **Spectrum bars** (simple, cheap) *(PA, BP)*
-- [ ] **Visualizer in the library / now-playing screen** *(PA)*
+- [x] ✅ **Visualizer in the library / now-playing screen** *(PA)*
 
 ## 13. Integrations (your allowed set: Last.fm, Kodi, Home Assistant)
 - [x] **Last.fm scrobbling**, queued offline 📋 *(PA, BP, Plan)*

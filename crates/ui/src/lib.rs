@@ -2066,6 +2066,18 @@ impl PlayerApp {
                     let (thumb_rect, thumb_resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
                     let thumb_resp = thumb_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     draw_cover_art(ui, thumb_rect, self.art.as_ref(), &p, ice, self.corner(6.0));
+                    if self.show_visualizer && status.state == State::Playing && !status.bars.is_empty() {
+                        // a 6-bar level meter over the bottom of the cover, so the library shows it too
+                        let n = 6;
+                        let w = thumb_rect.width() / n as f32;
+                        for i in 0..n {
+                            let lvl = status.bars[i * (status.bars.len() - 1) / (n - 1)];
+                            let h = (2.0 + lvl * 18.0).min(20.0);
+                            let x = thumb_rect.left() + (i as f32 + 0.5) * w;
+                            let r = Rect::from_min_max(Pos2::new(x - 2.0, thumb_rect.bottom() - 3.0 - h), Pos2::new(x + 2.0, thumb_rect.bottom() - 3.0));
+                            ui.painter().rect_filled(r, 1.5, with_alpha(Color32::WHITE, 200));
+                        }
+                    }
                     Self::attach_track_jump_menu(&thumb_resp, &links, &mut mini_jump);
                     if thumb_resp.clicked() {
                         go_now_playing = true;
