@@ -359,6 +359,9 @@ pub struct GainNote {
 /// The song's loudness shape for a waveform seekbar: the peak of each of `buckets` equal slices, 0..1.
 /// Decodes the whole file, so call it off the UI thread.
 pub fn waveform(path: &Path, buckets: usize) -> Option<Vec<f32>> {
+    if is_url(path) {
+        return None; // a stream has no end to measure
+    }
     let mut d = Decoder::open(path).ok()?;
     let mut peaks = Vec::new(); // one per 1/20 s, bucketed at the end (the length isn't always known up front)
     let step = (d.rate as usize / 20).max(1) * 2;
@@ -431,6 +434,52 @@ fn probe_ogg_opus_final_granule(path: &Path) -> Option<u64> {
     None
 }
 
+/// An internet stream (http:// or https://) rather than a file.
+pub fn is_url(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
+/// A stream's bytes, read off the network by their own thread so a stalled connection can't hang the player:
+/// a read waits at most 15 s, then fails.
+struct NetReader {
+    rx: std::sync::Mutex<std::sync::mpsc::Receiver<Vec<u8>>>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl NetReader {
+    fn new(mut body: impl Read + Send + 'static) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+        let _ = std::thread::Builder::new().name("stream".into()).spawn(move || {
+            let mut chunk = vec![0u8; 16 * 1024];
+            // ends at the stream's end or error, or once the decoder is gone (send fails)
+            while let Ok(n @ 1..) = body.read(&mut chunk) {
+                if tx.send(chunk[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        NetReader { rx: std::sync::Mutex::new(rx), buf: Vec::new(), pos: 0 }
+    }
+}
+
+impl Read for NetReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.buf.len() {
+            match self.rx.get_mut().unwrap().recv_timeout(std::time::Duration::from_secs(15)) {
+                Ok(b) => (self.buf, self.pos) = (b, 0),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(std::io::ErrorKind::TimedOut.into()),
+            }
+        }
+        let n = out.len().min(self.buf.len() - self.pos);
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
 fn probe(path: &Path) -> Result<ProbeResult, String> {
     let src = MediaSourceStream::new(Box::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?), Default::default());
     let mut hint = Hint::new();
@@ -449,6 +498,9 @@ impl Decoder {
 
     /// `verify`: have the decoder check the file's own checksum (FLAC's MD5), read back by [`Decoder::verify`].
     pub fn open_with(path: &Path, verify: bool) -> Result<Self, String> {
+        if is_url(path) {
+            return Self::open_stream(path);
+        }
         if let Some((sheet, n)) = crate::cue::split(path) {
             return Self::open_cue_track(path, &sheet, n, verify);
         }
@@ -514,8 +566,44 @@ impl Decoder {
         Ok(d)
     }
 
+    /// Internet radio: MP3, AAC, Ogg Vorbis or FLAC over HTTP(S), not seekable, no length.
+    fn open_stream(path: &Path) -> Result<Self, String> {
+        let url = path.to_string_lossy().into_owned();
+        let res = crate::net::stream_agent().get(&url).call().map_err(|e| format!("{url}: {}", crate::net::error_text(&e)))?;
+        if !res.status().is_success() {
+            return Err(format!("{url}: the station answered {}", res.status()));
+        }
+        let head = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let (ctype, station) = (head("content-type").to_ascii_lowercase(), head("icy-name"));
+        let mut hint = Hint::new();
+        hint.with_extension(match () {
+            _ if ctype.contains("mpeg") => "mp3",
+            _ if ctype.contains("aac") => "aac",
+            _ if ctype.contains("ogg") => "ogg",
+            _ if ctype.contains("flac") => "flac",
+            _ => path.extension().and_then(|e| e.to_str()).unwrap_or("mp3"),
+        });
+        let src = symphonia::core::io::ReadOnlySource::new(NetReader::new(res.into_body().into_reader()));
+        let mss = MediaSourceStream::new(Box::new(src), Default::default());
+        let p = symphonia::default::get_probe()
+            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+            .map_err(|e| format!("{url}: {e}"))?;
+        let mut d = Self::from_probe(p, path, false)?;
+        d.frames = None;
+        // the station's name says more than any tag inside the stream
+        if !station.is_empty() {
+            d.tags.title = station;
+        } else if d.tags.title.is_empty() {
+            d.tags.title = url.split('/').nth(2).unwrap_or(&url).to_string();
+        }
+        Ok(d)
+    }
+
     fn open_sym(path: &Path, verify: bool) -> Result<Self, String> {
-        let mut p = probe(path)?;
+        Self::from_probe(probe(path)?, path, verify)
+    }
+
+    fn from_probe(mut p: ProbeResult, path: &Path, verify: bool) -> Result<Self, String> {
         let t = p.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| format!("{}: no audio track", path.display()))?;
         let (track, cp) = (t.id, t.codec_params.clone());
         let rate = cp.sample_rate.ok_or_else(|| format!("{}: no sample rate", path.display()))?;

@@ -1287,6 +1287,8 @@ pub struct PlayerApp {
     pl_confirm_delete: Option<String>,
     /// Files waiting for "Delete?" (platforms without their own confirmation).
     confirm_delete: Option<Vec<String>>,
+    /// Internet radio: the "name, URL" being typed.
+    radio_new: (String, String),
     /// Multi-select: the songs picked (paths) and the list they were picked in.
     selected: Vec<String>,
     selected_node: String,
@@ -1475,6 +1477,7 @@ impl PlayerApp {
             confirm_delete: None,
             selected: Vec::new(),
             selected_node: String::new(),
+            radio_new: Default::default(),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -5699,6 +5702,53 @@ impl PlayerApp {
                 {
                     let years = lib.recap_years();
                     self.cached_recap = Some((rev, years, lib.year_recap(y)));
+                }
+            });
+
+            settings_section(ui, &p, card_cr, "Internet radio", |ui| {
+                // saved as lines of "name<TAB>url"
+                let saved = self.ensure_lib().and_then(|l| l.get_setting("radio")).unwrap_or_default();
+                let mut stations: Vec<(String, String)> =
+                    saved.lines().filter_map(|l| l.split_once('\t')).map(|(n, u)| (n.to_string(), u.to_string())).collect();
+                let mut changed = false;
+                let mut remove = None;
+                for (i, (name, url)) in stations.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.button("▶").on_hover_text(url.as_str()).clicked() {
+                            self.core.notify_user_play();
+                            self.core.engine.send(Cmd::Queue(vec![PathBuf::from(url)], 0));
+                        }
+                        ui.label(RichText::new(truncate_str(name, 34)).size(13.5).color(p.text_primary));
+                        if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    stations.remove(i);
+                    changed = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.radio_new.0).hint_text("Name").desired_width(110.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.radio_new.1).hint_text("Stream URL (http… or https…)").desired_width(220.0));
+                    let url = self.radio_new.1.trim().to_string();
+                    let ok = player_core::decode::is_url(Path::new(&url));
+                    if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
+                        let name = self.radio_new.0.trim();
+                        let name = if name.is_empty() { url.split('/').nth(2).unwrap_or(&url).to_string() } else { name.replace('\t', " ") };
+                        stations.push((name, url));
+                        self.radio_new = Default::default();
+                        changed = true;
+                    }
+                });
+                ui.label(
+                    RichText::new("MP3, AAC, Ogg or FLAC streams. Use the stream's own address (often ending in .mp3 or /stream), not a .pls/.m3u link.")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+                if changed {
+                    let v: Vec<String> = stations.iter().map(|(n, u)| format!("{n}\t{u}")).collect();
+                    self.save_setting("radio", &v.join("\n"));
                 }
             });
 

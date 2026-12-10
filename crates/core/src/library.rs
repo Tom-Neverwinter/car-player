@@ -1334,7 +1334,7 @@ impl Library {
         } else {
             let p = Path::new(path);
             let folder = p.parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Ok(d) = Decoder::open(p) {
+            if let Some(d) = (!crate::decode::is_url(p)).then(|| Decoder::open(p).ok()).flatten() {
                 let who = if d.tags.album_artist.is_empty() {
                     d.tags.artist
                 } else {

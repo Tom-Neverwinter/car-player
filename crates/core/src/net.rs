@@ -28,6 +28,19 @@ fn graviola_runs() -> bool {
     has!("aes") && has!("sha2") && has!("pmull") && has!("neon")
 }
 
+/// For internet radio: no overall time limit (a stream doesn't end), only for connecting and the first answer.
+pub fn stream_agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();
+    ureq::Agent::config_builder()
+        .user_agent("Snowbeat/0.1")
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .tls_config(tls)
+        .build()
+        .into()
+}
+
 /// An agent with short timeouts (the car drops in and out of signal); 4xx/5xx come back as `Error::StatusCode`.
 pub fn agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();

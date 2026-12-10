@@ -2114,3 +2114,32 @@ fn lastfm_holiday_tags_mark_a_song_and_survive_a_rescan() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn internet_radio_plays_from_a_url() {
+    use std::io::{Read as _, Write as _};
+    let mp3 = std::fs::read(fx("c-48k.mp3")).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut req = [0u8; 2048];
+        let _ = s.read(&mut req);
+        // like a station: no length, the stream simply runs until the connection closes
+        let _ = s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nicy-name: Test FM\r\n\r\n");
+        let _ = s.write_all(&mp3);
+    });
+    let url = format!("http://127.0.0.1:{port}/live");
+    assert!(player_core::decode::is_url(Path::new(&url)));
+    let mut d = player_core::decode::Decoder::open(Path::new(&url)).unwrap();
+    assert_eq!(d.tags.title, "Test FM");
+    assert_eq!(d.rate, 48_000);
+    assert_eq!(d.frames, None, "a stream has no length");
+    let mut samples = 0;
+    while let Some(b) = d.next() {
+        samples += b.len();
+    }
+    let file = player_core::decode::Decoder::open(&fx("c-48k.mp3")).unwrap().frames.unwrap() as usize * 2;
+    assert!(samples + 48_000 * 2 / 10 >= file, "played {samples} of about {file} samples");
+    assert!(player_core::decode::waveform(Path::new(&url), 10).is_none());
+}

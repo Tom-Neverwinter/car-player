@@ -85,7 +85,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **CUE sheets** (one big file shown as tracks) *(PA)*
 - [x] ✅ **Playlists as files**: M3U/M3U8, PLS, XSPF *(PA, Plan)*
 - [x] ✅ **Ignore video files** (your Music folder has 70 .mp4s) *(PA, BP)*
-- [ ] **Network streams / internet radio URLs** *(PA)*
+- [x] ✅ **Network streams / internet radio URLs** *(PA)*
 
 ## 4. Library and scanning
 - [x] ✅ **Library database** with tags (fixes the 15 s scan at every start)
