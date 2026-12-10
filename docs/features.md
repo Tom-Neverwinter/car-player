@@ -89,7 +89,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 4. Library and scanning
 - [x] ✅ **Library database** with tags (fixes the 15 s scan at every start)
-- [ ] **Choose music folders** to scan *(PA, BP)*
+- [x] ✅ **Choose music folders** to scan *(PA, BP)*
 - [x] ✅ **Folder blacklist** and **track blacklist** *(BP)*
 - [x] ✅ **Skip hidden, `.nomedia`, ringtone and WhatsApp folders** *(BP)*
 - [x] ✅ **Hide short tracks** (under N seconds) *(BP)*
