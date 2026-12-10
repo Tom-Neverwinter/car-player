@@ -837,6 +837,8 @@ pub struct PlayerApp {
     show_lyrics: bool,
     lyrics_line: Option<usize>,
     lyrics_offset_ms: i64,
+    /// The lyrics editor: song path and the text being edited.
+    lyrics_editor: Option<(String, String)>,
 
     // Custom seekbar drag state
     scrub_frac: Option<f32>,
@@ -983,6 +985,7 @@ impl PlayerApp {
             show_lyrics: cfg.get("show_lyrics").is_some_and(|v| v == "1"),
             lyrics_line: None,
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
+            lyrics_editor: None,
             scrub_frac: None,
             cached_letter_first_idx: [None; 27],
             last_lib_scroll_y: 0.0,
@@ -1295,6 +1298,7 @@ impl PlayerApp {
                 let req_path = status.path.clone();
                 let slot = Arc::clone(&self.pending_art);
                 let ly_slot = Arc::clone(&self.pending_lyrics);
+                let db = self.core.db_path.clone();
                 let ctx_clone = ctx.clone();
                 std::thread::Builder::new()
                     .name("cover-art".into())
@@ -1302,7 +1306,12 @@ impl PlayerApp {
                         let decoded = decode_art_off_thread(&req_path);
                         *slot.lock().unwrap() = Some(decoded);
                         ctx_clone.request_repaint();
-                        let ly = player_core::lyrics::Lyrics::load(Path::new(&req_path));
+                        // lyrics the user edited win over the .lrc and the tags
+                        let ly = Library::open(&db)
+                            .ok()
+                            .and_then(|l| l.edited_lyrics(&req_path))
+                            .map(|t| player_core::lyrics::Lyrics::parse(&t))
+                            .or_else(|| player_core::lyrics::Lyrics::load(Path::new(&req_path)));
                         *ly_slot.lock().unwrap() = Some((req_path, ly));
                         ctx_clone.request_repaint();
                     })
@@ -1363,6 +1372,10 @@ impl PlayerApp {
     fn open_group(&mut self, node_id: String, title: String) {
         if let Some(path) = node_id.strip_prefix("delete\u{1f}") {
             self.ask_delete(vec![path.to_string()]);
+            return;
+        }
+        if let Some(path) = node_id.strip_prefix("lyrics\u{1f}") {
+            self.open_lyrics_editor(path.to_string());
             return;
         }
         if let Some(path) = node_id.strip_prefix("share\u{1f}") {
@@ -1449,6 +1462,13 @@ impl PlayerApp {
             }
             if let Some((mix, _)) = &links.mix
                 && let Some(path) = mix.strip_prefix("mix\u{1f}")
+                && ui.button("Edit lyrics…").clicked()
+            {
+                *jump_out = Some((format!("lyrics\u{1f}{path}"), String::new()));
+                ui.close();
+            }
+            if let Some((mix, _)) = &links.mix
+                && let Some(path) = mix.strip_prefix("mix\u{1f}")
                 && ui.button("Often played with this").clicked()
             {
                 *jump_out = Some((format!("with\u{1f}{path}"), "Played With This".into()));
@@ -1527,6 +1547,62 @@ impl PlayerApp {
             None => self.confirm_delete = Some(paths),
             Some(true) => self.core.delete_files(paths),
             Some(false) => {}
+        }
+    }
+
+    fn open_lyrics_editor(&mut self, path: String) {
+        let text = self
+            .ensure_lib()
+            .and_then(|l| l.edited_lyrics(&path))
+            .or_else(|| player_core::lyrics::raw_text(Path::new(&path)))
+            .unwrap_or_default();
+        self.lyrics_editor = Some((path, text));
+    }
+
+    /// Lyrics editor: plain lines or LRC ([mm:ss.xx]line), saved to the library and as song.lrc when allowed.
+    fn draw_lyrics_editor(&mut self, ctx: &egui::Context) {
+        let Some((path, mut text)) = self.lyrics_editor.take() else { return };
+        let mut done: Option<bool> = None;
+        let modal = egui::Modal::new(egui::Id::unique("lyrics_editor")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 520.0));
+            let name = Path::new(&path).file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(RichText::new(format!("Lyrics: {name}")).size(16.0).strong());
+            ui.label(RichText::new("One line each. Add [mm:ss.xx] before a line to sync it.").size(12.0));
+            ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(ui, |ui| {
+                ui.add(TextEdit::multiline(&mut text).desired_rows(12).desired_width(f32::INFINITY));
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+                if ui.button("Save").clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        if modal.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        match done {
+            None => self.lyrics_editor = Some((path, text)),
+            Some(false) => {}
+            Some(true) => {
+                let res = self.core.open_lib().and_then(|l| l.save_lyrics(&path, &text));
+                let msg = match res {
+                    Ok(true) => "Lyrics saved (also as a .lrc file)".to_string(),
+                    Ok(false) if text.trim().is_empty() => "Edited lyrics removed".to_string(),
+                    Ok(false) => "Lyrics saved".to_string(),
+                    Err(e) => format!("Could not save lyrics: {e}"),
+                };
+                self.show_toast(msg, None);
+                if path == self.art_requested_path {
+                    let parsed = player_core::lyrics::Lyrics::parse(&text);
+                    self.lyrics = (!parsed.lines.is_empty()).then_some(parsed);
+                    self.lyrics_line = None;
+                    self.show_lyrics = self.lyrics.is_some();
+                }
+            }
         }
     }
 
@@ -2063,6 +2139,9 @@ impl PlayerApp {
                         self.lyrics_line = None;
                         let v = if self.show_lyrics { "1" } else { "0" };
                         self.save_setting("show_lyrics", v);
+                    }
+                    if self.show_lyrics && ui.small_button("Edit").clicked() {
+                        self.open_lyrics_editor(status.path.clone());
                     }
                     if self.show_lyrics && synced {
                         let mut step = 0;
@@ -4581,6 +4660,7 @@ impl eframe::App for PlayerApp {
             });
         self.draw_playlist_dialog(&ctx);
         self.draw_delete_dialog(&ctx);
+        self.draw_lyrics_editor(&ctx);
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 4)))

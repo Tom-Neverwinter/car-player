@@ -158,7 +158,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Artist images and biographies** *(BP)*: Last.fm no longer serves artist images; bios work
 - [x] **Tag editor** 📋 *(BP)* · UI
 - [x] ✅ **Lyrics**: embedded tags and `.lrc` files, synced scrolling, offset *(PA, BP)* · UI
-- [ ] **Edit and save lyrics** *(BP)* · UI
+- [x] ✅ **Edit and save lyrics** *(BP)* · UI
 - [ ] **Search the web for lyrics** *(BP)*
 
 ## 9. Car, buttons and voice

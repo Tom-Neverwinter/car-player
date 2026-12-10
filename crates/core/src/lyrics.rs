@@ -73,13 +73,16 @@ impl Lyrics {
 
     /// The song's lyrics: `song.lrc` beside it first, then the tags.
     pub fn load(song: &Path) -> Option<Lyrics> {
-        let lrc = song.with_extension("lrc");
-        let text = std::fs::read(&lrc)
-            .ok()
-            .map(|b| String::from_utf8(b.clone()).unwrap_or_else(|_| b.iter().map(|&c| c as char).collect()))
-            .or_else(|| crate::decode::embedded_lyrics(song))?;
-        Some(Lyrics::parse(&text)).filter(|l| !l.lines.is_empty())
+        Some(Lyrics::parse(&raw_text(song)?)).filter(|l| !l.lines.is_empty())
     }
+}
+
+/// The lyrics as written (LRC or plain): `song.lrc` beside the song, else its tags.
+pub fn raw_text(song: &Path) -> Option<String> {
+    std::fs::read(song.with_extension("lrc"))
+        .ok()
+        .map(|b| String::from_utf8(b.clone()).unwrap_or_else(|_| b.iter().map(|&c| c as char).collect()))
+        .or_else(|| crate::decode::embedded_lyrics(song))
 }
 
 /// `mm:ss`, `mm:ss.xx` or `mm:ss.xxx` in milliseconds.

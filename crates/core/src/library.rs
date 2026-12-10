@@ -302,6 +302,7 @@ impl Library {
                     path TEXT NOT NULL,
                     pos_ms INTEGER NOT NULL,
                     created INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS lyrics_edit(path TEXT PRIMARY KEY, text TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS scrobbles(
                     at INTEGER NOT NULL,
                     artist TEXT NOT NULL,
@@ -1663,6 +1664,24 @@ impl Library {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Lyrics the user typed or corrected for a song, which win over its .lrc and tags.
+    pub fn edited_lyrics(&self, path: &str) -> Option<String> {
+        self.db.query_row("SELECT text FROM lyrics_edit WHERE path = ?1", [path], |r| r.get(0)).ok()
+    }
+
+    /// Saves edited lyrics (empty text removes the edit). Also writes them to `song.lrc` so other apps see them,
+    /// when Android lets us create that file; true if the .lrc was written.
+    pub fn save_lyrics(&self, path: &str, text: &str) -> Result<bool, String> {
+        let e = |e: rusqlite::Error| e.to_string();
+        if text.trim().is_empty() {
+            self.db.execute("DELETE FROM lyrics_edit WHERE path = ?1", [path]).map_err(e)?;
+            return Ok(false);
+        }
+        self.db.execute("INSERT OR REPLACE INTO lyrics_edit(path, text) VALUES(?1, ?2)", [path, text]).map_err(e)?;
+        self.db.execute("UPDATE tracks SET lyrics = ?2 WHERE path = ?1", [path, text]).map_err(e)?;
+        Ok(std::fs::write(Path::new(path).with_extension("lrc"), text).is_ok())
     }
 
     /// Fills the temp table `hits(path, n)`: how often each track was played (our log plus Last.fm scrobbles matched by

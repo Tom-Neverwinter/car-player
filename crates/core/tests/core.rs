@@ -1452,3 +1452,23 @@ fn lyrics_load_from_an_lrc_beside_the_song() {
     assert_eq!(l.current(2_000).map(|i| l.lines[i].text.as_str()), Some("Hello"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn edited_lyrics_are_kept_and_written_beside_the_song() {
+    use player_core::library::Library;
+    let dir = std::env::temp_dir().join(format!("player-lyedit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let song = dir.join("s.flac");
+    std::fs::copy(fx("a-44k.flac"), &song).unwrap();
+    let lib = Library::open(&dir.join("lib.sqlite")).unwrap();
+    let p = song.to_string_lossy().into_owned();
+    assert_eq!(lib.edited_lyrics(&p), None);
+    assert!(lib.save_lyrics(&p, "[00:01.00]Edited").unwrap(), ".lrc written");
+    assert_eq!(lib.edited_lyrics(&p).as_deref(), Some("[00:01.00]Edited"));
+    assert_eq!(std::fs::read_to_string(dir.join("s.lrc")).unwrap(), "[00:01.00]Edited");
+    lib.save_lyrics(&p, "  ").unwrap();
+    assert_eq!(lib.edited_lyrics(&p), None, "clearing removes the edit");
+    drop(lib);
+    std::fs::remove_dir_all(&dir).ok();
+}
