@@ -188,7 +188,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Skins/themes** *(PA, Plan)*
 - [ ] **Dark / black / light themes**, follow day/night *(PA, BP)*
 - [ ] **Accent color**, colors taken from the album art *(PA, BP)*
-- [ ] **Blurred album-art background** *(PA, BP)*
+- [x] ✅ **Blurred album-art background** *(PA, BP)*
 - [ ] **Custom font** and font sizes *(BP)*
 - [ ] **Animations and page transitions** *(BP)*
 - [ ] **Third-party skin packs** *(PA)*

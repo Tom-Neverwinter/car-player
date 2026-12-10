@@ -756,11 +756,14 @@ struct DecodedArt {
     path: String,
     image: Option<ColorImage>,
     extracted_accent: Option<Color32>,
+    /// A 12×12 copy of the cover: stretched with linear filtering it reads as a heavy blur, for the background.
+    blur: Option<ColorImage>,
 }
 
 struct ArtCache {
     tex: Option<TextureHandle>,
     extracted_accent: Option<Color32>,
+    blur_tex: Option<TextureHandle>,
 }
 
 #[derive(Clone)]
@@ -839,6 +842,8 @@ pub struct PlayerApp {
     lyrics_offset_ms: i64,
     /// The lyrics editor: song path and the text being edited.
     lyrics_editor: Option<(String, String)>,
+    /// A blurred copy of the cover behind Now Playing.
+    art_background: bool,
 
     // Custom seekbar drag state
     scrub_frac: Option<f32>,
@@ -986,6 +991,7 @@ impl PlayerApp {
             lyrics_line: None,
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
+            art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
             scrub_frac: None,
             cached_letter_first_idx: [None; 27],
             last_lib_scroll_y: 0.0,
@@ -1293,6 +1299,7 @@ impl PlayerApp {
                 self.art = Some(ArtCache {
                     tex: None,
                     extracted_accent: None,
+                    blur_tex: None,
                 });
             } else {
                 let req_path = status.path.clone();
@@ -1329,9 +1336,11 @@ impl PlayerApp {
             let tex = ready
                 .image
                 .map(|cimg| ctx.load_texture(format!("cover:{}", ready.path), cimg, TextureOptions::LINEAR));
+            let blur_tex = ready.blur.map(|b| ctx.load_texture(format!("blur:{}", ready.path), b, TextureOptions::LINEAR));
             self.art = Some(ArtCache {
                 tex,
                 extracted_accent: ready.extracted_accent,
+                blur_tex,
             });
         }
 
@@ -2062,6 +2071,22 @@ impl PlayerApp {
         let links = self.cur_links.clone();
         let has_track = !status.path.is_empty();
         let mut pending_jump: Option<(String, String)> = None;
+
+        if self.art_background
+            && has_track
+            && let Some(tex) = self.art.as_ref().and_then(|a| a.blur_tex.as_ref())
+        {
+            // fill the panel, cropping the square image to its shape
+            let r = ui.max_rect();
+            let a = (r.width() / r.height()).clamp(0.01, 100.0);
+            let uv = if a < 1.0 {
+                Rect::from_min_max(Pos2::new(0.5 - a / 2.0, 0.0), Pos2::new(0.5 + a / 2.0, 1.0))
+            } else {
+                Rect::from_min_max(Pos2::new(0.0, 0.5 - 0.5 / a), Pos2::new(1.0, 0.5 + 0.5 / a))
+            };
+            let alpha = if self.theme.is_light() { 60 } else { 80 };
+            ui.painter().image(tex.id(), r, uv, Color32::from_white_alpha(alpha));
+        }
 
         let avail_w = ui.available_width();
         let avail_h = ui.available_height();
@@ -3390,6 +3415,10 @@ impl PlayerApp {
                         self.save_setting("show_format", if f { "1" } else { "0" });
                     }
                 });
+                if ui.checkbox(&mut self.art_background, "Blurred cover behind Now Playing").changed() {
+                    let v = if self.art_background { "1" } else { "0" };
+                    self.save_setting("art_background", v);
+                }
                 let mut folder_first = player_core::decode::FOLDER_ART_FIRST.load(Ordering::Relaxed);
                 if ui.checkbox(&mut folder_first, "Prefer the folder's cover image (cover.jpg) over art inside the file").changed() {
                     player_core::decode::FOLDER_ART_FIRST.store(folder_first, Ordering::Relaxed);
@@ -4743,6 +4772,7 @@ fn decode_art_off_thread(path: &str) -> DecodedArt {
             path: String::new(),
             image: None,
             extracted_accent: None,
+            blur: None,
         };
     }
     let Some(bytes) = decode::art(Path::new(path)) else {
@@ -4750,6 +4780,7 @@ fn decode_art_off_thread(path: &str) -> DecodedArt {
             path: path.to_string(),
             image: None,
             extracted_accent: None,
+            blur: None,
         };
     };
     let Ok(img) = image::load_from_memory(&bytes) else {
@@ -4757,8 +4788,11 @@ fn decode_art_off_thread(path: &str) -> DecodedArt {
             path: path.to_string(),
             image: None,
             extracted_accent: None,
+            blur: None,
         };
     };
+    let small = img.resize_exact(12, 12, image::imageops::FilterType::Triangle).to_rgba8();
+    let blur = Some(ColorImage::from_rgba_unmultiplied([12, 12], small.as_raw()));
     let thumb = img.thumbnail(512, 512).to_rgba8();
     let (w, h) = (thumb.width() as usize, thumb.height() as usize);
     let raw = thumb.into_raw();
@@ -4768,6 +4802,7 @@ fn decode_art_off_thread(path: &str) -> DecodedArt {
         path: path.to_string(),
         image: Some(cimg),
         extracted_accent,
+        blur,
     }
 }
 
