@@ -283,7 +283,8 @@ pub fn apply_theme(ctx: &Context, theme: AppTheme, ui_style: UiStyle, ui_scale: 
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.hairline);
     v.widgets.noninteractive.corner_radius = cr;
 
-    v.widgets.inactive.bg_fill = p.bg_card;
+    v.widgets.inactive.bg_fill = p.bg_elevated; // slider rails and checkbox boxes; bg_card made them invisible on cards
+    v.slider_trailing_fill = true;
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_secondary);
     v.widgets.inactive.bg_stroke = Stroke::NONE;

@@ -1676,11 +1676,6 @@ impl PlayerApp {
             .inner_margin(Margin::symmetric(12, 7))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    // a long message wraps instead of widening the whole dock
-                    let room = (ui.available_width() - if rescue.is_some() { 150.0 } else { 32.0 }).max(80.0);
-                    ui.allocate_ui(Vec2::new(room, 0.0), |ui| {
-                        ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(p.text_secondary)).wrap());
-                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Close, 20.0, Color32::TRANSPARENT, p.text_muted, 4.0).clicked() {
                             dismiss = true;
@@ -1692,6 +1687,10 @@ impl PlayerApp {
                         {
                             mark_hol = true;
                         }
+                        // a long message wraps in the room the buttons leave instead of widening the dock
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(p.text_secondary)).wrap());
+                        });
                     });
                 });
             });
@@ -3054,6 +3053,8 @@ impl PlayerApp {
         let fam = self.font_family();
 
         ScrollArea::vertical().id_salt("settings_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            // long labels beside buttons wrap instead of widening every card past the screen edge
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             // -----------------------------------------------------------------
             // 1. DISPLAY, SCALING & THEME
             // -----------------------------------------------------------------
@@ -3111,7 +3112,7 @@ impl PlayerApp {
                 let cols = if avail > 520.0 { 4 } else { 2 };
                 let tile_w = ((avail - (cols as f32 - 1.0) * 8.0) / cols as f32).max(105.0);
                 for row_themes in ALL_THEMES.chunks(cols) {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         for &th in row_themes {
                             let tp = th.palette();
@@ -3183,14 +3184,16 @@ impl PlayerApp {
                 }
 
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Top offset").size(12.5).color(p.text_muted));
+                    ui.end_row();
                     if ui.add(egui::Slider::new(&mut self.top_inset, -20.0..=40.0).suffix(" pt")).changed() {
                         new_top = Some(self.top_inset);
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Bottom offset").size(12.5).color(p.text_muted));
+                    ui.end_row();
                     if ui.add(egui::Slider::new(&mut self.bottom_inset, -12.0..=48.0).suffix(" pt")).changed() {
                         new_bot = Some(self.bottom_inset);
                     }
@@ -3353,16 +3356,18 @@ impl PlayerApp {
                 });
 
                 if status.replay_gain {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Files without ReplayGain tags:").size(13.0).color(p.text_secondary));
+                        ui.end_row();
                         let mut db = status.untagged_db;
                         if ui.add(egui::Slider::new(&mut db, -12.0..=6.0).step_by(0.5).suffix(" dB")).changed() {
                             new_untagged = Some(db);
                         }
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Preamp:").size(13.0).color(p.text_secondary));
+                    ui.end_row();
                     let mut db = status.preamp_db;
                     if ui
                         .add(egui::Slider::new(&mut db, -12.0..=6.0).step_by(0.5).suffix(" dB"))
@@ -3398,6 +3403,7 @@ impl PlayerApp {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Balance:").size(13.0).color(p.text_secondary));
+                    ui.end_row();
                     let r = ui.add(
                         egui::Slider::new(&mut self.balance, -1.0..=1.0)
                             .show_value(false)
@@ -3560,7 +3566,7 @@ impl PlayerApp {
                     self.eq_presets.remove(i);
                     presets_changed = true;
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add_sized([150.0, 26.0], TextEdit::singleline(&mut self.eq_name).hint_text("Preset name"));
                     let name = self.eq_name.trim().to_string();
                     if ui.add_enabled(!name.is_empty(), egui::Button::new("Save")).clicked() {
@@ -3579,7 +3585,7 @@ impl PlayerApp {
                         presets_changed = true;
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     // Android only lets an app write non-audio files to shared storage in Download/
                     let dir = if cfg!(target_os = "android") {
                         PathBuf::from("/storage/emulated/0/Download")
@@ -3618,7 +3624,7 @@ impl PlayerApp {
                 }
                 ui.add_space(4.0);
                 ui.add_enabled_ui(self.eq.on, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let w = ((ui.available_width() - 9.0 * 4.0) / 10.0).clamp(26.0, 56.0);
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (i, f) in BANDS.iter().enumerate() {
@@ -3633,7 +3639,7 @@ impl PlayerApp {
                         }
                     });
                     for (name, v) in [("Bass", &mut self.eq.bass), ("Treble", &mut self.eq.treble)] {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(format!("{name}:")).size(13.0).color(p.text_secondary));
                             let r = ui.add(egui::Slider::new(v, -12.0..=12.0).step_by(0.5).suffix(" dB"));
                             save |= r.drag_stopped() || (r.changed() && !r.dragged());
@@ -3793,7 +3799,7 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Back up now…").clicked() {
                         self.core.backup_or_restore("backup");
                     }
@@ -4494,6 +4500,7 @@ fn settings_section(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, bo
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.set_max_width(ui.available_width());
             ui.label(RichText::new(heading).size(15.0).strong().color(pal.text_primary));
             ui.add_space(6.0);
             body(ui);
