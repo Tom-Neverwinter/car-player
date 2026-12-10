@@ -1156,6 +1156,8 @@ pub struct PlayerApp {
     show_waveform: bool,
     /// (path, peaks) of the song the waveform was worked out for.
     waveform: Arc<Mutex<(String, Vec<f32>)>>,
+    /// (path, chapters) of the playing song.
+    chapters: Arc<Mutex<(String, Vec<player_core::chapters::Chapter>)>>,
     seek_step_secs: u64,
     resume_session: bool,
     skip_cooldown_hours: i64,
@@ -1318,6 +1320,7 @@ impl PlayerApp {
             show_seek_buttons,
             show_waveform: cfg.get("waveform").is_some_and(|s| s == "1"),
             waveform: Arc::new(Mutex::new((String::new(), Vec::new()))),
+            chapters: Arc::new(Mutex::new((String::new(), Vec::new()))),
             seek_step_secs,
             resume_session,
             skip_cooldown_hours,
@@ -1653,6 +1656,18 @@ impl PlayerApp {
                         })
                         .ok();
                 }
+                let (path, slot, ctx2) = (status.path.clone(), Arc::clone(&self.chapters), ctx.clone());
+                std::thread::Builder::new()
+                    .name("chapters".into())
+                    .spawn(move || {
+                        let c = player_core::chapters::read(Path::new(&path));
+                        let show = !c.is_empty();
+                        *slot.lock().unwrap() = (path, c);
+                        if show {
+                            ctx2.request_repaint();
+                        }
+                    })
+                    .ok();
                 let req_path = status.path.clone();
                 let slot = Arc::clone(&self.pending_art);
                 let ly_slot = Arc::clone(&self.pending_lyrics);
@@ -3122,6 +3137,23 @@ impl PlayerApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(pad_x);
                     ui.label(RichText::new(fmt_ms(status.dur_ms)).size(12.2).color(p.text_muted));
+                    let ch = self.chapters.lock().unwrap();
+                    if ch.0 == status.path && ch.1.len() > 1 {
+                        // the chapter we're in, and a list to jump to another
+                        let cur = ch.1.iter().rposition(|c| c.at_ms <= status.pos_ms).unwrap_or(0);
+                        let name = if ch.1[cur].title.is_empty() { format!("Chapter {}", cur + 1) } else { ch.1[cur].title.clone() };
+                        ui.menu_button(RichText::new(format!("☰ {}", truncate_str(&name, 24))).size(12.2), |ui| {
+                            ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                for (i, c) in ch.1.iter().enumerate() {
+                                    let t = if c.title.is_empty() { format!("Chapter {}", i + 1) } else { c.title.clone() };
+                                    if ui.selectable_label(i == cur, format!("{}  {t}", fmt_ms(c.at_ms))).clicked() {
+                                        self.core.engine.send(Cmd::Seek(c.at_ms));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                    }
                 });
             });
 

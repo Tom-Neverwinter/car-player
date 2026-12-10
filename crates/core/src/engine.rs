@@ -1967,7 +1967,7 @@ mod tests {
         assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) - 1.0).abs() < 0.01, "plus the song's own offset");
         assert!((db(compute_gain(&d, ReplayGainMode::Off, false, false, 0.0, -6.0)) - 3.0).abs() < 0.01, "even with ReplayGain off");
         d.tags.rg_track = None;
-        d.gain_note = crate::decode::GainNote { user_db: 0.0, scanned_db: Some(-4.0) };
+        d.gain_note = crate::decode::GainNote { user_db: 0.0, scanned_db: Some(-4.0), speed: 0.0 };
         assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 0.0, -6.0)) + 4.0).abs() < 0.01, "scanned gain beats the untagged default");
     }
 }
