@@ -117,6 +117,54 @@ fn folders_browse_as_a_tree() {
 }
 
 #[test]
+fn composers_list_from_tags() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-composer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    let pcm = vec![0.1f32; 44_100 * 2];
+    let tags = Tags { title: "Air".into(), composer: "J. S. Bach".into(), ..Tags::default() };
+    encode_pcm(&pcm, 44_100, &tags, &root.join("m/air.flac"), EncodeFormat::Flac).unwrap();
+    encode_pcm(&pcm, 44_100, &Tags { title: "Untagged".into(), ..Tags::default() }, &root.join("m/x.flac"), EncodeFormat::Flac).unwrap();
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&root.join("m")).unwrap();
+    let c = lib.children("composers").unwrap();
+    assert_eq!(c.iter().map(|i| (i.title.as_str(), i.subtitle.as_str())).collect::<Vec<_>>(), [("J. S. Bach", "1 song")]);
+    assert_eq!(lib.tracks(&c[0].id).unwrap()[0].1, "Air");
+    drop(lib);
+
+    // a library from before the composer column: opening it adds the column and the next scan re-reads the files
+    let old = root.join("old.sqlite");
+    {
+        let db = rusqlite::Connection::open(&old).unwrap();
+        db.execute_batch(
+            "CREATE TABLE tracks(path TEXT PRIMARY KEY, folder TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+             title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, album_artist TEXT NOT NULL,
+             genre TEXT NOT NULL, year INTEGER NOT NULL, track INTEGER NOT NULL, disc INTEGER NOT NULL,
+             dur_ms INTEGER NOT NULL, auto_holiday INTEGER NOT NULL DEFAULT 0);",
+        )
+        .unwrap();
+        // exactly what the scanner will see, so only the upgrade can make it re-read the file
+        for (p, mtime, size) in player_core::scan_all(&root.join("m")).audio {
+            let folder = p.parent().unwrap().to_string_lossy().into_owned();
+            db.execute(
+                "INSERT INTO tracks VALUES(?1, ?2, ?3, ?4, 'Air', '', '', '', '', 0, 0, 0, 1000, 0)",
+                rusqlite::params![p.to_string_lossy(), folder, mtime, size],
+            )
+            .unwrap();
+        }
+    }
+    let mut lib = Library::open(&old).unwrap();
+    assert!(lib.children("composers").unwrap().is_empty(), "not read yet");
+    lib.update(&root.join("m")).unwrap();
+    assert_eq!(lib.children("composers").unwrap().len(), 1, "re-read after the upgrade");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn shuffle_is_a_permutation() {
     let mut v: Vec<u32> = (0..100).collect();
     player_core::shuffle(&mut v);
@@ -585,6 +633,7 @@ fn roundtrip_all_encoders_and_transcode_chain() {
         album: "Codec Suite".into(),
         album_artist: "Snowbeat DSP".into(),
         genre: "Ambient".into(),
+        composer: "Ice Quartet".into(),
         year: 2026,
         track: 7,
         ..Tags::default()
@@ -611,6 +660,7 @@ fn roundtrip_all_encoders_and_transcode_chain() {
     let (r, fr, tg, dec_m4a, _) = collect_all(&m4a, false);
     assert_eq!((r, fr), (rate, Some(n_frames as u64)));
     assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.album.as_str(), tg.track), ("Glacier Drift", "Snowbeat DSP", "Codec Suite", 7));
+    assert_eq!(tg.composer, "Ice Quartet");
     assert_eq!(dec_m4a.len(), pcm.len());
     for (i, (&orig, &got)) in pcm.iter().zip(&dec_m4a).enumerate() {
         let q_orig = (orig * 32_767.0).round() / 32_768.0;
@@ -623,6 +673,7 @@ fn roundtrip_all_encoders_and_transcode_chain() {
     let (r, fr, tg, dec_flac, ver) = collect_all(&flac, true);
     assert_eq!((r, fr, ver), (rate, Some(n_frames as u64), Some(true)));
     assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.year), ("Glacier Drift", "Snowbeat DSP", 2026));
+    assert_eq!(tg.composer, "Ice Quartet");
     assert_eq!(dec_flac.len(), pcm.len());
 
     // 3. Lossless True Audio (`.tta`): verify 100% bit-exact 16-bit round-trip + ID3v2.3 tags + seek
@@ -631,6 +682,7 @@ fn roundtrip_all_encoders_and_transcode_chain() {
     let (r, fr, tg, dec_tta, _) = collect_all(&tta, false);
     assert_eq!((r, fr), (rate, Some(n_frames as u64)));
     assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.album.as_str()), ("Glacier Drift", "Snowbeat DSP", "Codec Suite"));
+    assert_eq!(tg.composer, "Ice Quartet");
     assert_eq!(dec_tta.len(), pcm.len());
     for (i, (&orig, &got)) in pcm.iter().zip(&dec_tta).enumerate() {
         let q_orig = (orig * 32_767.0).round() / 32_768.0;
@@ -659,6 +711,7 @@ fn roundtrip_all_encoders_and_transcode_chain() {
         let (r, _fr, tg, dec_mp3, _) = collect_all(&mp3, false);
         assert_eq!(r, rate);
         assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.track), ("Glacier Drift", "Snowbeat DSP", 7));
+        assert_eq!(tg.composer, "Ice Quartet");
         let got_frames = dec_mp3.len() / 2;
         assert!(got_frames.abs_diff(n_frames) <= 1152, "MP3 frames {got_frames} vs {n_frames}");
         let rms: f32 = (dec_mp3.iter().map(|s| s * s).sum::<f32>() / dec_mp3.len() as f32).sqrt();
@@ -680,6 +733,7 @@ fn roundtrip_all_encoders_and_transcode_chain() {
         assert_eq!(dec_op.len() / 2, expected_48k, "{name} gapless trimmed Opus sample count");
         if has_tags {
             assert_eq!((tg.title.as_str(), tg.artist.as_str()), ("Glacier Drift", "Snowbeat DSP"));
+            assert_eq!(tg.composer, "Ice Quartet");
         }
         let rms: f32 = (dec_op.iter().map(|s| s * s).sum::<f32>() / dec_op.len() as f32).sqrt();
         assert!(rms > 0.28 && rms < 0.55, "{name} RMS {rms}");

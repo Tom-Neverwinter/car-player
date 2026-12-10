@@ -943,6 +943,12 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
+                    id: "composers".into(),
+                    title: "Composers".into(),
+                    subtitle: "From the composer tag".into(),
+                    playable: false,
+                },
+                Item {
                     id: "years".into(),
                     title: "Years".into(),
                     subtitle: "Newest first".into(),
@@ -2125,7 +2131,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {

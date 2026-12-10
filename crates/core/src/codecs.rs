@@ -1164,6 +1164,7 @@ pub(crate) fn parse_id3v2_text(buf: &mut [u8], tags: &mut Tags) {
                 b"TALB" if tags.album.is_empty() => tags.album = text,
                 b"TPE2" if tags.album_artist.is_empty() => tags.album_artist = text,
                 b"TCON" if tags.genre.is_empty() => tags.genre = text,
+                b"TCOM" if tags.composer.is_empty() => tags.composer = text,
                 b"TYER" | b"TDRC" if tags.year == 0 => {
                     tags.year = text.chars().take(4).collect::<String>().parse().unwrap_or(0);
                 }

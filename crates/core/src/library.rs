@@ -224,7 +224,7 @@ impl Library {
                     path TEXT PRIMARY KEY, folder TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
                     title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, album_artist TEXT NOT NULL,
                     genre TEXT NOT NULL, year INTEGER NOT NULL, track INTEGER NOT NULL, disc INTEGER NOT NULL,
-                    dur_ms INTEGER NOT NULL, auto_holiday INTEGER NOT NULL DEFAULT 0);
+                    dur_ms INTEGER NOT NULL, auto_holiday INTEGER NOT NULL DEFAULT 0, composer TEXT NOT NULL DEFAULT '');
                  CREATE TABLE IF NOT EXISTS stats(
                     path TEXT PRIMARY KEY,
                     likes INTEGER NOT NULL DEFAULT 0,
@@ -260,6 +260,15 @@ impl Library {
                 .unwrap_or(false);
             if !has_col {
                 let _ = db.execute("ALTER TABLE tracks ADD COLUMN auto_holiday INTEGER NOT NULL DEFAULT 0", []);
+            }
+            let has_composer: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'composer'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_composer {
+                let _ = db.execute("ALTER TABLE tracks ADD COLUMN composer TEXT NOT NULL DEFAULT ''", []);
+                // older rows never read the composer tag: the next scan re-reads every file once
+                let _ = db.execute("UPDATE tracks SET mtime = -1", []);
             }
             ready_set.lock().unwrap().insert(path.to_path_buf());
         }
@@ -341,9 +350,9 @@ impl Library {
                 let tx = self.db.transaction().map_err(e)?;
                 for (key, folder, mtime, size, t, dur, hol) in rows {
                     tx.execute(
-                        "INSERT OR REPLACE INTO tracks(path,folder,mtime,size,title,artist,album,album_artist,genre,year,track,disc,dur_ms,auto_holiday)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-                        params![key, folder, mtime, size, t.title, t.artist, t.album, t.album_artist, t.genre, t.year, t.track, t.disc, dur, hol],
+                        "INSERT OR REPLACE INTO tracks(path,folder,mtime,size,title,artist,album,album_artist,genre,year,track,disc,dur_ms,auto_holiday,composer)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                        params![key, folder, mtime, size, t.title, t.artist, t.album, t.album_artist, t.genre, t.year, t.track, t.disc, dur, hol, t.composer],
                     )
                     .map_err(e)?;
                     changed += 1;
@@ -871,6 +880,7 @@ impl Library {
                     "album" => Item { id: format!("album{SEP}{b}{SEP}{a}"), title: or_unknown(&a, "album"), subtitle: or_unknown(&b, "artist"), playable: false },
                     "genre" => Item { id: format!("genre{SEP}{a}"), title: or_unknown(&a, "genre"), subtitle: songs, playable: false },
                     "year" => Item { id: format!("year{SEP}{a}"), title: a, subtitle: songs, playable: false },
+                    "composer" => Item { id: format!("composer{SEP}{a}"), title: a, subtitle: songs, playable: false },
                     _ => Item { id: format!("folder{SEP}{a}"), title: b, subtitle: songs, playable: false },
                 });
             }
@@ -997,6 +1007,11 @@ impl Library {
             }
             "recent_albums" => list(&format!("{albums} GROUP BY t.album, w ORDER BY MAX(t.mtime) DESC LIMIT 100"), "album", &[])?,
             "years" => list("SELECT CAST(t.year AS TEXT), '', COUNT(*) FROM tracks t WHERE t.year > 0 GROUP BY t.year ORDER BY t.year DESC", "year", &[])?,
+            "composers" => list(
+                "SELECT t.composer, '', COUNT(*) FROM tracks t WHERE t.composer != '' GROUP BY t.composer ORDER BY t.composer COLLATE NOCASE",
+                "composer",
+                &[],
+            )?,
             "genres" => list("SELECT t.genre, '', COUNT(*) FROM tracks t GROUP BY t.genre ORDER BY t.genre = '', t.genre COLLATE NOCASE", "genre", &[])?,
             // folders named by their path under the music root, so "Disc 1" folders stay distinguishable
             "folders" if self.get_setting("folders_flat").as_deref() == Some("1") => {
@@ -1154,6 +1169,7 @@ impl Library {
                 format!("{WHO} COLLATE NOCASE, t.album, {in_album}"),
                 vec![],
             ),
+            "composer" => ("t.composer = ?1".into(), format!("t.album COLLATE NOCASE, {in_album}"), vec![rest.into()]),
             "year" => ("t.year = ?1".into(), format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![rest.into()]),
             "most_month" => {
                 let since = now - 30 * 86_400;

@@ -324,6 +324,7 @@ fn build_id3v23(tags: &Tags) -> Vec<u8> {
     add(b"TALB", &tags.album);
     add(b"TPE2", &tags.album_artist);
     add(b"TCON", &tags.genre);
+    add(b"TCOM", &tags.composer);
     if tags.year > 0 {
         add(b"TYER", &tags.year.to_string());
     }
@@ -466,6 +467,7 @@ fn build_opus_tags(tags: &Tags) -> OpusTags {
     add("ALBUM", &tags.album);
     add("ALBUMARTIST", &tags.album_artist);
     add("GENRE", &tags.genre);
+    add("COMPOSER", &tags.composer);
     if tags.year > 0 {
         add("DATE", &tags.year.to_string());
     }
@@ -611,6 +613,7 @@ fn build_vorbis_comment_payload(tags: &Tags) -> Vec<u8> {
     push("ALBUM", &tags.album);
     push("ALBUMARTIST", &tags.album_artist);
     push("GENRE", &tags.genre);
+    push("COMPOSER", &tags.composer);
     if tags.year > 0 {
         push("DATE", &tags.year.to_string());
     }
@@ -1001,6 +1004,7 @@ fn build_mp4_ilst(tags: &Tags) -> Vec<u8> {
     push_utf8(b"\xa9alb", &tags.album);
     push_utf8(b"aART", &tags.album_artist);
     push_utf8(b"\xa9gen", &tags.genre);
+    push_utf8(b"\xa9wrt", &tags.composer);
     if tags.year > 0 {
         push_utf8(b"\xa9day", &tags.year.to_string());
     }
