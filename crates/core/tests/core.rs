@@ -572,6 +572,36 @@ fn engine_plays_a_queue_through_to_the_end() {
 
 #[test]
 #[ignore = "needs an audio output device; run with --ignored"]
+fn engine_double_speed_moves_twice_as_fast() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    let song = std::env::temp_dir().join(format!("player-speed-{}.flac", std::process::id()));
+    let pcm: Vec<f32> = (0..8 * 44_100).flat_map(|i| [(i as f32 * 0.06).sin() * 0.1; 2]).collect();
+    encode_pcm(&pcm, 44_100, &Tags::default(), &song, EncodeFormat::Flac).unwrap();
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![song.clone()], 0));
+    std::thread::sleep(Duration::from_millis(300));
+    e.send(Cmd::SetSpeed { tempo: 2.0, pitch: 0.0 });
+    std::thread::sleep(Duration::from_millis(200));
+    let a = e.status();
+    std::thread::sleep(Duration::from_millis(1000));
+    let b = e.status();
+    assert_eq!(b.tempo, 2.0);
+    let moved = b.pos_ms - a.pos_ms;
+    assert!((1700..2300).contains(&moved), "moved {moved} ms in 1 s");
+    e.send(Cmd::SetSpeed { tempo: 1.0, pitch: 0.0 });
+    std::thread::sleep(Duration::from_millis(200));
+    let c = e.status();
+    std::thread::sleep(Duration::from_millis(500));
+    let moved = e.status().pos_ms - c.pos_ms;
+    assert!((400..650).contains(&moved), "back to normal: {moved} ms");
+    e.send(Cmd::Stop);
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = std::fs::remove_file(&song);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
 fn engine_longer_pause_fade_takes_longer() {
     let e = Engine::new();
     e.send(Cmd::SetPauseFadeMs(800));

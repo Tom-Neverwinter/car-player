@@ -41,7 +41,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Per-track resume** for long tracks (audiobooks, mixes) *(PA "Store/Restore Per Track Progress")*
 - [x] ✅ **Bookmarks** inside a track *(BP)*
 - [x] ✅ **A–B loop / start and end markers** *(BP)*
-- [ ] **Playback speed and pitch control** *(BP)*
+- [x] ✅ **Playback speed and pitch control** *(BP)*
 - [x] ✅ **Repeat**: off / all / one *(PA, BP)*
 - [x] ✅ **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
 - [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*

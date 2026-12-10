@@ -134,6 +134,9 @@ pub struct Status {
     pub crossfade_ms: u32,
     pub album_gain: bool,
     pub applied_gain_db: f32,
+    /// Playback speed (1 = normal; 0 is read as 1) and pitch shift in semitones.
+    pub tempo: f32,
+    pub pitch: f32,
     /// Live 12-band audio level envelope (0.0 ..= 1.0) for the Now Playing spectrum visualizer.
     pub bars: [f32; 12],
     /// The last file or output that failed, for the UI.
@@ -190,6 +193,8 @@ pub enum Cmd {
     /// Sleep timer by songs: stop after this song and n-1 more (0 cancels).
     StopAfterSongs(u32),
     SetSmoothFade(bool),
+    /// Speed (0.5..=2.0, pitch kept) and pitch shift in semitones (-12..=12).
+    SetSpeed { tempo: f32, pitch: f32 },
     /// Length of the pause/stop fade-out and the resume fade-in (with smooth fade on), 50..=1000 ms.
     SetPauseFadeMs(u32),
     SetCrossfadeMs(u32),
@@ -347,7 +352,9 @@ impl Engine {
 fn snapshot(sh: &Shared) -> Status {
     let mut s = sh.status.lock().unwrap().clone();
     if s.state != State::Stopped && s.rate > 0 {
-        s.pos_ms = s.base_ms + sh.played.load(Relaxed).saturating_sub(s.start) * 1000 / s.rate as u64;
+        let tempo = if s.tempo > 0.0 { s.tempo as f64 } else { 1.0 };
+        // at 1.5× speed each second of output is 1.5 s of the song
+        s.pos_ms = s.base_ms + (sh.played.load(Relaxed).saturating_sub(s.start) as f64 * 1000.0 / s.rate as f64 * tempo) as u64;
     }
     if s.state == State::Playing {
         for (i, b) in sh.bars_bits.iter().enumerate() {
@@ -536,6 +543,12 @@ struct Run {
     out: Option<Out>,
     dec: Option<Decoder>,
     resamp: Option<StereoResampler>,
+    tempo: f32,
+    pitch: f32,
+    /// Speed and pitch stages, built for `speed_rate` on first use; `None` when both are normal or after a reset.
+    stretch: Option<crate::dsp::TimeStretch>,
+    pitch_rs: Option<StereoResampler>,
+    speed_rate: u32,
     /// Lookahead staging tail (up to `crossfade_ms` of stereo output samples) held before `sh.buf` so track EOF
     /// can mix seamlessly with the incoming track without relying on header duration estimates.
     hold: VecDeque<f32>,
@@ -589,6 +602,11 @@ impl Run {
             out: None,
             dec: None,
             resamp: None,
+            tempo: 1.0,
+            pitch: 0.0,
+            stretch: None,
+            pitch_rs: None,
+            speed_rate: 0,
             hold: VecDeque::new(),
             dec_index: 0,
             index: 0,
@@ -621,6 +639,8 @@ impl Run {
         s.rg_mode = self.rg_mode;
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
+        s.tempo = self.tempo;
+        s.pitch = self.pitch;
         s.untagged_db = self.untagged_db;
         s.gap_ms = self.gap_ms;
         s.has_previous = self.previous.is_some();
@@ -938,6 +958,16 @@ impl Run {
                 self.smooth_fade = on;
                 self.sync_settings_status();
             }
+            Cmd::SetSpeed { tempo, pitch } => {
+                let pos = snapshot(&self.sh).pos_ms;
+                self.tempo = tempo.clamp(0.5, 2.0);
+                self.pitch = pitch.clamp(-12.0, 12.0);
+                self.sync_settings_status();
+                // re-cut the buffered audio at the new speed, from where we are
+                if self.state != State::Stopped && !self.queue.is_empty() {
+                    self.seek(pos);
+                }
+            }
             Cmd::SetPauseFadeMs(ms) => self.pause_fade_ms = ms.clamp(50, 1000), // the output buffer holds ~1 s ahead
             Cmd::SetCrossfadeMs(ms) => {
                 self.crossfade_ms = if ms < 500 { 0 } else { ms.min(12_000) };
@@ -1170,6 +1200,7 @@ impl Run {
 
     fn start_with(&mut self, mut i: usize, mut tail: Vec<f32>) {
         self.resume_at = None;
+        (self.stretch, self.pitch_rs) = (None, None);
         self.dec = None;
         self.resamp = None;
         self.hold.clear();
@@ -1379,11 +1410,14 @@ impl Run {
 
     /// Decodes one chunk from `self.dec`, resamples to `out.rate` if needed, and applies ReplayGain + micro-fade.
     fn decode_next_scaled(&mut self) -> Option<Vec<f32>> {
-        let raw = self.dec.as_mut()?.next()?;
-        let mut pcm = if let Some(rs) = &mut self.resamp {
-            rs.process(&raw)
-        } else {
-            raw
+        let mut pcm = loop {
+            let raw = self.dec.as_mut()?.next()?;
+            let pcm = if let Some(rs) = &mut self.resamp { rs.process(&raw) } else { raw };
+            let pcm = self.speed_stages(pcm);
+            // the time-stretch gathers 40 ms before it gives anything back
+            if !pcm.is_empty() {
+                break pcm;
+            }
         };
         let g = self.cur_gain;
         if self.fade_in_rem > 0 && self.fade_in_total > 0 {
@@ -1406,6 +1440,23 @@ impl Run {
             }
         }
         Some(pcm)
+    }
+
+    /// Speed and pitch: time-stretch by tempo/pitch-ratio, then resample by the pitch ratio (shorter = higher).
+    fn speed_stages(&mut self, pcm: Vec<f32>) -> Vec<f32> {
+        if self.tempo == 1.0 && self.pitch == 0.0 {
+            return pcm;
+        }
+        let rate = self.out.as_ref().map_or(48_000, |o| o.rate);
+        let ratio = 2f32.powf(self.pitch / 12.0);
+        if self.speed_rate != rate || (self.stretch.is_none() && self.pitch_rs.is_none()) {
+            let stretch = self.tempo / ratio;
+            self.stretch = ((stretch - 1.0).abs() > 1e-3).then(|| crate::dsp::TimeStretch::new(rate, stretch));
+            self.pitch_rs = (self.pitch != 0.0).then(|| StereoResampler::new((rate as f32 * ratio).round() as u32, rate));
+            self.speed_rate = rate;
+        }
+        let pcm = if let Some(ts) = &mut self.stretch { ts.process(&pcm) } else { pcm };
+        if let Some(rs) = &mut self.pitch_rs { rs.process(&pcm) } else { pcm }
     }
 
     /// Mixes the held outgoing tail (`self.hold`) with the opening seconds of the next playable track using an
@@ -1509,6 +1560,7 @@ impl Run {
 
     fn seek(&mut self, ms: u64) {
         self.resume_at = None;
+        (self.stretch, self.pitch_rs) = (None, None);
         if self.queue.is_empty() || self.index >= self.queue.len() {
             return;
         }
@@ -1621,6 +1673,8 @@ impl Run {
         s.rg_mode = self.rg_mode;
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
+        s.tempo = self.tempo;
+        s.pitch = self.pitch;
         s.untagged_db = self.untagged_db;
         s.gap_ms = self.gap_ms;
         s.has_previous = self.previous.is_some();

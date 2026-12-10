@@ -428,3 +428,126 @@ mod tests {
         assert_eq!(EqSettings::parse(""), EqSettings::default());
     }
 }
+
+/// Tempo change without a pitch change (WSOLA): 40 ms Hann-windowed pieces laid 20 ms apart, each read from
+/// `tempo` × further along the input, nudged up to ±10 ms to where it best matches the audio it overlaps.
+pub struct TimeStretch {
+    tempo: f64,
+    n: usize,
+    hs: usize,
+    search: usize,
+    window: Vec<f32>,
+    /// Interleaved stereo input not yet used.
+    input: Vec<f32>,
+    /// Where the next piece is read from, in frames of `input`.
+    pos: f64,
+    /// The windowed second half of the last piece, added under the next one.
+    overlap: Vec<f32>,
+    /// What naturally followed the last piece in the input: the next piece should look like this.
+    follow: Vec<f32>,
+}
+
+impl TimeStretch {
+    pub fn new(rate: u32, tempo: f32) -> Self {
+        let n = (rate as usize / 25).max(64) & !1; // 40 ms, even
+        let hs = n / 2;
+        // periodic Hann: two copies half a window apart add up to exactly 1
+        let window = (0..n).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos()).collect();
+        TimeStretch {
+            tempo: tempo.clamp(0.25, 4.0) as f64,
+            n,
+            hs,
+            search: rate as usize / 100,
+            window,
+            input: Vec::new(),
+            pos: 0.0,
+            overlap: vec![0.0; hs * 2],
+            follow: Vec::new(),
+        }
+    }
+
+    pub fn process(&mut self, stereo: &[f32]) -> Vec<f32> {
+        self.input.extend_from_slice(stereo);
+        let frames = |v: &Vec<f32>| v.len() / 2;
+        let mut out = Vec::new();
+        while (self.pos as usize) + self.n + self.search < frames(&self.input) {
+            let center = self.pos as usize;
+            let start = if self.follow.is_empty() { center } else { self.best_match(center) };
+            for i in 0..self.hs {
+                for c in 0..2 {
+                    out.push(self.overlap[i * 2 + c] + self.input[(start + i) * 2 + c] * self.window[i]);
+                }
+            }
+            for i in self.hs..self.n {
+                for c in 0..2 {
+                    self.overlap[(i - self.hs) * 2 + c] = self.input[(start + i) * 2 + c] * self.window[i];
+                }
+            }
+            self.follow = self.input[(start + self.hs) * 2..(start + self.hs * 2) * 2].to_vec();
+            self.pos += self.hs as f64 * self.tempo;
+            // drop input no later piece can reach
+            let keep_from = (self.pos as usize).saturating_sub(self.search).min(start + self.hs);
+            if keep_from > 0 {
+                self.input.drain(..keep_from * 2);
+                self.pos -= keep_from as f64;
+            }
+        }
+        out
+    }
+
+    /// The start near `center` whose first half-window best matches `follow` (cross-correlation on the mid signal).
+    fn best_match(&self, center: usize) -> usize {
+        let lo = center.saturating_sub(self.search);
+        let hi = center + self.search;
+        let mut best = (f32::MIN, center);
+        for s in (lo..=hi).step_by(2) {
+            let mut dot = 0.0;
+            for i in (0..self.hs).step_by(2) {
+                let a = self.input[(s + i) * 2] + self.input[(s + i) * 2 + 1];
+                let b = self.follow[i * 2] + self.follow[i * 2 + 1];
+                dot += a * b;
+            }
+            if dot > best.0 {
+                best = (dot, s);
+            }
+        }
+        best.1
+    }
+}
+
+#[cfg(test)]
+mod stretch_tests {
+    use super::*;
+
+    fn tone(rate: u32, hz: f32, secs: f32) -> Vec<f32> {
+        (0..(rate as f32 * secs) as usize).flat_map(|i| {
+            let v = 0.5 * (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin();
+            [v, v]
+        })
+        .collect()
+    }
+
+    fn crossings_per_sec(s: &[f32], rate: u32) -> f32 {
+        let l: Vec<f32> = s.chunks_exact(2).map(|f| f[0]).collect();
+        let n = l.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        n as f32 / (l.len() as f32 / rate as f32)
+    }
+
+    #[test]
+    fn tempo_changes_length_but_not_pitch() {
+        let rate = 48_000;
+        let input = tone(rate, 440.0, 4.0);
+        for tempo in [0.5f32, 1.5, 2.0] {
+            let mut ts = TimeStretch::new(rate, tempo);
+            let mut out = Vec::new();
+            for chunk in input.chunks(4096) {
+                out.extend(ts.process(chunk));
+            }
+            let want = 4.0 / tempo;
+            let got = out.len() as f32 / 2.0 / rate as f32;
+            assert!((got - want).abs() < 0.1, "tempo {tempo}: {got} s, wanted {want}");
+            let hz = crossings_per_sec(&out[rate as usize..], rate);
+            assert!((hz - 440.0).abs() < 8.0, "tempo {tempo}: {hz} Hz");
+        }
+    }
+}

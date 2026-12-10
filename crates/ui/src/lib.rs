@@ -130,6 +130,11 @@ impl CoreContext {
         if let Some(fade) = settings.get("smooth_fade") {
             engine.send(Cmd::SetSmoothFade(fade != "0"));
         }
+        let tempo = settings.get("tempo").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+        let pitch = settings.get("pitch").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        if tempo != 1.0 || pitch != 0.0 {
+            engine.send(Cmd::SetSpeed { tempo, pitch });
+        }
         if let Some(ms) = settings.get("pause_fade_ms").and_then(|s| s.parse::<u32>().ok()) {
             engine.send(Cmd::SetPauseFadeMs(ms));
         }
@@ -4156,6 +4161,32 @@ impl PlayerApp {
                     new_resume = Some(res_on);
                 }
                 let mut noisy = self.core.pause_on_noisy.load(Ordering::Relaxed);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Speed:").size(13.0).color(p.text_secondary));
+                    let tempo = if status.tempo > 0.0 { status.tempo } else { 1.0 };
+                    for t in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
+                        if ui.selectable_label((tempo - t).abs() < 0.01, format!("{t}×")).clicked() {
+                            self.core.engine.send(Cmd::SetSpeed { tempo: t, pitch: status.pitch });
+                            self.save_setting("tempo", &t.to_string());
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Pitch:").size(13.0).color(p.text_secondary));
+                    let mut semis = status.pitch;
+                    if ui.small_button("−").clicked() {
+                        semis = (semis - 1.0).max(-6.0);
+                    }
+                    ui.label(format!("{semis:+.0} semitones"));
+                    if ui.small_button("+").clicked() {
+                        semis = (semis + 1.0).min(6.0);
+                    }
+                    if semis != status.pitch {
+                        let tempo = if status.tempo > 0.0 { status.tempo } else { 1.0 };
+                        self.core.engine.send(Cmd::SetSpeed { tempo, pitch: semis });
+                        self.save_setting("pitch", &semis.to_string());
+                    }
+                });
                 if cfg!(target_os = "android") {
                     ui.label(RichText::new("Notification buttons (the phone shows the first two; Android Auto more):").size(13.0).color(p.text_secondary));
                     ui.horizontal_wrapped(|ui| {
