@@ -171,6 +171,10 @@ mod jni_glue {
             4 => Cmd::Prev,
             5 => Cmd::Seek(arg.max(0) as u64),
             6 => Cmd::JumpTo(arg.max(0) as usize),
+            7 => Cmd::Reshuffle,
+            8 => Cmd::SetRepeat(core().engine.status().repeat.cycle()),
+            // seek by arg ms from here
+            9 => Cmd::Seek((core().engine.status().pos_ms as i64 + arg).max(0) as u64),
             _ => return,
         };
         core().engine.send(c);

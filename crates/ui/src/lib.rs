@@ -859,6 +859,8 @@ pub struct PlayerApp {
     /// Follow the system's dark mode: Daylight by day, the chosen dark theme at night. `shown_theme` is the result.
     follow_system: bool,
     pause_fade_ms: u32,
+    /// Extra media-notification buttons, comma-separated keys (PlaybackService reads the setting).
+    notif_buttons: String,
     shown_theme: AppTheme,
 
     // Custom seekbar drag state
@@ -1011,6 +1013,11 @@ impl PlayerApp {
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
             follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
             pause_fade_ms: cfg.get("pause_fade_ms").and_then(|v| v.parse().ok()).unwrap_or(150),
+            notif_buttons: match cfg.get("notif_buttons").map(String::as_str) {
+                None | Some("") => "like,dislike".into(),
+                Some("none") => String::new(),
+                Some(v) => v.to_string(),
+            },
             shown_theme: AppTheme::default(),
             scrub_frac: None,
             cached_letter_first_idx: [None; 27],
@@ -3882,6 +3889,35 @@ impl PlayerApp {
                     new_resume = Some(res_on);
                 }
                 let mut noisy = self.core.pause_on_noisy.load(Ordering::Relaxed);
+                if cfg!(target_os = "android") {
+                    ui.label(RichText::new("Notification buttons (the phone shows the first two; Android Auto more):").size(13.0).color(p.text_secondary));
+                    ui.horizontal_wrapped(|ui| {
+                        let opts = [("like", "👍"), ("dislike", "👎"), ("shuffle", "Shuffle"), ("repeat", "Repeat"), ("back10", "−10 s"), ("fwd10", "+10 s"), ("stop", "Stop")];
+                        let mut on: Vec<String> = self.notif_buttons.split(',').filter(|k| !k.is_empty()).map(String::from).collect();
+                        let mut changed = false;
+                        for (k, name) in opts {
+                            let pos = on.iter().position(|x| x == k);
+                            let label = match pos {
+                                Some(i) => format!("{}. {name}", i + 1),
+                                None => name.to_string(),
+                            };
+                            if ui.selectable_label(pos.is_some(), label).clicked() {
+                                match pos {
+                                    Some(i) => _ = on.remove(i),
+                                    None if on.len() < 6 => on.push(k.to_string()),
+                                    None => {}
+                                }
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.notif_buttons = on.join(",");
+                            // "none" keeps an empty pick from falling back to the default
+                            let v = if on.is_empty() { "none".to_string() } else { self.notif_buttons.clone() };
+                            self.save_setting("notif_buttons", &v);
+                        }
+                    });
+                }
                 if ui.checkbox(&mut noisy, "Pause when headphones or Bluetooth disconnect").changed() {
                     new_noisy = Some(noisy);
                 }

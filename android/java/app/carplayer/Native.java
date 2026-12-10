@@ -4,7 +4,7 @@ package app.carplayer;
 final class Native {
     static { System.loadLibrary("player_android"); }
 
-    static final int PLAY = 0, PAUSE = 1, STOP = 2, NEXT = 3, PREV = 4, SEEK = 5, JUMP = 6;
+    static final int PLAY = 0, PAUSE = 1, STOP = 2, NEXT = 3, PREV = 4, SEEK = 5, JUMP = 6, SHUFFLE = 7, REPEAT = 8, SEEK_BY = 9;
 
     /** Once per process, before anything plays. */
     static native void init(String filesDir, String musicDir);

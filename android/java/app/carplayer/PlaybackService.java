@@ -40,7 +40,9 @@ public class PlaybackService extends MediaBrowserService {
     static final String PLAY_ITEM = "app.carplayer.PLAY_ITEM";
     /** The playback state, for the Quick Settings tile. */
     static volatile int lastState = PlaybackState.STATE_NONE;
-    static final String PLAY_ALL = "app.carplayer.PLAY_ALL", PLAY_SEARCH = "app.carplayer.PLAY_SEARCH", LIKE = "app.carplayer.LIKE", DISLIKE = "app.carplayer.DISLIKE";
+    static final String PLAY_ALL = "app.carplayer.PLAY_ALL", PLAY_SEARCH = "app.carplayer.PLAY_SEARCH", LIKE = "app.carplayer.LIKE", DISLIKE = "app.carplayer.DISLIKE",
+        A_SHUFFLE = "app.carplayer.SHUFFLE", A_REPEAT = "app.carplayer.REPEAT", BACK10 = "app.carplayer.BACK10", FWD10 = "app.carplayer.FWD10",
+        STOP = "app.carplayer.STOP";
     private static final String TAG = "Snowbeat", CHANNEL = "playback", ROOT = "root", SHUFFLE = "shuffle";
     /** After a reboot the system asks for the most recent item (EXTRA_RECENT) to show the player in its carousel. */
     private static final String RECENT_ROOT = "recent", RESUME = "resume";
@@ -329,9 +331,21 @@ public class PlaybackService extends MediaBrowserService {
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
                 | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH
                 | PlaybackState.ACTION_PREPARE_FROM_SEARCH | PlaybackState.ACTION_SET_RATING)
-            .setState(st, pos, st == PlaybackState.STATE_PLAYING ? 1f : 0f)
-            .addCustomAction(new PlaybackState.CustomAction.Builder(LIKE, "Like", R.drawable.thumb_up).build())
-            .addCustomAction(new PlaybackState.CustomAction.Builder(DISLIKE, "Dislike", R.drawable.thumb_down).build());
+            .setState(st, pos, st == PlaybackState.STATE_PLAYING ? 1f : 0f);
+        // the buttons the user picked (Settings), in order; the phone's notification shows the first two
+        String pick = Native.setting("notif_buttons");
+        for (String k : (pick.isEmpty() ? "like,dislike" : pick).split(",")) {
+            switch (k) {
+                case "like": b.addCustomAction(new PlaybackState.CustomAction.Builder(LIKE, "Like", R.drawable.thumb_up).build()); break;
+                case "dislike": b.addCustomAction(new PlaybackState.CustomAction.Builder(DISLIKE, "Dislike", R.drawable.thumb_down).build()); break;
+                case "shuffle": b.addCustomAction(new PlaybackState.CustomAction.Builder(A_SHUFFLE, "Shuffle", R.drawable.ic_shuffle).build()); break;
+                case "repeat": b.addCustomAction(new PlaybackState.CustomAction.Builder(A_REPEAT, "Repeat", R.drawable.ic_repeat).build()); break;
+                case "back10": b.addCustomAction(new PlaybackState.CustomAction.Builder(BACK10, "Back 10 seconds", R.drawable.ic_replay10).build()); break;
+                case "fwd10": b.addCustomAction(new PlaybackState.CustomAction.Builder(FWD10, "Forward 10 seconds", R.drawable.ic_forward10).build()); break;
+                case "stop": b.addCustomAction(new PlaybackState.CustomAction.Builder(STOP, "Stop", R.drawable.ic_stop).build()); break;
+                default: break;
+            }
+        }
         if (queueId >= 0) b.setActiveQueueItemId(queueId);
         return b.build();
     }
@@ -633,6 +647,11 @@ public class PlaybackService extends MediaBrowserService {
         public void onCustomAction(String action, Bundle extras) {
             if (LIKE.equals(action)) Native.rate(1);
             else if (DISLIKE.equals(action)) Native.rate(-1);
+            else if (A_SHUFFLE.equals(action)) Native.cmd(Native.SHUFFLE, 0);
+            else if (A_REPEAT.equals(action)) Native.cmd(Native.REPEAT, 0);
+            else if (BACK10.equals(action)) Native.cmd(Native.SEEK_BY, -10_000);
+            else if (FWD10.equals(action)) Native.cmd(Native.SEEK_BY, 10_000);
+            else if (STOP.equals(action)) Native.cmd(Native.STOP, 0);
         }
     }
 
