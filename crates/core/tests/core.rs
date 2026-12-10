@@ -186,6 +186,14 @@ fn albums_with_one_title_can_merge() {
     let songs = lib.children(&a[0].id).unwrap();
     assert_eq!(songs.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["1. Song 1", "2. Song 2"]);
     assert!(lib.play(&a[0].id).unwrap().unwrap().album, "album gain for the merged album");
+
+    // duplicates: the same title and artist at the same length, in two folders
+    assert!(lib.children("duplicates").unwrap().is_empty());
+    std::fs::create_dir_all(root.join("m/copy")).unwrap();
+    std::fs::copy(root.join("m/1.flac"), root.join("m/copy/1.flac")).unwrap();
+    lib.update(&root.join("m")).unwrap();
+    let d = lib.children("duplicates").unwrap();
+    assert_eq!(d.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Song 1", "Song 1"]);
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }

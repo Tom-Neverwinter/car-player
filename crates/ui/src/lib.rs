@@ -973,6 +973,12 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
+                    id: "duplicates".into(),
+                    title: "Duplicates".into(),
+                    subtitle: "Same title and artist, same length".into(),
+                    playable: false,
+                },
+                Item {
                     id: "bookmarks".into(),
                     title: "Bookmarks".into(),
                     subtitle: "Spots saved in songs".into(),
@@ -2382,7 +2388,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "bookmarks" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "bookmarks" | "duplicates" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {

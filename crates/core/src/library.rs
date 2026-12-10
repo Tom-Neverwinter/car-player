@@ -251,6 +251,7 @@ impl Library {
                     at INTEGER NOT NULL,
                     ms INTEGER NOT NULL);
                  CREATE INDEX IF NOT EXISTS plays_log_at ON plays_log(at);
+                 CREATE INDEX IF NOT EXISTS tracks_title_ci ON tracks(lower(trim(title)));
                  CREATE TABLE IF NOT EXISTS bookmarks(
                     id INTEGER PRIMARY KEY,
                     path TEXT NOT NULL,
@@ -1337,6 +1338,14 @@ impl Library {
             "played" => (
                 "COALESCE(s.last_played, 0) > 0".into(),
                 "s.last_played DESC LIMIT 200".into(),
+                vec![],
+            ),
+            // the same song twice: same title and artist (ignoring case), lengths within 3 s
+            "duplicates" => (
+                "t.title <> '' AND EXISTS (SELECT 1 FROM tracks d WHERE lower(trim(d.title)) = lower(trim(t.title)) AND d.path <> t.path
+                 AND lower(trim(d.artist)) = lower(trim(t.artist)) AND abs(d.dur_ms - t.dur_ms) <= 3000)"
+                    .into(),
+                "t.title COLLATE NOCASE, t.artist COLLATE NOCASE, t.path".into(),
                 vec![],
             ),
             "never" => (
