@@ -1,6 +1,7 @@
 //! Minimalist phone & desktop UI for Snowbeat (`egui` / `eframe`), modeled after BlackPlayer EX, Poweramp,
 //! and the Sony PSP XMB, with soft atmospheric snowfall and `dsd-rst`-inspired hardware themes.
 
+mod fonts;
 pub mod icons;
 pub mod snow;
 pub mod theme;
@@ -3897,6 +3898,7 @@ impl PlayerApp {
 impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        fonts::install(&ctx);
         self.sync_theme(&ctx);
 
         self.core.ui_ctx.lock().unwrap().get_or_insert_with(|| ctx.clone());
