@@ -2006,6 +2006,16 @@ impl Library {
         .unwrap_or_default()
     }
 
+    /// One song from each album folder that has no hand-picked cover: (folder, artist, album, song path).
+    pub fn album_folders_without_override(&self) -> Vec<(String, String, String, String)> {
+        let sql = format!(
+            "SELECT t.folder, {WHO}, t.album, MIN(t.path) FROM tracks t WHERE t.album != '' AND {WHO} != ''
+             AND t.folder NOT IN (SELECT folder FROM art_override) GROUP BY t.folder ORDER BY t.folder"
+        );
+        let Ok(mut q) = self.db.prepare(&sql) else { return Vec::new() };
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
     /// Covers picked by hand, for [`crate::decode::ART_OVERRIDES`].
     pub fn art_overrides(&self) -> Vec<(PathBuf, PathBuf)> {
         let Ok(mut q) = self.db.prepare("SELECT folder, image FROM art_override") else { return Vec::new() };

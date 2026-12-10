@@ -110,6 +110,36 @@ pub fn top_tags(base: &str, key: &str, artist: &str, title: &str) -> Result<Vec<
     Ok(tag_names(&body))
 }
 
+/// An album's cover from Last.fm (the largest size), or None when it has none. Only the API key is needed.
+pub fn album_cover(base: &str, key: &str, artist: &str, album: &str) -> Result<Option<Vec<u8>>, String> {
+    let mut res = crate::net::agent()
+        .get(base)
+        .query_pairs([("method", "album.getinfo"), ("artist", artist), ("album", album), ("autocorrect", "1"), ("api_key", key), ("format", "json")])
+        .call()
+        .map_err(|e| crate::net::error_text(&e))?;
+    let body = res.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| crate::net::error_text(&e))?;
+    if body.contains("\"error\"") {
+        return if body.contains("\"error\":6") { Ok(None) } else { Err(json_str(&body, "message").unwrap_or_else(|| "error".into())) };
+    }
+    let Some(url) = largest_image(&body) else { return Ok(None) };
+    let mut img = crate::net::agent().get(&url).call().map_err(|e| crate::net::error_text(&e))?;
+    let bytes = img.body_mut().with_config().limit(10 << 20).read_to_vec().map_err(|e| crate::net::error_text(&e))?;
+    Ok(Some(bytes))
+}
+
+/// The last (largest) non-empty image URL in an album.getinfo answer.
+fn largest_image(body: &str) -> Option<String> {
+    let mut best = None;
+    let mut rest = body;
+    while let Some(i) = rest.find("\"#text\":\"") {
+        if let Some(v) = json_str(&rest[i..], "#text").filter(|v| v.starts_with("http")) {
+            best = Some(v);
+        }
+        rest = &rest[i + 9..];
+    }
+    best
+}
+
 /// Every tag's "name" in a gettoptags answer, in order (the track's own name sits under "@attr" as "track").
 fn tag_names(body: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -154,6 +184,13 @@ mod tests {
     fn signs_like_last_fm() {
         let params = vec![p("username", "user"), p("method", "auth.getMobileSession"), p("password", "pw"), p("api_key", "K"), p("format", "json")];
         assert_eq!(sign(&params, "SECRET"), "ffdd1057e0c1901e55d8b1c7594a53f6");
+    }
+
+    #[test]
+    fn picks_the_largest_cover() {
+        let body = r##"{"album":{"name":"A","image":[{"size":"small","#text":"https://x/34s/a.png"},{"size":"mega","#text":"https://x/300x300/a.png"},{"size":"","#text":""}],"tracks":{}}}"##;
+        assert_eq!(largest_image(body).as_deref(), Some("https://x/300x300/a.png"));
+        assert_eq!(largest_image(r##"{"album":{"image":[{"size":"small","#text":""}]}}"##), None);
     }
 
     #[test]

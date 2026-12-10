@@ -960,6 +960,61 @@ impl CoreContext {
         }
     }
 
+    /// Finds album folders with no cover at all and fetches one from Last.fm for each, kept in the app's own folder.
+    pub fn lastfm_cover_scan(self: &Arc<Self>) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return self.notify("Already looking for covers");
+        }
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name("lastfm-covers".into()).spawn(move || {
+            let msg = match me.open_lib() {
+                Err(e) => e,
+                Ok(lib) => {
+                    let key = lib.get_setting("lastfm_key").unwrap_or_default();
+                    let dir = me.db_path.with_file_name("covers");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let (mut found, mut missing, mut err) = (0, 0, String::new());
+                    for (folder, artist, album, song) in lib.album_folders_without_override() {
+                        if player_core::decode::art(Path::new(&song)).is_some() {
+                            continue;
+                        }
+                        missing += 1;
+                        match player_core::lastfm::album_cover(player_core::lastfm::API, &key, &artist, &album) {
+                            Ok(Some(bytes)) if image::guess_format(&bytes).is_ok() => {
+                                let h = {
+                                    use std::hash::{Hash, Hasher};
+                                    let mut h = std::hash::DefaultHasher::new();
+                                    folder.hash(&mut h);
+                                    h.finish()
+                                };
+                                let file = dir.join(format!("lastfm-{h:016x}.img"));
+                                if std::fs::write(&file, &bytes).is_ok() && lib.set_art_override(Path::new(&folder), Some(&file)).is_ok() {
+                                    found += 1;
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                err = e;
+                                break;
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    me.art_epoch.fetch_add(1, Ordering::Relaxed);
+                    me.bump_rev();
+                    let tail = if err.is_empty() { String::new() } else { format!(" (stopped: {err}; run it again to go on)") };
+                    format!("{missing} albums had no cover; found {found} on Last.fm{tail}")
+                }
+            };
+            BUSY.store(false, Ordering::Release);
+            me.notify(msg);
+        });
+        if spawned.is_err() {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+
     /// Logs in to Last.fm once with the user's own API key and secret; keeps the session key, not the password.
     pub fn lastfm_connect(self: &Arc<Self>, key: String, secret: String, user: String, password: String) {
         let me = Arc::clone(self);
@@ -5650,6 +5705,13 @@ impl PlayerApp {
                     if waiting > 0 || !status.is_empty() {
                         let s = if status.is_empty() { String::new() } else { format!(" · last try: {status}") };
                         ui.label(RichText::new(format!("{waiting} waiting to send{s}")).size(12.0).color(p.text_muted));
+                    }
+                    if ui
+                        .small_button("Download missing covers")
+                        .on_hover_text("For albums with no cover in the files or folder; saved in the app, not in your music folder")
+                        .clicked()
+                    {
+                        self.core.lastfm_cover_scan();
                     }
                     if ui
                         .small_button("Find holiday songs from Last.fm tags")
