@@ -5,7 +5,7 @@ Every feature of **Poweramp** (build-1035) and **BlackPlayer EX** (20.66), plus 
 **How to use:** tick `[x]` to keep a feature and untick it to drop it. Add a note after a line if you want it changed.
 Pre-ticked items are already built (✅) or already decided in `media-player-plan.md` (📋). Untick those too if you've changed your mind.
 
-Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.md · **New** neither app.
+Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.md · **New** neither app · **Google** Android/Android Auto changes (`docs/research/google-platform-changes.md`) · **Research** other players (`docs/research/modern-players.md`).
 **UI** = needs the phone screen (section 0) to be usable. Without one, it works only through Android Auto, the notification and settings.
 
 ---
@@ -214,6 +214,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Share a track** *(BP)*
 - [ ] **Set a track as ringtone/notification sound** *(BP)*
 - [ ] **Open the file location** / show file path *(BP)*
+- [ ] **Split the encoders into their own crate** (`encode.rs`), so the SDR/trunking project can reuse them *(New)*
 
 ## 15. Left out by default (tick to bring back)
 - [ ] **Chromecast / casting**: outside your allowed integrations *(PA, BP)*
@@ -223,3 +224,59 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Choice of decoder backend** (ExoPlayer/MediaPlayer): we have one engine *(BP)*
 - [ ] **Shizuku / root tweaks, direct volume control hacks** *(PA)*
 - [ ] **Loading custom native libraries** *(PA)*
+
+## 16. Android platform (Google changes, 2024–2026)
+- [ ] **Predictive back breaks Back on Android 16+** (`onBackPressed` is never called at targetSdk 36): use `OnBackInvokedCallback` and forward Back to egui *(Google)*
+- [ ] **Android 17 background-audio hardening**: start playback only from a user action or with the foreground service running; test with `cmd audio set-enable-hardening throw` *(Google)*
+- [ ] **Start the foreground service before requesting audio focus** on every path (Android Auto starting playback in the background) *(Google)*
+- [ ] **16 KB page size: check the GNU_RELRO alignment** in `build-apk.sh` and smoke-test the Pixel in 16 KB mode *(Google)*
+- [ ] **targetSdk 37 prep**: `ACCESS_LOCAL_NETWORK` permission for Kodi/Home Assistant; no `System.load` from writable paths *(Google)*
+- [ ] **Sideloading under developer verification (2027)**: keep ADB installs or register a free limited-distribution package *(Google)*
+- [ ] **Gemini/Assistant voice (Android Auto VC-1)**: `MEDIA_PLAY_FROM_SEARCH` intent filter, `onPrepareFromSearch`, artist/album/title extras, connecting/error states *(Google)*
+- [ ] **Thumbs rating by voice**: `setRatingType(RATING_THUMB_UP_DOWN)` and `onSetRating` *(Google)*
+- [ ] **Android Auto quality checks on the DHU**: no autoplay on connect (MA-1), response-time limits (DR-1/2/3), Gemini as the assistant *(Google)*
+- [ ] **Playback resumption after reboot**: `EXTRA_RECENT` in `onGetRoot` so the player shows in the media carousel *(Google)*
+- [ ] **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
+- [ ] **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI
+- [ ] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*
+- [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)*
+
+## 17. From other players (research)
+- [ ] **Smart fades**: crossfade shaped by how tracks end and begin, none between tracks of the same album *(Research)*
+- [ ] **Beat-matched transitions** (AutoMix style; needs BPM) *(Research)*
+- [ ] **Skip silence** at the start/end of tracks *(Research)*
+- [ ] **Automatic track/album ReplayGain** (album gain when a whole album plays in order) *(Research)*
+- [ ] **ReplayGain 2.0 and R128 tags** (`R128_TRACK_GAIN` in Opus, -18 LUFS reference) *(Research)*
+- [ ] **On-device sonic analysis** (BPM, key, energy, similarity), check model licenses first *(Research)*
+- [ ] **Sonically similar radio and Guest DJ modes** *(Research)*
+- [ ] **Sonic Adventure**: a playlist that travels from one track to another *(Research)*
+- [ ] **Time-of-day and weekday mixes** (daylist style, from our play log) *(Research)*
+- [ ] **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
+- [ ] **Endless Auto-DJ queue** refilled by rule *(Research)*
+- [ ] **Multiple saved queues**, each resuming where it left off *(Research)*
+- [ ] **Ordered "play next"** (keeps the order you tapped) *(Research)*
+- [ ] **Android Auto custom browse actions** (Play next, Add to Car Keepers on list items) *(Research)*
+- [ ] **Android Auto configurable tabs/rows and A–Z splits** for long lists *(Research)*
+- [ ] **Spoken track announcements** on track change *(Research)*
+- [ ] **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI
+- [ ] **Waveform seekbar** *(Research)* · UI
+- [ ] **Crossfeed** for headphones *(Research)*
+- [ ] **Per-track volume/speed/EQ offsets** *(Research)*
+- [ ] **Repeat a track N times**, sleep timer by track count *(Research)*
+- [ ] **Pause at zero volume** *(Research)*
+- [ ] **Duplicate track detection** *(Research)*
+- [ ] **Inbox for newly added files** (MusicBee style) *(Research)*
+- [ ] **Typo-tolerant search and search inside lyrics** *(Research)*
+- [ ] **Embedded chapters** (M4B/MP3 CHAP) *(Research)*
+- [ ] **Yearly listening recap** *(Research)* · UI
+- [ ] **Vocal reduction** *(Research)*
+- [ ] **Check that Gemini doesn't take over Bluetooth media buttons** (fixed in Poweramp build-1020) *(Research)*
+
+## 18. Needs your approval (outside services or beyond "local files")
+- [ ] **ListenBrainz scrobbling** *(Research)*
+- [ ] **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)*
+- [ ] **LRCLIB synced-lyrics download** *(Research)*
+- [ ] **Wear OS companion** (controls and a tile) *(Research)*
+- [ ] **OpenSubsonic / Navidrome / Jellyfin client** *(Research)*
+- [ ] **DLNA/UPnP and SMB/WebDAV network shares** *(Research)*
+- [ ] **LLM for free-form voice requests** ("play something upbeat") *(Research)*
