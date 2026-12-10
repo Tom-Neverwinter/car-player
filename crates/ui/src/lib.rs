@@ -889,6 +889,9 @@ pub struct PlayerApp {
     pause_fade_ms: u32,
     /// Extra media-notification buttons, comma-separated keys (PlaybackService reads the setting).
     notif_buttons: String,
+    /// Saved queues: the one now playing (saved back when switching away) and the name being typed.
+    active_saved_queue: Option<String>,
+    saved_queue_name: String,
     shown_theme: AppTheme,
 
     // Custom seekbar drag state
@@ -1041,6 +1044,8 @@ impl PlayerApp {
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
             follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
             pause_fade_ms: cfg.get("pause_fade_ms").and_then(|v| v.parse().ok()).unwrap_or(150),
+            active_saved_queue: None,
+            saved_queue_name: String::new(),
             notif_buttons: match cfg.get("notif_buttons").map(String::as_str) {
                 None | Some("") => "like,dislike".into(),
                 Some("none") => String::new(),
@@ -3300,6 +3305,63 @@ impl PlayerApp {
     // =========================================================================
     // TAB 3: QUEUE VIEW (Borderless Minimalist)
     // =========================================================================
+    /// Save the queue under a name, or switch to a saved one; the queue being left is saved back with its place.
+    fn saved_queues_menu(&mut self, ui: &mut Ui, status: &Status) {
+        ui.set_min_width(220.0);
+        let Ok(lib) = self.core.open_lib() else { return };
+        let save_current = |lib: &Library, name: &str| {
+            let paths = self.core.engine.queue();
+            if !paths.is_empty() {
+                let _ = lib.save_queue(name, &paths, status.index, status.pos_ms);
+            }
+        };
+        let mut switch_to = None;
+        for (name, n) in lib.saved_queues() {
+            ui.horizontal(|ui| {
+                let here = self.active_saved_queue.as_deref() == Some(name.as_str());
+                if ui.selectable_label(here, format!("{name}  ·  {n}")).clicked() && !here {
+                    switch_to = Some(name.clone());
+                }
+                if ui.small_button("✕").on_hover_text("Forget this saved queue").clicked() {
+                    let _ = lib.delete_saved_queue(&name);
+                    if here {
+                        self.active_saved_queue = None;
+                    }
+                }
+            });
+        }
+        if let Some(name) = switch_to
+            && let Some((paths, idx, pos)) = lib.load_queue(&name)
+        {
+            // shortcut: "still the same queue" = same first song; a queue started since then isn't saved over it
+            if let Some(cur) = &self.active_saved_queue
+                && lib.load_queue(cur).and_then(|q| q.0.first().cloned()) == self.core.engine.queue().first().cloned()
+            {
+                save_current(&lib, cur);
+            }
+            self.core.notify_user_play();
+            self.core.engine.send(Cmd::Queue(paths, idx));
+            if pos > 0 {
+                self.core.engine.send(Cmd::Seek(pos));
+            }
+            self.active_saved_queue = Some(name);
+            ui.close();
+        }
+        if status.queue_len > 0 {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add(TextEdit::singleline(&mut self.saved_queue_name).hint_text("Save this queue as…").desired_width(150.0));
+                let name = self.saved_queue_name.trim().to_string();
+                if ui.add_enabled(!name.is_empty(), egui::Button::new("Save")).clicked() {
+                    save_current(&lib, &name);
+                    self.active_saved_queue = Some(name);
+                    self.saved_queue_name.clear();
+                    ui.close();
+                }
+            });
+        }
+    }
+
     fn draw_queue(&mut self, ui: &mut Ui, status: &Status) {
         let p = self.pal();
         let ice = self.active_ice();
@@ -3318,6 +3380,7 @@ impl PlayerApp {
                 .color(p.text_secondary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(RichText::new("Saved").size(12.0).color(p.text_muted), |ui| self.saved_queues_menu(ui, status));
                 if status.queue_len > 0
                     && ui
                         .add(egui::Button::new(RichText::new("Clear").size(12.0).color(p.text_muted)).fill(Color32::TRANSPARENT))

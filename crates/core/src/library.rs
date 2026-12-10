@@ -305,6 +305,8 @@ impl Library {
                     pos_ms INTEGER NOT NULL,
                     created INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS lyrics_edit(path TEXT PRIMARY KEY, text TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS saved_queues(name TEXT PRIMARY KEY, paths TEXT NOT NULL, idx INTEGER NOT NULL,
+                    pos_ms INTEGER NOT NULL, at INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS scrobbles(
                     at INTEGER NOT NULL,
                     artist TEXT NOT NULL,
@@ -1728,6 +1730,39 @@ impl Library {
             }
         }
         Ok(())
+    }
+
+    /// Saves (or overwrites) a named queue with its place: the song index and position in it.
+    pub fn save_queue(&self, name: &str, paths: &[PathBuf], idx: usize, pos_ms: u64) -> Result<(), String> {
+        let joined = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO saved_queues(name, paths, idx, pos_ms, at) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![name.trim(), joined, idx as i64, pos_ms as i64, now_unix()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Saved queues, most recently saved first: name and song count.
+    pub fn saved_queues(&self) -> Vec<(String, usize)> {
+        let Ok(mut q) = self.db.prepare("SELECT name, paths FROM saved_queues ORDER BY at DESC, name") else { return Vec::new() };
+        q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?.lines().count())))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// A saved queue's songs, index and position.
+    pub fn load_queue(&self, name: &str) -> Option<(Vec<PathBuf>, usize, u64)> {
+        self.db
+            .query_row("SELECT paths, idx, pos_ms FROM saved_queues WHERE name = ?1", [name], |r| {
+                Ok((r.get::<_, String>(0)?.lines().map(PathBuf::from).collect(), r.get::<_, i64>(1)? as usize, r.get::<_, i64>(2)? as u64))
+            })
+            .ok()
+    }
+
+    pub fn delete_saved_queue(&self, name: &str) -> Result<(), String> {
+        self.db.execute("DELETE FROM saved_queues WHERE name = ?1", [name]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Lyrics the user typed or corrected for a song, which win over its .lrc and tags.

@@ -253,7 +253,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Time-of-day and weekday mixes** (daylist style, from our play log) *(Research)*
 - [x] ✅ **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
 - [x] ✅ **Endless Auto-DJ queue** refilled by rule *(Research)*
-- [ ] **Multiple saved queues**, each resuming where it left off *(Research)*
+- [x] ✅ **Multiple saved queues**, each resuming where it left off *(Research)*
 - [x] ✅ **Ordered "play next"** (keeps the order you tapped) *(Research)*
 - [ ] **Android Auto custom browse actions** (Play next, Add to Car Keepers on list items) *(Research)*
 - [ ] **Android Auto configurable tabs/rows and A–Z splits** for long lists *(Research)*

@@ -1523,3 +1523,25 @@ fn ratings_in_tags_become_likes_once() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn saved_queues_keep_their_place() {
+    use player_core::library::Library;
+    let dir = std::env::temp_dir().join(format!("player-savedq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = Library::open(&dir.join("lib.sqlite")).unwrap();
+    let songs = vec![PathBuf::from("/m/a.flac"), PathBuf::from("/m/b.flac")];
+    lib.save_queue("Commute", &songs, 1, 42_000).unwrap();
+    lib.save_queue("Gym", &songs[..1], 0, 0).unwrap();
+    assert_eq!(lib.load_queue("Commute"), Some((songs.clone(), 1, 42_000)));
+    lib.save_queue("Commute", &songs, 0, 5).unwrap();
+    assert_eq!(lib.load_queue("Commute").unwrap().2, 5, "re-saving updates the place");
+    let mut names = lib.saved_queues();
+    names.sort();
+    assert_eq!(names, [("Commute".to_string(), 2), ("Gym".to_string(), 1)]);
+    lib.delete_saved_queue("Gym").unwrap();
+    assert_eq!(lib.load_queue("Gym"), None);
+    drop(lib);
+    std::fs::remove_dir_all(&dir).ok();
+}
