@@ -1676,7 +1676,11 @@ impl PlayerApp {
             .inner_margin(Margin::symmetric(12, 7))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&text).size(12.5).color(p.text_secondary));
+                    // a long message wraps instead of widening the whole dock
+                    let room = (ui.available_width() - if rescue.is_some() { 150.0 } else { 32.0 }).max(80.0);
+                    ui.allocate_ui(Vec2::new(room, 0.0), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(p.text_secondary)).wrap());
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Close, 20.0, Color32::TRANSPARENT, p.text_muted, 4.0).clicked() {
                             dismiss = true;

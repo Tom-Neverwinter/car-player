@@ -209,7 +209,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 14. Tools and housekeeping
 - [x] ✅ **Sleep timer**: minutes, "finish the current track", +5 min *(BP)*
-- [ ] **Backup/restore settings, playlists and stats** (automatic) *(PA, BP)*
+- [x] **Backup/restore settings, playlists and stats** (automatic) *(PA, BP)*
 - [x] **Delete a track or folder** from the app *(PA, BP)*
 - [ ] **Share a track** *(BP)*
 - [ ] **Set a track as ringtone/notification sound** *(BP)*

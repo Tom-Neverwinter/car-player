@@ -156,12 +156,21 @@ public class MainActivity extends NativeActivity {
                     try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(tmp)) {
                         copy(in, out);
                     }
-                    Native.stageRestore(tmp.getPath());
+                    if (Native.stageRestore(tmp.getPath())) runOnUiThread(this::closeForRestore);
                 }
             } catch (Exception e) {
                 Native.notice((req == REQ_BACKUP ? "Backup failed: " : "Could not read the backup: ") + e.getMessage());
             }
         }, "backup-copy").start();
+    }
+
+    /** The staged backup replaces the library when the process next starts, so the whole app closes now. */
+    private void closeForRestore() {
+        android.widget.Toast.makeText(this, "Backup restored. Open Snowbeat again to use it.", android.widget.Toast.LENGTH_LONG).show();
+        stopService(new Intent(this, PlaybackService.class));
+        finishAndRemoveTask();
+        // at once: a closed app is frozen within moments, and a delayed exit never runs
+        android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     @Override

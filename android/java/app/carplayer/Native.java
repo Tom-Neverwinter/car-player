@@ -40,7 +40,7 @@ final class Native {
     static native String backupSnapshot();
 
     /** Checks a picked backup file and stages it to replace the library at the next start. */
-    static native void stageRestore(String path);
+    static native boolean stageRestore(String path);
 
     /** Shows a short message in the app. */
     static native void notice(String text);

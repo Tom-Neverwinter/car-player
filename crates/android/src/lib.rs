@@ -290,20 +290,17 @@ mod jni_glue {
         .resolve::<ThrowRuntimeExAndDefault>()
     }
 
-    /// `void stageRestore(String path)`: checks a picked backup and stages it for the next start; tells the user.
+    /// `boolean stageRestore(String path)`: checks a picked backup and stages it for the next start; tells the user.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_app_carplayer_Native_stageRestore<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, path: JString<'a>) {
-        env.with_env(|env| -> Result<(), Error> {
-            let p = path.try_to_string(env)?;
-            let msg = match core().stage_restore(std::path::Path::new(&p)) {
-                Ok(()) => "Backup loaded: close and reopen Snowbeat to finish restoring".to_string(),
-                Err(e) => format!("Could not restore: {e}"),
-            };
-            let _ = std::fs::remove_file(&p);
-            core().notify(msg);
-            Ok(())
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    pub extern "system" fn Java_app_carplayer_Native_stageRestore<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, path: JString<'a>) -> jboolean {
+        let p = env.with_env(|env| path.try_to_string(env)).resolve::<ThrowRuntimeExAndDefault>();
+        let res = core().stage_restore(std::path::Path::new(&p));
+        let _ = std::fs::remove_file(&p);
+        // on success MainActivity closes the app: the backup replaces the library when it next starts
+        if let Err(e) = &res {
+            core().notify(format!("Could not restore: {e}"));
+        }
+        res.is_ok()
     }
 
     /// `void importLastfm(String dir)`: Last.fm CSVs picked by the user, copied into `dir`.
