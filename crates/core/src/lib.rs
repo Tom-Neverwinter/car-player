@@ -11,8 +11,9 @@ pub mod voice;
 use std::path::{Path, PathBuf};
 
 /// Extensions `decode` plays (Symphonia + pure-Rust Ogg/CAF Opus + DSF/DSDIFF/RF64/BWF/ADPCM/G.711/TTA).
+/// No `mp4`: in a music folder those are music videos; audio-only MP4 is `.m4a`.
 pub const EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
+    "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
     "dff", "tta",
 ];
 

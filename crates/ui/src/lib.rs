@@ -102,13 +102,6 @@ impl CoreContext {
             engine.send(Cmd::SetRepeat(r));
         }
 
-        let resume_on = settings.get("resume_session").is_none_or(|v| v != "0");
-        let resume_path = settings.get("last_track_path").cloned();
-        let resume_pos_ms = settings
-            .get("last_pos_ms")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
-
         let ctx = Arc::new(Self {
             engine,
             db_path,
@@ -131,33 +124,15 @@ impl CoreContext {
             on_play_hook: Mutex::new(None),
         });
 
+        let saver_ctx = Arc::clone(&ctx);
+        std::thread::Builder::new().name("session-save".into()).spawn(move || saver_ctx.save_session_loop()).ok();
+
         // Restore last session & trigger incremental scan asynchronously off the startup UI thread!
         let startup_ctx = Arc::clone(&ctx);
         std::thread::Builder::new()
             .name("startup-init".into())
             .spawn(move || {
-                if resume_on
-                    && let Some(last_path) = resume_path.filter(|p| Path::new(p).is_file())
-                    && let Ok(lib) = startup_ctx.open_lib()
-                {
-                    let mut paths: Vec<PathBuf> = lib
-                        .tracks("all")
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|t| PathBuf::from(t.0))
-                        .collect();
-                    let index = if let Some(pos) = paths.iter().position(|p| p.to_string_lossy() == last_path) {
-                        pos
-                    } else {
-                        paths = vec![PathBuf::from(&last_path)];
-                        0
-                    };
-                    startup_ctx.engine.send(Cmd::RestoreSession {
-                        paths,
-                        index,
-                        pos_ms: resume_pos_ms,
-                    });
-                }
+                startup_ctx.restore_session();
                 // Let the first UI frames render smoothly before starting background FUSE folder diffing.
                 std::thread::sleep(Duration::from_millis(900));
                 startup_ctx.trigger_scan();
@@ -165,6 +140,65 @@ impl CoreContext {
             .ok();
 
         ctx
+    }
+
+    /// Saves the queue, track and position whenever they change and every 10 s while playing, from the core rather
+    /// than the UI, so a session played only through Android Auto or the notification resumes too.
+    fn save_session_loop(&self) {
+        let queue_file = self.queue_file();
+        let (mut seq, mut queue_seq, mut path, mut state) = (0, u64::MAX, String::new(), State::Stopped);
+        let mut saved_at = Instant::now();
+        loop {
+            let st = self.engine.wait(seq, Duration::from_secs(10));
+            seq = st.seq;
+            let due = st.path != path || st.state != state || (st.state == State::Playing && saved_at.elapsed() >= Duration::from_secs(10));
+            if st.path.is_empty() || !due {
+                continue;
+            }
+            (path, state, saved_at) = (st.path.clone(), st.state, Instant::now());
+            let Ok(lib) = self.open_lib() else { continue };
+            if lib.get_setting("resume_session").as_deref() == Some("0") {
+                continue;
+            }
+            if st.queue_seq != queue_seq {
+                let q: Vec<String> = self.engine.queue().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                if std::fs::write(&queue_file, q.join("\n")).is_ok() {
+                    queue_seq = st.queue_seq;
+                }
+            }
+            let _ = lib.set_setting("last_track_path", &st.path);
+            let _ = lib.set_setting("last_pos_ms", &st.pos_ms.to_string());
+        }
+    }
+
+    fn queue_file(&self) -> PathBuf {
+        self.db_path.with_file_name("session_queue.txt")
+    }
+
+    /// Loads the saved queue, track and position, paused, unless resuming is off or nothing was saved.
+    /// The engine ignores it if something is already queued.
+    fn restore_session(&self) -> bool {
+        let Ok(lib) = self.open_lib() else { return false };
+        if lib.get_setting("resume_session").as_deref() == Some("0") {
+            return false;
+        }
+        let Some(last) = lib.get_setting("last_track_path").filter(|p| Path::new(p).is_file()) else { return false };
+        let pos_ms = lib.get_setting("last_pos_ms").and_then(|s| s.parse().ok()).unwrap_or(0);
+        let saved: Vec<PathBuf> = std::fs::read_to_string(self.queue_file())
+            .map(|s| s.lines().map(PathBuf::from).collect())
+            .unwrap_or_default();
+        let paths = match saved.iter().position(|p| p.to_string_lossy() == last) {
+            Some(i) => (saved, i),
+            None => {
+                let all: Vec<PathBuf> = lib.tracks("all").unwrap_or_default().into_iter().map(|t| PathBuf::from(t.0)).collect();
+                match all.iter().position(|p| p.to_string_lossy() == last) {
+                    Some(i) => (all, i),
+                    None => (vec![PathBuf::from(&last)], 0),
+                }
+            }
+        };
+        self.engine.send(Cmd::RestoreSession { paths: paths.0, index: paths.1, pos_ms });
+        true
     }
 
     pub fn set_on_play_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
@@ -287,6 +321,15 @@ impl CoreContext {
     }
 
     pub fn play_item(&self, id: &str) -> Result<bool, String> {
+        if id == "resume" {
+            // Play with nothing loaded (a car or Bluetooth button right after a cold start): the saved session first
+            if self.engine.status().queue_len == 0 && !self.restore_session() {
+                return self.play_item("shuffle");
+            }
+            self.notify_user_play();
+            self.engine.send(Cmd::Play);
+            return Ok(true);
+        }
         self.flush_outcomes();
         let lib = self.open_lib()?;
         let Some(mut p) = lib.play(id)? else {
@@ -500,8 +543,6 @@ pub struct PlayerApp {
     art: Option<ArtCache>,
     art_requested_path: String,
     pending_art: Arc<Mutex<Option<DecodedArt>>>,
-    last_session_save: Instant,
-    last_saved_track: String,
 
     // Custom seekbar drag state
     scrub_frac: Option<f32>,
@@ -621,8 +662,6 @@ impl PlayerApp {
             art: None,
             art_requested_path: String::from("\0init"),
             pending_art: Arc::new(Mutex::new(None)),
-            last_session_save: Instant::now(),
-            last_saved_track: String::new(),
             scrub_frac: None,
             cached_letter_first_idx: [None; 27],
             last_lib_scroll_y: 0.0,
@@ -898,18 +937,6 @@ impl PlayerApp {
             self.cached_queue_rows = rows;
         }
 
-        // Persist active session every 8s or on track change so reopening the app restores your track & timestamp.
-        if self.resume_session
-            && !status.path.is_empty()
-            && (status.path != self.last_saved_track || self.last_session_save.elapsed() >= Duration::from_secs(8))
-        {
-            self.last_saved_track = status.path.clone();
-            self.last_session_save = Instant::now();
-            let p_str = status.path.clone();
-            let pos_str = status.pos_ms.to_string();
-            self.save_setting("last_track_path", &p_str);
-            self.save_setting("last_pos_ms", &pos_str);
-        }
     }
 
     fn active_ice(&self) -> Color32 {
@@ -1837,7 +1864,7 @@ impl PlayerApp {
         let mut jump_scroll_y: Option<f32> = None;
         let mut rail_interacting = false;
         if show_az_rail && rail_rect.height() > 60.0 {
-            let rail_resp = ui.interact(rail_rect, ui.id().with("az_fast_rail"), Sense::click_and_drag());
+            let rail_resp = ui.interact(rail_rect, ui.scope_id().with("az_fast_rail"), Sense::click_and_drag());
             if (rail_resp.is_pointer_button_down_on() || rail_resp.clicked())
                 && let Some(pt) = rail_resp.interact_pointer_pos()
             {
@@ -2134,7 +2161,7 @@ impl PlayerApp {
                         .add(egui::Button::new(RichText::new("Clear").size(12.0).color(p.text_muted)).fill(Color32::TRANSPARENT))
                         .clicked()
                 {
-                    self.core.engine.send(Cmd::Stop);
+                    self.core.engine.send(Cmd::Queue(Vec::new(), 0));
                 }
                 if status.queue_len > 1
                     && ui

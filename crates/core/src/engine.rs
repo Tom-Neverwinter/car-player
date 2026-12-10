@@ -420,6 +420,8 @@ struct Run {
     sh: Arc<Shared>,
     queue: Vec<PathBuf>,
     queue_seq: u64,
+    /// (current index, where the next "play next" goes): taps in a row keep their order
+    play_next_at: Option<(usize, usize)>,
     state: State,
     repeat: Repeat,
     rg_mode: ReplayGainMode,
@@ -453,6 +455,7 @@ impl Run {
         Run {
             sh,
             queue: Vec::new(),
+            play_next_at: None,
             queue_seq: 0,
             state: State::Stopped,
             repeat: Repeat::Off,
@@ -505,6 +508,9 @@ impl Run {
     }
 
     fn sync_queue_mirror(&mut self) {
+        if !matches!(self.play_next_at, Some((i, p)) if i == self.index && p <= self.queue.len()) {
+            self.play_next_at = None;
+        }
         self.queue_seq = self.queue_seq.wrapping_add(1);
         *self.sh.queue_mirror.lock().unwrap() = self.queue.clone();
         self.sync_settings_status();
@@ -579,6 +585,7 @@ impl Run {
             Cmd::Queue(q, i) => {
                 self.emit_outcome(true);
                 self.queue = q;
+                self.play_next_at = None;
                 self.album_gain = false;
                 self.sync_queue_mirror();
                 self.start(i);
@@ -586,6 +593,7 @@ impl Run {
             Cmd::QueueMode { paths, index, album } => {
                 self.emit_outcome(true);
                 self.queue = paths;
+                self.play_next_at = None;
                 self.album_gain = album;
                 self.sync_queue_mirror();
                 self.start(index);
@@ -599,6 +607,7 @@ impl Run {
             Cmd::RemoveAt(i) => {
                 if i < self.queue.len() {
                     self.queue.remove(i);
+                    self.play_next_at = None;
                     self.next.clear();
                     if self.queue.is_empty() {
                         self.sync_queue_mirror();
@@ -621,8 +630,13 @@ impl Run {
             Cmd::Enqueue { path, play_next } => {
                 let was_empty = self.queue.is_empty();
                 if play_next && !was_empty {
-                    let pos = (self.index + 1).min(self.queue.len());
+                    let pos = match self.play_next_at {
+                        Some((at, p)) if at == self.index => p,
+                        _ => self.index + 1,
+                    }
+                    .min(self.queue.len());
                     self.queue.insert(pos, path);
+                    self.play_next_at = Some((self.index, pos + 1));
                     self.next.clear();
                 } else {
                     self.queue.push(path);
@@ -694,7 +708,8 @@ impl Run {
                 self.sync_settings_status();
             }
             Cmd::RestoreSession { paths, index, pos_ms } => {
-                if !paths.is_empty() {
+                // the startup restore arrives late: never replace a queue the user (or a voice search) already started
+                if !paths.is_empty() && self.queue.is_empty() {
                     self.queue = paths;
                     self.album_gain = false;
                     let idx = index.min(self.queue.len() - 1);

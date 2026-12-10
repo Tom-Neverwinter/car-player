@@ -179,6 +179,9 @@ fn engine_plays_a_queue_through_to_the_end() {
         assert!(s.error.is_empty(), "{}", s.error);
         seq = s.seq;
         if s.state == State::Stopped {
+            if seen.is_empty() {
+                continue; // the idle status from before the queue started
+            }
             break;
         }
         if seen.last() != Some(&s.index) {
@@ -215,6 +218,27 @@ fn engine_pause_freezes_position_and_skips_work() {
     assert_eq!(s.index, 0);
     e.send(Cmd::Stop);
     assert_eq!(e.wait(s.seq, Duration::from_secs(2)).state, State::Stopped);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_play_next_keeps_tap_order_restore_and_clear() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac")], 0));
+    for f in ["b-44k.flac", "c-48k.mp3"] {
+        e.send(Cmd::Enqueue { path: fx(f), play_next: true });
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(e.queue(), vec![fx("a-44k.flac"), fx("b-44k.flac"), fx("c-48k.mp3")], "two play-next taps, in tap order");
+    // a late startup restore must not replace the queue already playing
+    e.send(Cmd::RestoreSession { paths: vec![fx("c-48k.mp3")], index: 0, pos_ms: 0 });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(e.queue().len(), 3);
+    // the queue's Clear button
+    e.send(Cmd::Queue(Vec::new(), 0));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(e.queue().is_empty());
+    assert_eq!(e.status().state, State::Stopped);
 }
 
 

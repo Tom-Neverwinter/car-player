@@ -38,6 +38,9 @@ import java.util.List;
 public class PlaybackService extends MediaBrowserService {
     static final String PLAY_ALL = "app.carplayer.PLAY_ALL", PLAY_SEARCH = "app.carplayer.PLAY_SEARCH", LIKE = "app.carplayer.LIKE", DISLIKE = "app.carplayer.DISLIKE";
     private static final String TAG = "Snowbeat", CHANNEL = "playback", ROOT = "root", SHUFFLE = "shuffle";
+    /** After a reboot the system asks for the most recent item (EXTRA_RECENT) to show the player in its carousel. */
+    private static final String RECENT_ROOT = "recent", RESUME = "resume";
+    static final String MEDIA_BUTTON = "app.carplayer.MEDIA_BUTTON";
 
     private MediaSession session;
     private AudioManager audio;
@@ -75,7 +78,9 @@ public class PlaybackService extends MediaBrowserService {
             .build();
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW));
         session = new MediaSession(this, TAG);
-        session.setCallback(new Callback());
+        session.setCallback(callback);
+        // a Bluetooth/car play button reaches us even after our process has died
+        session.setMediaButtonBroadcastReceiver(new android.content.ComponentName(this, MediaButtonReceiver.class));
         session.setRatingType(Rating.RATING_THUMB_UP_DOWN); // "thumbs up" by voice, next to the custom actions
         session.setSessionActivity(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
         session.setPlaybackState(playbackState(PlaybackState.STATE_NONE, 0, -1));
@@ -382,7 +387,17 @@ public class PlaybackService extends MediaBrowserService {
     @Override
     public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? null : intent.getAction();
-        if (PLAY_ALL.equals(action)) {
+        if (MEDIA_BUTTON.equals(action)) {
+            android.view.KeyEvent k = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent.class);
+            ensureForeground(); // started with startForegroundService: must promote even if the key isn't Play
+            if (k != null) session.getController().dispatchMediaButtonEvent(k);
+            main.postDelayed(() -> {
+                if (state != PlaybackState.STATE_PLAYING && foreground) {
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    foreground = false;
+                }
+            }, 3000);
+        } else if (PLAY_ALL.equals(action)) {
             playNodeAsync(SHUFFLE);
         } else if (PLAY_SEARCH.equals(action)) {
             String q = intent.getStringExtra(SearchManager.QUERY);
@@ -393,12 +408,32 @@ public class PlaybackService extends MediaBrowserService {
 
     @Override
     public BrowserRoot onGetRoot(String pkg, int uid, Bundle hints) {
+        if (hints != null && hints.getBoolean(BrowserRoot.EXTRA_RECENT)) {
+            Bundle extras = new Bundle();
+            extras.putBoolean(BrowserRoot.EXTRA_RECENT, true);
+            return new BrowserRoot(RECENT_ROOT, extras);
+        }
         return new BrowserRoot(ROOT, null);
     }
 
     @Override
     public void onLoadChildren(String parent, Result<List<MediaItem>> result) {
         result.detach();
+        if (RECENT_ROOT.equals(parent)) {
+            new Thread(() -> {
+                // the restored session's metadata arrives from the engine shortly after a cold start
+                MediaMetadata m = null;
+                for (int i = 0; i < 20 && (m = session.getController().getMetadata()) == null; i++) SystemClock.sleep(100);
+                List<MediaItem> items = new ArrayList<>();
+                if (m != null && m.getDescription().getTitle() != null) {
+                    MediaDescription d = m.getDescription();
+                    items.add(new MediaItem(new MediaDescription.Builder().setMediaId(RESUME).setTitle(d.getTitle())
+                        .setSubtitle(d.getSubtitle()).setIconBitmap(d.getIconBitmap()).build(), MediaItem.FLAG_PLAYABLE));
+                }
+                result.sendResult(items);
+            }, "recent").start();
+            return;
+        }
         new Thread(() -> {
             List<MediaItem> items = new ArrayList<>();
             String raw = Native.browse(parent == null ? ROOT : parent);
@@ -419,6 +454,8 @@ public class PlaybackService extends MediaBrowserService {
         return new MediaItem(new MediaDescription.Builder().setMediaId(id).setTitle(title).setSubtitle(subtitle).build(), flags);
     }
 
+    private final Callback callback = new Callback();
+
     private final class Callback extends MediaSession.Callback {
         @Override
         public void onPlay() {
@@ -430,11 +467,15 @@ public class PlaybackService extends MediaBrowserService {
             }
             if (!startAudio()) return;
             if (state == PlaybackState.STATE_PAUSED) Native.cmd(Native.PLAY, 0);
-            else playNodeAsync(SHUFFLE);
+            else playNodeAsync(RESUME); // the saved session (even before the startup restore lands), else shuffle
         }
 
         @Override
         public void onPlayFromMediaId(String id, Bundle extras) {
+            if (RESUME.equals(id)) {
+                onPlay();
+                return;
+            }
             playNodeAsync(id == null || id.isEmpty() ? SHUFFLE : id);
         }
 
