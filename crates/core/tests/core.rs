@@ -1378,3 +1378,28 @@ fn time_of_day_and_on_this_day_mixes() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn endless_mix_follows_without_the_seed() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-mixnext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm = vec![0.1f32; 44_100 * 2 * 40];
+    for t in ["One", "Two", "Three"] {
+        let tags = Tags { title: t.into(), artist: "Band".into(), ..Tags::default() };
+        encode_pcm(&pcm, 44_100, &tags, &m.join(format!("{t}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let seed = m.join("One.flac").to_string_lossy().into_owned();
+    let p = lib.play(&format!("mixnext\u{1f}{seed}")).unwrap().expect("a mix");
+    assert_eq!(p.index, 0);
+    assert_eq!(p.paths.len(), 2, "{:?}", p.paths);
+    assert!(p.paths.iter().all(|x| x.to_string_lossy() != seed));
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

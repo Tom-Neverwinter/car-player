@@ -196,10 +196,18 @@ impl CoreContext {
             seq = st.seq;
             if st.queue_ended != queue_ended {
                 queue_ended = st.queue_ended;
-                // what to do when the queue runs out: stop (default), or keep going with a shuffle
+                // what to do when the queue runs out: stop (default), keep going with a shuffle, or an endless mix
                 let next = self.open_lib().ok().and_then(|l| l.get_setting("queue_end"));
-                if let Some(id @ ("shuffle" | "shuffle_albums")) = next.as_deref() {
-                    let _ = self.play_item(id);
+                match next.as_deref() {
+                    Some(id @ ("shuffle" | "shuffle_albums")) => {
+                        let _ = self.play_item(id);
+                    }
+                    Some("mix") if !path.is_empty() => {
+                        if !self.play_item(&format!("mixnext{SEP}{path}")).unwrap_or(false) {
+                            let _ = self.play_item("shuffle");
+                        }
+                    }
+                    _ => {}
                 }
             }
             let due = st.path != path || st.state != state || (st.state == State::Playing && saved_at.elapsed() >= Duration::from_secs(10));
@@ -3587,7 +3595,7 @@ impl PlayerApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("At the end of the queue:").size(13.0).color(p.text_secondary));
                     let cur = self.ensure_lib().and_then(|l| l.get_setting("queue_end")).unwrap_or_default();
-                    for (v, lbl) in [("stop", "Stop"), ("shuffle", "Shuffle all songs"), ("shuffle_albums", "Shuffle albums")] {
+                    for (v, lbl) in [("stop", "Stop"), ("shuffle", "Shuffle all songs"), ("shuffle_albums", "Shuffle albums"), ("mix", "Keep going with similar songs")] {
                         if ui.selectable_label(cur == v || (cur.is_empty() && v == "stop"), lbl).clicked() {
                             self.save_setting("queue_end", v);
                         }

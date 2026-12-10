@@ -1647,6 +1647,15 @@ impl Library {
         if let Some(seed) = id.strip_prefix("mix").and_then(|r| r.strip_prefix(SEP)) {
             return self.instant_mix(seed, now);
         }
+        // the endless queue: an instant mix to follow `seed`, without playing `seed` again
+        if let Some(seed) = id.strip_prefix("mixnext").and_then(|r| r.strip_prefix(SEP)) {
+            let mix = self.instant_mix(seed, now)?.map(|mut p| {
+                p.paths.retain(|x| x.as_os_str() != seed);
+                p.index = 0;
+                p
+            });
+            return Ok(mix.filter(|p| !p.paths.is_empty()));
+        }
         let (node, path) = id.split_once(TRACK).unwrap_or((id, ""));
         let mut paths: Vec<PathBuf> = self.tracks_at(node, now)?.into_iter().map(|t| PathBuf::from(t.0)).collect();
         if paths.is_empty() && node == "shuffle" {

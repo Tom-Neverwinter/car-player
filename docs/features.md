@@ -252,7 +252,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Sonic Adventure**: a playlist that travels from one track to another *(Research)*
 - [x] ✅ **Time-of-day and weekday mixes** (daylist style, from our play log) *(Research)*
 - [x] ✅ **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
-- [ ] **Endless Auto-DJ queue** refilled by rule *(Research)*
+- [x] ✅ **Endless Auto-DJ queue** refilled by rule *(Research)*
 - [ ] **Multiple saved queues**, each resuming where it left off *(Research)*
 - [x] ✅ **Ordered "play next"** (keeps the order you tapped) *(Research)*
 - [ ] **Android Auto custom browse actions** (Play next, Add to Car Keepers on list items) *(Research)*
