@@ -607,6 +607,12 @@ struct ArtCache {
     extracted_accent: Option<Color32>,
 }
 
+#[derive(Clone)]
+enum PlDialog {
+    New(String),
+    Rename(String),
+}
+
 pub struct PlayerApp {
     core: Arc<CoreContext>,
     lib: Option<Library>,
@@ -646,6 +652,10 @@ pub struct PlayerApp {
     sort_albums: String,
     /// A–B loop: A picked, waiting for B (ms).
     ab_a: Option<u64>,
+    /// Name dialog: (playlist to rename, or None for a new one holding this song), the name being typed.
+    pl_dialog: Option<(PlDialog, String)>,
+    /// Delete pressed once on this playlist: a second press deletes.
+    pl_confirm_delete: Option<String>,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -782,6 +792,8 @@ impl PlayerApp {
             sort_songs: cfg.get("sort_songs").cloned().unwrap_or_else(|| "title".into()),
             sort_albums: cfg.get("sort_albums").cloned().unwrap_or_else(|| "title".into()),
             ab_a: None,
+            pl_dialog: None,
+            pl_confirm_delete: None,
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -1133,6 +1145,19 @@ impl PlayerApp {
 
     /// Jumps directly into a Library browse group (Album, Artist, Folder, or Genre) and scrolls to the playing song.
     fn open_group(&mut self, node_id: String, title: String) {
+        if let Some(song) = node_id.strip_prefix("newpl\u{1f}") {
+            self.pl_dialog = Some((PlDialog::New(song.into()), String::new()));
+            return;
+        }
+        if let Some((pl, song)) = node_id.strip_prefix("addpl\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
+            let res = self.core.open_lib().and_then(|l| l.add_to_playlist(Path::new(pl), Path::new(song)));
+            match res {
+                Ok(()) => self.show_toast(format!("Added to {}", truncate_str(&title, 30)), None),
+                Err(e) => self.show_toast(format!("Could not add: {}", truncate_str(&e, 40)), None),
+            }
+            self.core.bump_rev();
+            return;
+        }
         if node_id.starts_with("mix") {
             self.trigger_play_item(&node_id); // Instant Mix plays rather than opens
             return;
@@ -1198,7 +1223,75 @@ impl PlayerApp {
                 *jump_out = Some((id.clone(), name.clone()));
                 ui.close();
             }
+            if !links.add_to.is_empty() {
+                ui.menu_button("Add to playlist", |ui| {
+                    for (id, name) in &links.add_to {
+                        if ui.button(truncate_str(name, 30)).clicked() {
+                            *jump_out = Some((id.clone(), name.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+            }
         });
+    }
+
+    /// New playlist / rename: a name box over the app.
+    fn draw_playlist_dialog(&mut self, ctx: &egui::Context) {
+        let Some((kind, mut name)) = self.pl_dialog.take() else { return };
+        let mut done: Option<bool> = None; // Some(true) = save, Some(false) = cancel
+        let title = match &kind {
+            PlDialog::New(_) => "New playlist",
+            PlDialog::Rename(_) => "Rename playlist",
+        };
+        let modal = egui::Modal::new(egui::Id::unique("pl_dialog")).show(ctx, |ui| {
+            ui.set_width(260.0);
+            ui.label(RichText::new(title).size(16.0).strong());
+            ui.add_space(6.0);
+            let r = ui.add_sized([250.0, 30.0], TextEdit::singleline(&mut name).hint_text("Name"));
+            r.request_focus();
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+                if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        if modal.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        match done {
+            None => self.pl_dialog = Some((kind, name)),
+            Some(false) => {}
+            Some(true) => {
+                let root = self.core.music_dir.lock().unwrap().clone();
+                let res = self.core.open_lib().and_then(|lib| match &kind {
+                    PlDialog::New(song) => lib.create_playlist(&root, &name, &[PathBuf::from(song)]).map(|_| format!("Created {}", name.trim())),
+                    PlDialog::Rename(pl) => lib.rename_playlist(Path::new(pl), &name).map(|to| {
+                        // the open list follows the file
+                        let id = format!("playlist\u{1f}{}", to.display());
+                        if let Some(top) = self.nav_stack.last_mut() {
+                            *top = (id, name.trim().to_string());
+                        }
+                        format!("Renamed to {}", name.trim())
+                    }),
+                });
+                match res {
+                    Ok(msg) => self.show_toast(msg, None),
+                    Err(e) => {
+                        self.show_toast(truncate_str(&e, 44), None);
+                        self.pl_dialog = Some((kind, name)); // keep it open to fix the name
+                    }
+                }
+                self.core.bump_rev();
+            }
+        }
     }
 
     fn handle_like(&mut self) {
@@ -2092,6 +2185,36 @@ impl PlayerApp {
         }
 
         let cur_node = self.active_browse_node();
+        // an opened .m3u/.m3u8 playlist can be renamed, deleted and edited
+        let edit_pl = cur_node
+            .strip_prefix("playlist\u{1f}")
+            .filter(|pl| [".m3u", ".m3u8"].iter().any(|e| pl.to_ascii_lowercase().ends_with(e)))
+            .map(str::to_string);
+        if let Some(pl) = &edit_pl {
+            ui.horizontal(|ui| {
+                if ui.button("Rename").clicked() {
+                    let name = Path::new(pl).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.pl_dialog = Some((PlDialog::Rename(pl.clone()), name));
+                }
+                let confirm = self.pl_confirm_delete.as_deref() == Some(pl.as_str());
+                if ui.button(if confirm { "Tap again to delete" } else { "Delete" }).clicked() {
+                    if confirm {
+                        match self.core.open_lib().and_then(|l| l.delete_playlist(Path::new(pl))) {
+                            Ok(()) => {
+                                self.nav_stack.pop();
+                                self.show_toast("Playlist deleted", None);
+                            }
+                            Err(e) => self.show_toast(truncate_str(&e, 44), None),
+                        }
+                        self.pl_confirm_delete = None;
+                        self.core.bump_rev();
+                    } else {
+                        self.pl_confirm_delete = Some(pl.clone());
+                    }
+                }
+                ui.label(RichText::new("Long-press a song to move or remove it").size(11.5).color(p.text_muted));
+            });
+        }
         let has_playable = self.cached_items.iter().any(|i| i.playable);
         if has_playable && !self.cached_items.is_empty() {
             ui.horizontal(|ui| {
@@ -2176,6 +2299,8 @@ impl PlayerApp {
         let mut enqueue_path: Option<(String, bool)> = None;
         let mut restore_path: Option<String> = None;
         let mut delete_bookmark: Option<i64> = None;
+        // playlist edit: (row, -1 up / +1 down / 0 remove)
+        let mut pl_edit: Option<(usize, i32)> = None;
         let mut first_visible_idx: usize = 0;
 
         let list_rect = Rect::from_min_size(outer_rect.min, Vec2::new(list_w, outer_rect.height()));
@@ -2280,7 +2405,18 @@ impl PlayerApp {
                         }
                     }
 
-                    let held_on_action = (row_resp.long_touched() || row_resp.secondary_clicked())
+                    if edit_pl.is_some() {
+                        row_resp.context_menu(|ui| {
+                            for (label, d) in [("Move up", -1), ("Move down", 1), ("Remove from playlist", 0)] {
+                                if ui.button(label).clicked() {
+                                    pl_edit = Some((idx, d));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    let held_on_action = edit_pl.is_none()
+                        && (row_resp.long_touched() || row_resp.secondary_clicked())
                         && ui.ctx().input(|i| i.pointer.interact_pos()).is_some_and(|pt| action_rect.contains(pt));
                     let bookmark_id = item.id.strip_prefix("bm\u{1f}").and_then(|n| n.parse::<i64>().ok());
                     if held_on_action && item.playable && !item_path.is_empty() && !is_hidden_view {
@@ -2391,6 +2527,30 @@ impl PlayerApp {
             }
         }
 
+        if let (Some((row, d)), Some(pl)) = (pl_edit, &edit_pl)
+            && let Ok(lib) = self.core.open_lib()
+        {
+            let pl = Path::new(pl);
+            if let Ok(mut paths) = lib.playlist_paths(pl)
+                && row < paths.len()
+            {
+                match d {
+                    0 => {
+                        paths.remove(row);
+                    }
+                    _ => {
+                        let to = row as i64 + d as i64;
+                        if (0..paths.len() as i64).contains(&to) {
+                            paths.swap(row, to as usize);
+                        }
+                    }
+                }
+                if let Err(e) = lib.save_playlist(pl, &paths) {
+                    self.show_toast(truncate_str(&e, 44), None);
+                }
+                self.core.bump_rev();
+            }
+        }
         if let Some(id) = delete_bookmark
             && let Ok(lib) = self.core.open_lib()
         {
@@ -3783,6 +3943,7 @@ impl eframe::App for PlayerApp {
                 self.draw_mini_player(ui, &status);
                 self.draw_bottom_nav(ui);
             });
+        self.draw_playlist_dialog(&ctx);
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 4)))

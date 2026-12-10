@@ -191,6 +191,50 @@ fn albums_with_one_title_can_merge() {
 }
 
 #[test]
+fn playlists_create_edit_rename_delete() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-pl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm = vec![0.1f32; 44_100 * 2];
+    let mut songs = Vec::new();
+    for t in ["One", "Two", "Three"] {
+        let p = m.join(format!("{t}.flac"));
+        encode_pcm(&pcm, 44_100, &Tags { title: t.into(), artist: "Ann".into(), ..Tags::default() }, &p, EncodeFormat::Flac).unwrap();
+        songs.push(p);
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let titles = |lib: &Library, pl: &std::path::Path| {
+        lib.children(&format!("playlist\u{1f}{}", pl.display())).unwrap().into_iter().map(|i| i.title).collect::<Vec<_>>()
+    };
+    let pl = lib.create_playlist(&m, "Road / trip", &songs[..1]).unwrap();
+    assert_eq!(pl.file_name().unwrap(), "Road _ trip.m3u8");
+    assert!(lib.create_playlist(&m, "Road / trip", &[]).is_err(), "no overwriting");
+    lib.add_to_playlist(&pl, &songs[2]).unwrap();
+    lib.add_to_playlist(&pl, &songs[1]).unwrap();
+    assert_eq!(titles(&lib, &pl), ["One", "Three", "Two"]);
+    let mut order = lib.playlist_paths(&pl).unwrap();
+    order.swap(1, 2);
+    order.remove(0);
+    lib.save_playlist(&pl, &order).unwrap();
+    assert_eq!(titles(&lib, &pl), ["Two", "Three"]);
+    let pl = lib.rename_playlist(&pl, "Drive").unwrap();
+    lib.update(&m).unwrap(); // a rescan finds the same file
+    assert_eq!(lib.editable_playlists().iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Drive"]);
+    assert_eq!(titles(&lib, &pl), ["Two", "Three"]);
+    let links = lib.links_for_path(&songs[0].to_string_lossy()).unwrap();
+    assert_eq!(links.add_to.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["Drive", "New playlist…"]);
+    lib.delete_playlist(&pl).unwrap();
+    assert!(!pl.exists() && lib.editable_playlists().is_empty());
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn shuffle_is_a_permutation() {
     let mut v: Vec<u32> = (0..100).collect();
     player_core::shuffle(&mut v);

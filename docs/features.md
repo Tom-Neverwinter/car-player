@@ -130,7 +130,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Play next / add to queue** *(PA, BP)*
 - [x] ✅ **Restore the previous queue** *(BP)*
 - [x] ✅ **What happens at the end of the queue** (stop, return to the category, repeat) *(PA)*
-- [ ] **Playlists**: create, rename, delete, reorder, add/remove tracks *(PA, BP)*
+- [x] ✅ **Playlists**: create, rename, delete, reorder, add/remove tracks *(PA, BP)*
 - [x] ✅ **No duplicates when adding** *(PA)*
 - [ ] **Import/export playlists** (M3U), import Android's system playlists *(PA, BP)*
 - [ ] **Synchronized playlists** (kept in step with an .m3u file) *(BP)*

@@ -156,6 +156,8 @@ pub struct TrackLinks {
     pub genre: Option<(String, String)>,
     /// Plays an Instant Mix seeded by this track (a `mix` id, played rather than opened).
     pub mix: Option<(String, String)>,
+    /// "Add to playlist": one `addpl` id per editable playlist file, then `newpl` for a new one.
+    pub add_to: Vec<(String, String)>,
 }
 
 impl TrackLinks {
@@ -447,6 +449,92 @@ impl Library {
             .prepare(sql)
             .and_then(|mut q| q.query_map([path], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)))?.collect())
             .unwrap_or_default()
+    }
+
+    /// Playlist files the app can rewrite (`.m3u`/`.m3u8`), as (path, name).
+    pub fn editable_playlists(&self) -> Vec<(String, String)> {
+        self.db
+            .prepare("SELECT path, name FROM playlists ORDER BY name COLLATE NOCASE")
+            .and_then(|mut q| q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(p, _)| is_editable_playlist(Path::new(p)))
+            .collect()
+    }
+
+    /// The songs of a playlist file, in its order.
+    pub fn playlist_paths(&self, pl: &Path) -> Result<Vec<PathBuf>, String> {
+        Ok(self.resolve_playlist_tracks(pl)?.into_iter().map(|t| PathBuf::from(t.0)).collect())
+    }
+
+    /// Writes a playlist file (`.m3u8` format) and lists it. Entries that no longer resolve to a file are dropped.
+    pub fn save_playlist(&self, pl: &Path, paths: &[PathBuf]) -> Result<(), String> {
+        if !is_editable_playlist(pl) {
+            return Err("only .m3u and .m3u8 playlists can be edited".into());
+        }
+        let rows: Vec<(PathBuf, String, String, u64)> = paths
+            .iter()
+            .map(|p| {
+                let (title, artist, ms) = self
+                    .db
+                    .query_row("SELECT title, artist, dur_ms FROM tracks WHERE path = ?1", [p.to_string_lossy()], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?.max(0) as u64))
+                    })
+                    .unwrap_or_else(|_| (p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), String::new(), 0));
+                (p.clone(), title, artist, ms)
+            })
+            .collect();
+        if let Some(parent) = pl.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        crate::playlist::write_m3u8(pl, &rows)?;
+        let name = pl.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        // mtime -1: the next scan sees a change and re-lists playlists from disk
+        self.db
+            .execute("INSERT OR REPLACE INTO playlists(path, name, mtime) VALUES(?1, ?2, -1)", params![pl.to_string_lossy(), name])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Creates `<music root>/Playlists/<name>.m3u8` holding these songs; returns its path.
+    pub fn create_playlist(&self, music_root: &Path, name: &str, paths: &[PathBuf]) -> Result<PathBuf, String> {
+        let pl = music_root.join("Playlists").join(format!("{}.m3u8", safe_file_name(name)?));
+        if pl.exists() {
+            return Err(format!("a playlist called {name} already exists"));
+        }
+        self.save_playlist(&pl, paths)?;
+        Ok(pl)
+    }
+
+    pub fn add_to_playlist(&self, pl: &Path, song: &Path) -> Result<(), String> {
+        let mut paths = self.playlist_paths(pl)?;
+        paths.push(song.to_path_buf());
+        self.save_playlist(pl, &paths)
+    }
+
+    /// Renames a playlist file in its folder; returns the new path.
+    pub fn rename_playlist(&self, pl: &Path, name: &str) -> Result<PathBuf, String> {
+        let ext = pl.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "m3u8".into());
+        let to = pl.with_file_name(format!("{}.{ext}", safe_file_name(name)?));
+        if to.exists() {
+            return Err(format!("a playlist called {name} already exists"));
+        }
+        std::fs::rename(pl, &to).map_err(|e| e.to_string())?;
+        self.db
+            .execute(
+                "UPDATE playlists SET path = ?2, name = ?3, mtime = -1 WHERE path = ?1",
+                params![pl.to_string_lossy(), to.to_string_lossy(), name.trim()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(to)
+    }
+
+    pub fn delete_playlist(&self, pl: &Path) -> Result<(), String> {
+        if !is_editable_playlist(pl) {
+            return Err("only .m3u and .m3u8 playlists can be deleted here".into());
+        }
+        std::fs::remove_file(pl).map_err(|e| e.to_string())?;
+        self.db.execute("DELETE FROM playlists WHERE path = ?1", [pl.to_string_lossy()]).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// A song's saved start and end markers, ms (0 = none for that end).
@@ -896,6 +984,12 @@ impl Library {
             folder: (!folder.is_empty()).then(|| (format!("folder{SEP}{folder}"), folder_name)),
             genre: (!genre.is_empty()).then(|| (format!("genre{SEP}{genre}"), genre)),
             mix: Some((format!("mix{SEP}{path}"), "Instant Mix".into())),
+            add_to: self
+                .editable_playlists()
+                .into_iter()
+                .map(|(pl, name)| (format!("addpl{SEP}{pl}{SEP}{path}"), name))
+                .chain([(format!("newpl{SEP}{path}"), "New playlist…".into())])
+                .collect(),
         })
     }
 
@@ -1533,4 +1627,15 @@ fn common_prefix<'a>(mut paths: impl Iterator<Item = &'a str>) -> usize {
     let n = paths.fold(first.len(), |n, p| first.bytes().zip(p.bytes()).take(n).take_while(|(a, b)| a == b).count());
     // back to a separator, so a folder's own name is never cut
     first[..n].rfind(['/', '\\']).unwrap_or(0)
+}
+
+fn is_editable_playlist(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
+}
+
+/// A playlist name as a file name: no path separators or characters Android/Windows storage refuses.
+fn safe_file_name(name: &str) -> Result<String, String> {
+    let n: String = name.trim().chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let n = n.trim_matches('.').to_string();
+    if n.is_empty() { Err("the playlist needs a name".into()) } else { Ok(n) }
 }
