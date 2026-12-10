@@ -36,7 +36,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Gapless across a sample-rate change** (one 44.1 kHz and one 48 kHz track) *(PA "Prefer No Gap")*
 - [ ] **Crossfade**: length, style, and a separate short crossfade for manual skips *(PA, BP)*
 - [ ] **Fade on play/pause/stop** and on seek, with lengths *(PA, BP)*
-- [ ] **Silence between tracks** (adjustable) *(PA)*
+- [x] ✅ **Silence between tracks** (adjustable) *(PA)*
 - [x] ✅ **Resume position**: remember the queue and position after a restart *(PA, BP)*
 - [ ] **Per-track resume** for long tracks (audiobooks, mixes) *(PA "Store/Restore Per Track Progress")*
 - [ ] **Bookmarks** inside a track *(BP)*

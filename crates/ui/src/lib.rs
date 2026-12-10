@@ -89,6 +89,9 @@ impl CoreContext {
         if let Some(pre) = settings.get("preamp_db").and_then(|s| s.parse::<f32>().ok()) {
             engine.send(Cmd::SetPreampDb(pre));
         }
+        if let Some(ms) = settings.get("gap_ms").and_then(|s| s.parse::<u32>().ok()) {
+            engine.send(Cmd::SetGapMs(ms));
+        }
         if let Some(db) = settings.get("untagged_db").and_then(|s| s.parse::<f32>().ok()) {
             engine.send(Cmd::SetUntaggedDb(db));
         }
@@ -2803,6 +2806,15 @@ impl PlayerApp {
                     self.core.engine.set_mono(self.mono);
                     self.save_setting("mono", if self.mono { "1" } else { "0" });
                 }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Silence between tracks:").size(13.0).color(p.text_secondary));
+                    for (ms, lbl) in [(0u32, "Off"), (1000, "1 s"), (2000, "2 s"), (3000, "3 s"), (5000, "5 s")] {
+                        if ui.selectable_label(status.gap_ms == ms, lbl).clicked() {
+                            self.core.engine.send(Cmd::SetGapMs(ms));
+                            self.save_setting("gap_ms", &ms.to_string());
+                        }
+                    }
+                });
                 let mut quiet = status.skip_silence;
                 if ui.checkbox(&mut quiet, "Skip silence at the start and end of tracks").changed() {
                     new_skip_silence = Some(quiet);

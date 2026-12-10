@@ -113,6 +113,8 @@ pub struct Status {
     pub preamp_db: f32,
     /// Gain for files with no ReplayGain tags, while ReplayGain is on.
     pub untagged_db: f32,
+    /// Silence added between tracks, ms.
+    pub gap_ms: u32,
     pub gapless: bool,
     pub skip_silence: bool,
     /// Sleep timer "end of track": stop when the current track ends.
@@ -160,6 +162,8 @@ pub enum Cmd {
     SetPreampDb(f32),
     /// ReplayGain's gain for files without ReplayGain tags.
     SetUntaggedDb(f32),
+    /// Silence between tracks (0 = none).
+    SetGapMs(u32),
     SetGapless(bool),
     /// Drop silence at the start and end of tracks.
     SetSkipSilence(bool),
@@ -213,6 +217,7 @@ impl Default for Shared {
                 prevent_clipping: true,
                 preamp_db: 0.0,
                 untagged_db: 0.0,
+                gap_ms: 0,
                 gapless: true,
                 skip_silence: false,
                 stop_after_current: false,
@@ -467,6 +472,7 @@ struct Run {
     prevent_clipping: bool,
     preamp_db: f32,
     untagged_db: f32,
+    gap_ms: u32,
     gapless: bool,
     skip_silence: bool,
     stop_after_current: bool,
@@ -514,6 +520,7 @@ impl Run {
             prevent_clipping: true,
             preamp_db: 0.0,
             untagged_db: 0.0,
+            gap_ms: 0,
             gapless: true,
             skip_silence: false,
             stop_after_current: false,
@@ -556,6 +563,7 @@ impl Run {
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
         s.untagged_db = self.untagged_db;
+        s.gap_ms = self.gap_ms;
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;
@@ -783,6 +791,10 @@ impl Run {
             Cmd::SetPreventClipping(on) => {
                 self.prevent_clipping = on;
                 self.refresh_cur_gain();
+                self.sync_settings_status();
+            }
+            Cmd::SetGapMs(ms) => {
+                self.gap_ms = ms.min(10_000);
                 self.sync_settings_status();
             }
             Cmd::SetUntaggedDb(db) => {
@@ -1110,6 +1122,11 @@ impl Run {
                             self.pushed += (n / 2) as u64;
                             self.hold.clear();
                         }
+                        if self.gap_ms > 0 && self.next_auto_index(self.dec_index).is_some() {
+                            let n = self.out.as_ref().map_or(0, |o| o.rate as u64 * self.gap_ms as u64 / 1000);
+                            self.sh.buf.lock().unwrap().extend(std::iter::repeat_n(0.0, n as usize * 2));
+                            self.pushed += n;
+                        }
                         if self.gapless {
                             self.chain();
                         }
@@ -1409,6 +1426,7 @@ impl Run {
         s.prevent_clipping = self.prevent_clipping;
         s.preamp_db = self.preamp_db;
         s.untagged_db = self.untagged_db;
+        s.gap_ms = self.gap_ms;
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;

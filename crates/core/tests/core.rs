@@ -359,6 +359,36 @@ fn engine_move_reorders_and_keeps_the_playing_track() {
 
 #[test]
 #[ignore = "needs an audio output device; run with --ignored"]
+fn engine_silence_between_tracks() {
+    // two 1 s tracks, 1 s of silence asked between them
+    let root = std::env::temp_dir().join(format!("player-gap-{}", std::process::id()));
+    let (x, y) = (root.join("x/a.flac"), root.join("y/b.flac"));
+    for (src, dst) in [("a-44k.flac", &x), ("b-44k.flac", &y)] {
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::copy(fx(src), dst).unwrap();
+    }
+    let e = Engine::new();
+    e.send(Cmd::SetGapMs(1000));
+    e.send(Cmd::Queue(vec![x, y], 0));
+    let mut seq = 0;
+    let mut started = None;
+    let second = loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled");
+        seq = s.seq;
+        if s.state == State::Playing && started.is_none() {
+            started = Some(std::time::Instant::now());
+        }
+        if s.index == 1 {
+            break started.unwrap().elapsed();
+        }
+    };
+    std::fs::remove_dir_all(&root).ok();
+    assert!(second >= Duration::from_millis(1800), "track 2 began {second:?} in: the 1 s track plus the 1 s gap");
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
 fn engine_sleep_timer_end_of_track_stops_there() {
     let e = Engine::new();
     e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac")], 0));
