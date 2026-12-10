@@ -1486,3 +1486,33 @@ fn edited_lyrics_are_kept_and_written_beside_the_song() {
     drop(lib);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn ratings_in_tags_become_likes_once() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-rated-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let pcm: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+    for (name, rating) in [("five", 5), ("one", 1), ("three", 3)] {
+        let tags = Tags { title: name.into(), rating, ..Tags::default() };
+        encode_pcm(&pcm, 44_100, &tags, &m.join(format!("{name}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let s = |n: &str| lib.track_stats(&m.join(format!("{n}.flac")).to_string_lossy()).unwrap();
+    assert_eq!((s("five").likes, s("five").dislikes), (1, 0));
+    assert_eq!((s("one").likes, s("one").dislikes), (0, 1));
+    assert_eq!((s("three").likes, s("three").dislikes), (0, 0));
+    // the user's own change sticks through a re-scan of the same file
+    let five = m.join("five.flac").to_string_lossy().into_owned();
+    lib.rate(&five, -1).unwrap();
+    std::fs::write(m.join("five.flac"), std::fs::read(m.join("five.flac")).unwrap()).unwrap();
+    lib.update(&m).unwrap();
+    assert_eq!(lib.track_stats(&five).unwrap().likes, 1, "not liked a second time");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

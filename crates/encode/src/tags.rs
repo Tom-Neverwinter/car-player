@@ -10,6 +10,8 @@ pub struct Tags {
     pub composer: String,
     /// Unsynced or LRC lyrics from the tags, as written.
     pub lyrics: String,
+    /// Stars another player saved in the tags (POPM, RATING, FMPS_RATING), 1..=5; 0 = none.
+    pub rating: u8,
     pub year: u32,
     pub track: u32,
     pub disc: u32,

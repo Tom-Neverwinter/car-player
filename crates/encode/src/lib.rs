@@ -438,6 +438,9 @@ fn build_opus_tags(tags: &Tags) -> OpusTags {
     add("GENRE", &tags.genre);
     add("COMPOSER", &tags.composer);
     add("LYRICS", &tags.lyrics);
+    if tags.rating > 0 {
+        add("RATING", &(tags.rating as u32 * 20).to_string());
+    }
     if tags.year > 0 {
         add("DATE", &tags.year.to_string());
     }
@@ -585,6 +588,9 @@ fn build_vorbis_comment_payload(tags: &Tags) -> Vec<u8> {
     push("GENRE", &tags.genre);
     push("COMPOSER", &tags.composer);
     push("LYRICS", &tags.lyrics);
+    if tags.rating > 0 {
+        push("RATING", &(tags.rating as u32 * 20).to_string()); // 0–100, as MusicBee writes it
+    }
     if tags.year > 0 {
         push("DATE", &tags.year.to_string());
     }

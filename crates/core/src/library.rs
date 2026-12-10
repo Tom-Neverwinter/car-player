@@ -341,6 +341,15 @@ impl Library {
                 // older rows never read the composer tag: the next scan re-reads every file once
                 let _ = db.execute("UPDATE tracks SET mtime = -1", []);
             }
+            let has_imported: bool = db
+                .prepare("SELECT 1 FROM sqlite_master WHERE name = 'rating_imported'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_imported {
+                // ratings other players left in the tags: one full re-scan reads them
+                let _ = db.execute("CREATE TABLE rating_imported(path TEXT PRIMARY KEY)", []);
+                let _ = db.execute("UPDATE tracks SET mtime = -1", []);
+            }
             let has_lyrics: bool = db
                 .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'lyrics'")
                 .and_then(|mut q| q.exists([]))
@@ -444,6 +453,7 @@ impl Library {
                 let hol = i64::from(detect_holiday(&d.tags.genre, &folder, &d.tags.title, &d.tags.album));
                 rows.push((key.clone(), folder, *mtime, *size, d.tags, dur, hol));
             }
+            let rated: Vec<(String, u8)> = rows.iter().filter(|r| r.4.rating > 0).map(|r| (r.0.clone(), r.4.rating)).collect();
             if !rows.is_empty() {
                 let tx = self.db.transaction().map_err(e)?;
                 for (key, folder, mtime, size, t, dur, hol) in rows {
@@ -457,6 +467,7 @@ impl Library {
                 }
                 tx.commit().map_err(e)?;
             }
+            self.import_tag_ratings(&rated)?;
         }
 
         if !gone.is_empty() {
@@ -1664,6 +1675,25 @@ impl Library {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Stars found in tags, once per song and only if it has no 👍/👎 here yet: 4–5 ★ is 👍, 1 ★ is 👎.
+    fn import_tag_ratings(&self, rated: &[(String, u8)]) -> Result<(), String> {
+        for (path, stars) in rated {
+            let fresh = self.db.execute("INSERT OR IGNORE INTO rating_imported(path) VALUES(?1)", [path]).map_err(|e| e.to_string())? > 0;
+            let unrated = self
+                .db
+                .query_row("SELECT likes = 0 AND dislikes = 0 FROM stats WHERE path = ?1", [path], |r| r.get::<_, bool>(0))
+                .unwrap_or(true);
+            if fresh && unrated {
+                match stars {
+                    4.. => _ = self.rate(path, 1)?,
+                    1 => _ = self.rate(path, -1)?,
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Lyrics the user typed or corrected for a song, which win over its .lrc and tags.

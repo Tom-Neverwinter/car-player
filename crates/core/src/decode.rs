@@ -28,6 +28,26 @@ pub(crate) trait TagRead {
     fn add_symphonia(&mut self, r: &MetadataRevision);
 }
 
+/// A rating tag's value in stars (0 = unrated): FMPS 0.0–1.0, 1–5 stars, 0–10, or 0–100 (MusicBee, MP4 "rate").
+fn stars(v: &str) -> u8 {
+    let Ok(x) = v.trim().parse::<f32>() else { return 0 };
+    let five = if v.contains('.') && x <= 1.0 {
+        x * 5.0
+    } else if x <= 5.0 {
+        x
+    } else if x <= 10.0 {
+        x / 2.0
+    } else {
+        x / 20.0
+    };
+    five.round().clamp(0.0, 5.0) as u8
+}
+
+#[test]
+fn rating_scales_map_to_stars() {
+    assert_eq!([stars("0.8"), stars("4"), stars("8"), stars("80"), stars("100"), stars("0"), stars("x")], [4, 4, 4, 4, 5, 0, 0]);
+}
+
 impl TagRead for Tags {
     /// One tag by its lower-case Vorbis comment name (other formats' tags are mapped onto these). First one wins.
     fn put(&mut self, key: &str, v: &str) {
@@ -55,6 +75,7 @@ impl TagRead for Tags {
             "genre" => s(&mut self.genre),
             "composer" => s(&mut self.composer),
             "lyrics" | "unsyncedlyrics" | "uslt" | "©lyr" => s(&mut self.lyrics),
+            "rating" | "fmps_rating" | "rate" if self.rating == 0 => self.rating = stars(v),
             "date" | "year" if self.year == 0 => self.year = num(),
             "tracknumber" | "track" if self.track == 0 => self.track = num(),
             "discnumber" | "disc" if self.disc == 0 => self.disc = num(),
@@ -76,6 +97,22 @@ impl TagRead for Tags {
 
     fn add_symphonia(&mut self, r: &MetadataRevision) {
         for tag in r.tags() {
+            if tag.key.starts_with("POPM") {
+                // Windows Media Player's POPM byte steps: 1, 64, 128, 196, 255
+                if let Ok(b) = tag.value.to_string().trim().parse::<u32>()
+                    && b > 0
+                    && self.rating == 0
+                {
+                    self.rating = match b {
+                        1..=31 => 1,
+                        32..=95 => 2,
+                        96..=159 => 3,
+                        160..=223 => 4,
+                        _ => 5,
+                    };
+                }
+                continue;
+            }
             let key = match tag.std_key {
                 Some(StandardTagKey::TrackTitle) => "title",
                 Some(StandardTagKey::Artist) => "artist",
@@ -84,6 +121,7 @@ impl TagRead for Tags {
                 Some(StandardTagKey::Genre) => "genre",
                 Some(StandardTagKey::Composer) => "composer",
                 Some(StandardTagKey::Lyrics) => "lyrics",
+                Some(StandardTagKey::Rating) => "rating",
                 Some(StandardTagKey::Date) => "date",
                 Some(StandardTagKey::TrackNumber) => "tracknumber",
                 Some(StandardTagKey::DiscNumber) => "discnumber",
