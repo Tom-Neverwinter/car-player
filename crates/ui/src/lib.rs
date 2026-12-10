@@ -4086,6 +4086,11 @@ impl PlayerApp {
                     }
                 });
                 ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Music folder: everything under it is scanned. Set a parent folder (e.g. /storage/emulated/0) and hide the folders you don't want; Rescan applies it.")
+                        .size(12.5)
+                        .color(p.text_secondary),
+                );
                 ui.add_sized([ui.available_width(), 30.0], TextEdit::singleline(&mut self.music_dir_edit));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
