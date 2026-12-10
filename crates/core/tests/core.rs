@@ -1839,3 +1839,18 @@ fn eq_preset_for_a_song_beats_its_folders_and_falls_back_to_yours() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn waveform_follows_the_loudness_of_the_song() {
+    use player_core::decode::{Tags, waveform};
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    let song = std::env::temp_dir().join(format!("player-wave-{}.flac", std::process::id()));
+    // quiet first second, loud second second
+    let pcm: Vec<f32> = (0..88_200).flat_map(|i| [(i as f32 * 0.05).sin() * if i < 44_100 { 0.1 } else { 0.8 }; 2]).collect();
+    encode_pcm(&pcm, 44_100, &Tags::default(), &song, EncodeFormat::Flac).unwrap();
+    let w = waveform(&song, 10).unwrap();
+    assert_eq!(w.len(), 10);
+    assert!(w[..4].iter().all(|&x| (0.05..0.15).contains(&x)), "{w:?}");
+    assert!(w[6..].iter().all(|&x| (0.7..0.9).contains(&x)), "{w:?}");
+    let _ = std::fs::remove_file(&song);
+}

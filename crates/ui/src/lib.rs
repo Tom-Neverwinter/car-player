@@ -1131,6 +1131,10 @@ pub struct PlayerApp {
     row_density: RowDensity,
     show_visualizer: bool,
     show_seek_buttons: bool,
+    /// The seekbar draws the song's waveform (decodes each song once more, in the background).
+    show_waveform: bool,
+    /// (path, peaks) of the song the waveform was worked out for.
+    waveform: Arc<Mutex<(String, Vec<f32>)>>,
     seek_step_secs: u64,
     resume_session: bool,
     skip_cooldown_hours: i64,
@@ -1290,6 +1294,8 @@ impl PlayerApp {
             row_density,
             show_visualizer,
             show_seek_buttons,
+            show_waveform: cfg.get("waveform").is_some_and(|s| s == "1"),
+            waveform: Arc::new(Mutex::new((String::new(), Vec::new()))),
             seek_step_secs,
             resume_session,
             skip_cooldown_hours,
@@ -1605,6 +1611,17 @@ impl PlayerApp {
                     blur_tex: None,
                 });
             } else {
+                if self.show_waveform && self.waveform.lock().unwrap().0 != status.path {
+                    let (path, slot, ctx) = (status.path.clone(), Arc::clone(&self.waveform), ctx.clone());
+                    std::thread::Builder::new()
+                        .name("waveform".into())
+                        .spawn(move || {
+                            let w = player_core::decode::waveform(Path::new(&path), 120).unwrap_or_default();
+                            *slot.lock().unwrap() = (path, w);
+                            ctx.request_repaint();
+                        })
+                        .ok();
+                }
                 let req_path = status.path.clone();
                 let slot = Arc::clone(&self.pending_art);
                 let ly_slot = Arc::clone(&self.pending_lyrics);
@@ -2937,10 +2954,24 @@ impl PlayerApp {
             let sp = ui.painter();
             let cy = seek_rect.center().y;
             let track_r = Rect::from_min_max(Pos2::new(seek_rect.left(), cy - 1.6), Pos2::new(seek_rect.right(), cy + 1.6));
-            sp.rect_filled(track_r, 1.6, p.hairline);
             let fill_x = seek_rect.left() + seek_rect.width() * shown_frac;
-            let active_r = Rect::from_min_max(Pos2::new(seek_rect.left(), cy - 1.6), Pos2::new(fill_x, cy + 1.6));
-            sp.rect_filled(active_r, 1.6, p.primary);
+            let wave = self.waveform.lock().unwrap();
+            if self.show_waveform && wave.0 == status.path && !wave.1.is_empty() {
+                // a thin bar per slice, as tall as that part of the song is loud; played part in the accent colour
+                let n = wave.1.len();
+                let w = seek_rect.width() / n as f32;
+                for (i, &pk) in wave.1.iter().enumerate() {
+                    let x = seek_rect.left() + (i as f32 + 0.5) * w;
+                    let h = 1.6 + pk.sqrt() * 11.0;
+                    let col = if x <= fill_x { p.primary } else { p.hairline };
+                    sp.rect_filled(Rect::from_center_size(Pos2::new(x, cy), Vec2::new((w - 1.0).max(1.0), h * 2.0)), 1.0, col);
+                }
+            } else {
+                sp.rect_filled(track_r, 1.6, p.hairline);
+                let active_r = Rect::from_min_max(Pos2::new(seek_rect.left(), cy - 1.6), Pos2::new(fill_x, cy + 1.6));
+                sp.rect_filled(active_r, 1.6, p.primary);
+            }
+            drop(wave);
             let knob_pos = Pos2::new(fill_x, cy);
             if seek_resp.hovered() || seek_resp.dragged() {
                 sp.circle_filled(knob_pos, 10.5, with_alpha(ice, 46));
@@ -4178,6 +4209,15 @@ impl PlayerApp {
                 let mut sb = self.show_seek_buttons;
                 if ui.checkbox(&mut sb, "Show -/+ seek step buttons on Now Playing").changed() {
                     toggled_seek_btns = Some(sb);
+                }
+                if ui
+                    .checkbox(&mut self.show_waveform, "Waveform seekbar")
+                    .on_hover_text("Draws the song's loud and quiet parts on the seekbar; reads each song once more in the background")
+                    .changed()
+                {
+                    let v = if self.show_waveform { "1" } else { "0" };
+                    self.save_setting("waveform", v);
+                    self.art_requested_path = "\0waveform".into(); // work it out for the playing song now
                 }
                 if cfg!(target_os = "android") {
                     let mut ah = self.core.auto_hide_nav.load(Ordering::Relaxed);

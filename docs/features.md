@@ -259,7 +259,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Android Auto configurable tabs/rows and A–Z splits** for long lists *(Research)*
 - [x] ✅ **Spoken track announcements** on track change *(Research)*
 - [ ] **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI — enhanced LRC done; TTML and SYLT not yet
-- [ ] **Waveform seekbar** *(Research)* · UI
+- [x] ✅ **Waveform seekbar** *(Research)* · UI
 - [x] ✅ **Crossfeed** for headphones *(Research)*
 - [x] ✅ **Per-track volume/speed/EQ offsets** *(Research)*
 - [x] ✅ **Repeat a track N times**, sleep timer by track count *(Research)*

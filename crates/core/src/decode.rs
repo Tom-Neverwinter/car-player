@@ -352,6 +352,39 @@ pub struct GainNote {
     pub speed: f32,
 }
 
+/// The song's loudness shape for a waveform seekbar: the peak of each of `buckets` equal slices, 0..1.
+/// Decodes the whole file, so call it off the UI thread.
+pub fn waveform(path: &Path, buckets: usize) -> Option<Vec<f32>> {
+    let mut d = Decoder::open(path).ok()?;
+    let mut peaks = Vec::new(); // one per 1/20 s, bucketed at the end (the length isn't always known up front)
+    let step = (d.rate as usize / 20).max(1) * 2;
+    let (mut cur, mut n) = (0.0f32, 0usize);
+    while let Some(block) = d.next() {
+        for &x in &block {
+            cur = cur.max(x.abs());
+            n += 1;
+            if n == step {
+                peaks.push(cur);
+                (cur, n) = (0.0, 0);
+            }
+        }
+    }
+    if n > 0 {
+        peaks.push(cur);
+    }
+    if peaks.is_empty() || buckets == 0 {
+        return None;
+    }
+    Some(
+        (0..buckets)
+            .map(|b| {
+                let (lo, hi) = (b * peaks.len() / buckets, ((b + 1) * peaks.len() / buckets).max(b * peaks.len() / buckets + 1));
+                peaks[lo.min(peaks.len() - 1)..hi.min(peaks.len())].iter().fold(0.0f32, |a, &x| a.max(x)).min(1.0)
+            })
+            .collect(),
+    )
+}
+
 /// Gain notes by path, filled by the app from its library (decoding has no database).
 pub static GAIN_NOTES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, GainNote>>> =
     std::sync::LazyLock::new(Default::default);
