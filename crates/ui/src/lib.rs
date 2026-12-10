@@ -4273,6 +4273,8 @@ impl PlayerApp {
                     }
                     for (key, label) in [
                         ("play_on_headset", "Play when a wired headset is plugged in"),
+                        ("play_on_bt", "Play when Bluetooth audio connects (car, headphones, speaker)"),
+                        ("play_on_car", "Play when Android Auto connects"),
                         ("keep_over_others", "Keep playing when another app plays sound (don't pause for navigation, calls or other players)"),
                         ("no_duck", "Don't lower the music for notifications and navigation prompts"),
                     ] {

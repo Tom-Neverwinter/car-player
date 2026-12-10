@@ -87,6 +87,25 @@ public class PlaybackService extends MediaBrowserService {
         }
     };
 
+    /** Bluetooth audio (A2DP) connected: play, when play_on_bt is on. Devices already there at registration are skipped. */
+    private long btWatchFrom;
+    private final android.media.AudioDeviceCallback btAudio = new android.media.AudioDeviceCallback() {
+        @Override
+        public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) {
+            if (SystemClock.elapsedRealtime() < btWatchFrom) return; // the initial report of what's connected now
+            for (android.media.AudioDeviceInfo d : added) {
+                if (d.isSink() && (d.getType() == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        || d.getType() == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET || d.getType() == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER)) {
+                    // a moment for the car or headset to take the audio route before we start
+                    main.postDelayed(() -> {
+                        if ("1".equals(Native.setting("play_on_bt")) && state != PlaybackState.STATE_PLAYING) callback.onPlay();
+                    }, 1500);
+                    return;
+                }
+            }
+        }
+    };
+
     /** Music added, removed or changed anywhere (MTP copy, download, another app): rescan once things settle. */
     private final Runnable rescan = Native::rescan;
     private final android.database.ContentObserver mediaChanged = new android.database.ContentObserver(main) {
@@ -126,6 +145,8 @@ public class PlaybackService extends MediaBrowserService {
         setSessionToken(session.getSessionToken());
         registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
         registerReceiver(headsetPlug, new IntentFilter(AudioManager.ACTION_HEADSET_PLUG), RECEIVER_NOT_EXPORTED);
+        btWatchFrom = SystemClock.elapsedRealtime() + 2000;
+        audio.registerAudioDeviceCallback(btAudio, main);
         getContentResolver().registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaChanged);
         Thread w = new Thread(this::watch, "status");
         w.setDaemon(true);
@@ -496,6 +517,11 @@ public class PlaybackService extends MediaBrowserService {
 
     @Override
     public BrowserRoot onGetRoot(String pkg, int uid, Bundle hints) {
+        if ("com.google.android.projection.gearhead".equals(pkg) && "1".equals(Native.setting("play_on_car"))) {
+            main.postDelayed(() -> {
+                if (state != PlaybackState.STATE_PLAYING) callback.onPlay();
+            }, 1500);
+        }
         if (hints != null && hints.getBoolean(BrowserRoot.EXTRA_RECENT)) {
             Bundle extras = new Bundle();
             extras.putBoolean(BrowserRoot.EXTRA_RECENT, true);
@@ -701,6 +727,7 @@ public class PlaybackService extends MediaBrowserService {
     public void onDestroy() {
         unregisterReceiver(volumeReceiver);
         unregisterReceiver(headsetPlug);
+        audio.unregisterAudioDeviceCallback(btAudio);
         getContentResolver().unregisterContentObserver(mediaChanged);
         main.removeCallbacks(rescan);
         Native.cmd(Native.STOP, 0);

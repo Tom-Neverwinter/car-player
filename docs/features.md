@@ -169,7 +169,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Bluetooth gesture fallback** (double-tap = 👍, next twice = 👎, prev→next = undo) 📋 *(Plan)*
 - [x] ✅ **Headset button presses**: double/triple for next/previous, long press *(PA, BP)*
 - [ ] **Long-press volume keys to change track** *(PA)*
-- [ ] **Auto-play when Android Auto or Bluetooth connects** *(BP "Bluetooth Connected Start", Plan)*
+- [x] ✅ **Auto-play when Android Auto or Bluetooth connects** *(BP "Bluetooth Connected Start", Plan)*
 - [x] ✅ **Auto-play when a wired headset is plugged in** *(BP "Analog Connected Start")*
 - [x] ✅ **Spoken confirmation** of 👍/👎 ("liked", "resting for a month") 📋 *(Plan)*
 - [x] **Driving mode** (only score ≥ 0, not cooling down, in season) 📋 *(Plan)*
