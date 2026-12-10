@@ -1,0 +1,322 @@
+//! Theme system for Snowbeat: defaults to a clean, understated Crystalline White & Ice-Blue palette
+//! modeled after BlackPlayer EX / Poweramp dark glass, alongside the hardware phosphor & oxide palettes
+//! from `dsd-rst` (`Rust`, `VFD`, `VFD Blue`, `Amber`, `Green`, `Classic`, `OLED Black`).
+
+use egui::{Color32, Context, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppTheme {
+    #[default]
+    Crystal,
+    Oled,
+    VfdBlue,
+    Vfd,
+    Rust,
+    Amber,
+    Green,
+    Classic,
+}
+
+pub const ALL_THEMES: [AppTheme; 8] = [
+    AppTheme::Crystal,
+    AppTheme::Oled,
+    AppTheme::VfdBlue,
+    AppTheme::Vfd,
+    AppTheme::Rust,
+    AppTheme::Amber,
+    AppTheme::Green,
+    AppTheme::Classic,
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiStyle {
+    #[default]
+    Modern,
+    Deck,
+}
+
+impl UiStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Modern => "modern",
+            Self::Deck => "deck",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "deck" | "terminal" => Self::Deck,
+            _ => Self::Modern,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modern => "Proportional",
+            Self::Deck => "Monospace",
+        }
+    }
+
+    pub fn corner(self, modern_px: f32) -> f32 {
+        match self {
+            Self::Modern => modern_px,
+            Self::Deck => 2.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub bg_base: Color32,
+    pub bg_panel: Color32,
+    pub bg_card: Color32,
+    pub bg_elevated: Color32,
+    pub hairline: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub text_muted: Color32,
+    /// Crisp primary control highlight (pure white in Crystal).
+    pub primary: Color32,
+    /// Subtle crystalline secondary tint (pale glacier blue in Crystal).
+    pub ice: Color32,
+}
+
+const fn hex(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+impl AppTheme {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Crystal => "crystal",
+            Self::Oled => "oled",
+            Self::VfdBlue => "vfd-blue",
+            Self::Vfd => "vfd",
+            Self::Rust => "rust",
+            Self::Amber => "amber",
+            Self::Green => "green",
+            Self::Classic => "classic",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Crystal => "Crystal Ice",
+            Self::Oled => "Pure Black",
+            Self::VfdBlue => "VFD Blue",
+            Self::Vfd => "VFD Teal",
+            Self::Rust => "Rust Oxide",
+            Self::Amber => "Amber P3",
+            Self::Green => "Phosphor P1",
+            Self::Classic => "Classic",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "oled" | "mono" | "black" => Self::Oled,
+            "vfd-blue" | "blue" => Self::VfdBlue,
+            "vfd" | "vfd-green" => Self::Vfd,
+            "rust" => Self::Rust,
+            "amber" => Self::Amber,
+            "green" | "phosphor" => Self::Green,
+            "classic" | "cref" => Self::Classic,
+            _ => Self::Crystal,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = ALL_THEMES.iter().position(|&t| t == self).unwrap_or(0);
+        ALL_THEMES[(idx + 1) % ALL_THEMES.len()]
+    }
+
+    pub fn palette(self) -> Palette {
+        match self {
+            // Clean white & subtle crystalline glacier blue on deep midnight glass
+            Self::Crystal => Palette {
+                bg_base: hex(0x080B10),
+                bg_panel: hex(0x0B0F17),
+                bg_card: hex(0x111722),
+                bg_elevated: hex(0x182130),
+                hairline: hex(0x1C2636),
+                text_primary: hex(0xF5F8FF),
+                text_secondary: hex(0xA6B6CC),
+                text_muted: hex(0x64748B),
+                primary: hex(0xFFFFFF),
+                ice: hex(0x9BC4F8),
+            },
+            // True #000000 OLED black with crisp white & faint ice silver
+            Self::Oled => Palette {
+                bg_base: hex(0x000000),
+                bg_panel: hex(0x050608),
+                bg_card: hex(0x0C0E12),
+                bg_elevated: hex(0x151820),
+                hairline: hex(0x1B1F28),
+                text_primary: hex(0xF8FAFC),
+                text_secondary: hex(0xA8B2C0),
+                text_muted: hex(0x5E6775),
+                primary: hex(0xFFFFFF),
+                ice: hex(0xB8D4F4),
+            },
+            // dsd-rst VfdBlue: cool ice-blue vacuum fluorescent stereo
+            Self::VfdBlue => Palette {
+                bg_base: hex(0x04080F),
+                bg_panel: hex(0x060C16),
+                bg_card: hex(0x0B1524),
+                bg_elevated: hex(0x112036),
+                hairline: hex(0x172D4A),
+                text_primary: hex(0xE8F4FF),
+                text_secondary: hex(0x8CC6F2),
+                text_muted: hex(0x4B78A0),
+                primary: hex(0xCBE8FF),
+                ice: hex(0x66BEFF),
+            },
+            // dsd-rst Vfd: blue-green vacuum fluorescent display
+            Self::Vfd => Palette {
+                bg_base: hex(0x040908),
+                bg_panel: hex(0x060E0C),
+                bg_card: hex(0x0A1714),
+                bg_elevated: hex(0x10241F),
+                hairline: hex(0x16362E),
+                text_primary: hex(0xE0FFF6),
+                text_secondary: hex(0x76D8BD),
+                text_muted: hex(0x3D8572),
+                primary: hex(0xB8FFEA),
+                ice: hex(0x3CE0B5),
+            },
+            // dsd-rst Rust: oxidised iron, warm sand & copper
+            Self::Rust => Palette {
+                bg_base: hex(0x0B0806),
+                bg_panel: hex(0x110C09),
+                bg_card: hex(0x19120E),
+                bg_elevated: hex(0x241913),
+                hairline: hex(0x33231A),
+                text_primary: hex(0xF0E2D2),
+                text_secondary: hex(0xC2A68C),
+                text_muted: hex(0x7D624E),
+                primary: hex(0xF5DEC4),
+                ice: hex(0xD87A3C),
+            },
+            // dsd-rst Amber: P3 night-driving amber
+            Self::Amber => Palette {
+                bg_base: hex(0x070500),
+                bg_panel: hex(0x0C0801),
+                bg_card: hex(0x140E03),
+                bg_elevated: hex(0x1F1605),
+                hairline: hex(0x302208),
+                text_primary: hex(0xFFE6B3),
+                text_secondary: hex(0xD8A24A),
+                text_muted: hex(0x825E1E),
+                primary: hex(0xFFD478),
+                ice: hex(0xF0A824),
+            },
+            // dsd-rst Green: P1 phosphor
+            Self::Green => Palette {
+                bg_base: hex(0x030704),
+                bg_panel: hex(0x050C06),
+                bg_card: hex(0x09140B),
+                bg_elevated: hex(0x0F2112),
+                hairline: hex(0x18331C),
+                text_primary: hex(0xDCFFE0),
+                text_secondary: hex(0x78C882),
+                text_muted: hex(0x417A48),
+                primary: hex(0xB8FFC0),
+                ice: hex(0x4CD95E),
+            },
+            // dsd-rst Classic
+            Self::Classic => Palette {
+                bg_base: hex(0x06070A),
+                bg_panel: hex(0x0A0C10),
+                bg_card: hex(0x11141B),
+                bg_elevated: hex(0x191E28),
+                hairline: hex(0x242B38),
+                text_primary: hex(0xF0F2F5),
+                text_secondary: hex(0xA4ACB8),
+                text_muted: hex(0x646C7A),
+                primary: hex(0xFFFFFF),
+                ice: hex(0x6CCCE0),
+            },
+        }
+    }
+}
+
+pub fn apply_theme(ctx: &Context, theme: AppTheme, ui_style: UiStyle, ui_scale: f32) {
+    ctx.set_zoom_factor(ui_scale.clamp(0.80, 1.75));
+    let p = theme.palette();
+    let cr = CornerRadius::same(ui_style.corner(7.0) as u8);
+
+    let mut v = Visuals::dark();
+    v.override_text_color = None;
+    v.panel_fill = p.bg_base;
+    v.window_fill = p.bg_panel;
+    v.extreme_bg_color = p.bg_base;
+    v.faint_bg_color = p.bg_card;
+    v.hyperlink_color = p.ice;
+    v.warn_fg_color = p.ice;
+    v.error_fg_color = Color32::from_rgb(235, 105, 115);
+
+    v.widgets.noninteractive.bg_fill = p.bg_card;
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.hairline);
+    v.widgets.noninteractive.corner_radius = cr;
+
+    v.widgets.inactive.bg_fill = p.bg_card;
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_secondary);
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.inactive.corner_radius = cr;
+
+    v.widgets.hovered.bg_fill = p.bg_elevated;
+    v.widgets.hovered.weak_bg_fill = p.bg_elevated;
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.primary);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.hairline);
+    v.widgets.hovered.corner_radius = cr;
+
+    v.widgets.active.bg_fill = p.bg_elevated;
+    v.widgets.active.weak_bg_fill = p.bg_elevated;
+    v.widgets.active.fg_stroke = Stroke::new(1.2, p.primary);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, p.ice);
+    v.widgets.active.corner_radius = cr;
+
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(p.ice.r(), p.ice.g(), p.ice.b(), 44);
+    v.selection.stroke = Stroke::new(1.0, p.ice);
+
+    ctx.set_theme(egui::Theme::Dark);
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
+    style.visuals = v;
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.5);
+    style.spacing.interact_size = egui::vec2(44.0, 32.0);
+    style.spacing.slider_width = 160.0;
+
+    let fam = match ui_style {
+        UiStyle::Modern => FontFamily::Proportional,
+        UiStyle::Deck => FontFamily::Monospace,
+    };
+    let scale = if ui_style == UiStyle::Deck { 0.95 } else { 1.0 };
+    style.text_styles.insert(TextStyle::Heading, FontId::new(21.0 * scale, fam.clone()));
+    style.text_styles.insert(TextStyle::Body, FontId::new(15.5 * scale, fam.clone()));
+    style.text_styles.insert(TextStyle::Button, FontId::new(14.5 * scale, fam.clone()));
+    style.text_styles.insert(TextStyle::Small, FontId::new(12.5 * scale, fam));
+    style.text_styles.insert(TextStyle::Monospace, FontId::new(14.0, FontFamily::Monospace));
+    ctx.set_style_of(egui::Theme::Dark, style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_themes_round_trip_and_keep_roles_distinct() {
+        for t in ALL_THEMES {
+            assert_eq!(AppTheme::parse(t.id()), t);
+            let p = t.palette();
+            assert_ne!(p.text_primary, p.bg_base, "{}", t.id());
+            assert_ne!(p.primary, p.bg_base, "{}", t.id());
+            assert_ne!(p.ice, p.bg_base, "{}", t.id());
+        }
+        assert_eq!(AppTheme::parse("mono"), AppTheme::Oled);
+        assert_eq!(AppTheme::parse("vfd-green"), AppTheme::Vfd);
+        assert_eq!(AppTheme::parse("phosphor"), AppTheme::Green);
+    }
+}

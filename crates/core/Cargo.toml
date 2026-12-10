@@ -1,0 +1,21 @@
+[package]
+name = "player-core"
+version = "0.1.0"
+edition = "2024"
+description = "The player engine: decoding, the output stream and the play queue (media-player-plan.md section 9)"
+
+[dependencies]
+base64 = "=0.22.1"
+flacenc = { version = "=0.5.1", default-features = false }
+mp3lame-encoder = "=0.3.0"
+opus-pure = "=0.2.6"
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
+symphonia = { version = "=0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis", "aac", "alac", "isomp4", "aiff", "caf", "wav", "pcm"] }
+
+# the desktop output (tests, a Windows build later)
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = { version = "=0.18.2", default-features = false }
+
+# Android's output: AAudio in power-saving mode (engine.rs open_out); the ndk version cpal already uses
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "=0.9.0", default-features = false, features = ["audio", "api-level-28"] }

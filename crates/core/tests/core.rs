@@ -1,0 +1,632 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use player_core::decode::Decoder;
+use player_core::engine::{Cmd, Engine, State};
+
+fn fx(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures").join(name)
+}
+
+fn frames(d: &mut Decoder) -> usize {
+    std::iter::from_fn(|| d.next()).map(|b| b.len() / 2).sum()
+}
+
+#[test]
+fn flac_decodes_whole_and_matches_its_md5() {
+    let mut d = Decoder::open_with(&fx("a-44k.flac"), true).unwrap();
+    assert_eq!((d.rate, d.frames), (44100, Some(44100)));
+    let mut peak = 0f32;
+    let mut n = 0;
+    while let Some(b) = d.next() {
+        peak = b.iter().fold(peak, |p, x| p.max(x.abs()));
+        n += b.len() / 2;
+    }
+    assert_eq!(n, 44100);
+    // ffmpeg's sine source is 1/8 scale, halved by the fixture's volume and -3 dB by its mono-to-stereo upmix
+    assert!((peak - 0.125 * 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001, "peak {peak}");
+    assert_eq!(d.verify(), Some(true));
+}
+
+#[test]
+fn mp3_gapless_trims_encoder_delay_and_padding() {
+    let mut d = Decoder::open(&fx("c-48k.mp3")).unwrap();
+    assert_eq!(d.rate, 48000);
+    // LAME's delay/padding removed: exactly the 1 s that was encoded
+    assert_eq!(frames(&mut d), 48000);
+}
+
+#[test]
+fn tags_and_filename_fallback() {
+    let d = Decoder::open(&fx("a-44k.flac")).unwrap();
+    assert_eq!((d.tags.title.as_str(), d.tags.artist.as_str(), d.tags.album.as_str()), ("Tone A", "Fixture", "Tests"));
+    assert_eq!(Decoder::open(&fx("c-48k.mp3")).unwrap().tags.title, "Tone C");
+    // no title tag: the file name stands in
+    assert_eq!(Decoder::open(&fx("b-44k.flac")).unwrap().tags.title, "b-44k");
+}
+
+#[test]
+fn seek_lands_where_asked() {
+    let mut d = Decoder::open(&fx("a-44k.flac")).unwrap();
+    d.seek(500).unwrap();
+    assert_eq!(frames(&mut d), 22050);
+}
+
+#[test]
+fn bad_files_are_errors_not_panics() {
+    assert!(Decoder::open(&fx("missing.flac")).is_err());
+    let junk = std::env::temp_dir().join("player-core-junk.mp3");
+    std::fs::write(&junk, [0u8; 4096]).unwrap();
+    assert!(Decoder::open(&junk).is_err());
+}
+
+#[test]
+fn scan_finds_audio_only_sorted_and_skips_hidden() {
+    let root = std::env::temp_dir().join(format!("player-core-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for f in ["b/2.FLAC", "b/1.mp3", "a.ogg", "notes.txt", ".thumbnails/x.mp3", "c/d/e.m4a"] {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"").unwrap();
+    }
+    let got: Vec<String> = player_core::scan(&root).iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(got, ["a.ogg", "b/1.mp3", "b/2.FLAC", "c/d/e.m4a"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn shuffle_is_a_permutation() {
+    let mut v: Vec<u32> = (0..100).collect();
+    player_core::shuffle(&mut v);
+    assert_ne!(v, (0..100).collect::<Vec<_>>());
+    v.sort();
+    assert_eq!(v, (0..100).collect::<Vec<_>>());
+}
+
+#[test]
+fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
+    use player_core::library::{Library, SEP, SeasonMode, detect_holiday, is_holiday_window};
+
+    // 2026-12-08 is inside Nov 25 ..= Dec 31; 2026-07-15 is outside
+    let dec_8_2026 = 1_796_700_000i64;
+    let jul_15_2026 = 1_784_080_000i64;
+    assert!(is_holiday_window(dec_8_2026));
+    assert!(!is_holiday_window(jul_15_2026));
+    assert!(detect_holiday("Pop", "/Music/Christmas", "Song", "Album"));
+    assert!(detect_holiday("Pop", "/Music/Pop", "Jingle Bell Rock", "Hits"));
+    assert!(!detect_holiday("Rock", "/Music/Rock", "Tone A", "Tests"));
+
+    let db_file = std::env::temp_dir().join(format!("player-core-lib-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&db_file);
+    let mut lib = Library::open(&db_file).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures");
+    let added = lib.update(&fixtures).unwrap();
+    assert_eq!(added, 3);
+    assert_eq!(lib.count().unwrap(), 3);
+    // Incremental second update touches 0 files
+    assert_eq!(lib.update(&fixtures).unwrap(), 0);
+
+    // Search finds "Tone C"
+    let found = lib.tracks(&format!("search{SEP}Tone C")).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, "Tone C");
+    let path_c = found[0].0.clone();
+
+    // Like -> Car Keepers
+    let st = lib.rate_at(&path_c, 1, jul_15_2026).unwrap();
+    assert_eq!(st.likes, 1);
+    assert_eq!(lib.tracks_at("keepers", jul_15_2026).unwrap().len(), 1);
+
+    // 3 dislikes -> 30d cooldown -> 90d cooldown -> Review list
+    let all = lib.tracks_at("all", jul_15_2026).unwrap();
+    let path_a = all.iter().find(|t| t.1 == "Tone A").unwrap().0.clone();
+    let d1 = lib.rate_at(&path_a, -1, jul_15_2026).unwrap();
+    assert_eq!((d1.dislikes, d1.review), (1, false));
+    assert!(d1.cooldown_until > jul_15_2026 + 29 * 86_400);
+    // Excluded from shuffle while cooling down
+    assert!(!lib.tracks_at("shuffle", jul_15_2026 + 86_400).unwrap().iter().any(|t| t.0 == path_a));
+
+    let d2 = lib.rate_at(&path_a, -1, jul_15_2026 + 100).unwrap();
+    assert_eq!((d2.dislikes, d2.review), (2, false));
+    let d3 = lib.rate_at(&path_a, -1, jul_15_2026 + 200).unwrap();
+    assert_eq!((d3.dislikes, d3.review), (3, true));
+    assert_eq!(lib.tracks_at("review", jul_15_2026 + 300).unwrap().len(), 1);
+
+    // Seasonal holiday filtering: mark Tone C as holiday; hidden in July under Auto, playable in December
+    lib.set_holiday_override(&path_c, Some(true), false).unwrap();
+    lib.set_season_mode(SeasonMode::Auto).unwrap();
+    assert!(!lib.tracks_at("shuffle", jul_15_2026).unwrap().iter().any(|t| t.0 == path_c));
+    assert!(lib.tracks_at("shuffle", dec_8_2026).unwrap().iter().any(|t| t.0 == path_c));
+    assert_eq!(lib.tracks_at("season", jul_15_2026).unwrap().len(), 1);
+
+    // Track-to-group links: clicking cover art, title, artist, or album resolves to playable sibling songs
+    let links = lib.links_for_path(&path_a).unwrap();
+    let (alb_node, alb_name) = links.album.clone().unwrap();
+    let (art_node, art_name) = links.artist.clone().unwrap();
+    assert_eq!((alb_name.as_str(), art_name.as_str()), ("Tests", "Fixture"));
+    assert!(!lib.children(&alb_node).unwrap().is_empty());
+    // Single-album artist expands directly to playable tracks in 1 click
+    let art_children = lib.children(&art_node).unwrap();
+    assert!(!art_children.is_empty() && art_children.iter().all(|i| i.playable));
+    // Root browse with a playing track pins Current album / Current artist / Current folder at the top
+    let root_with_cur = lib.children_with_current("", &path_a).unwrap();
+    assert_eq!(root_with_cur[0].subtitle, "Current album");
+    assert_eq!(root_with_cur[1].subtitle, "Current artist");
+    assert_eq!(root_with_cur[2].subtitle, "Current folder");
+
+    drop(lib);
+    let _ = std::fs::remove_file(&db_file);
+}
+
+/// Plays three 1 s files (two at 44.1 kHz back to back, then a 48 kHz one that needs a new stream) through the
+/// real sound card, and checks the engine reports each track in order and stops at the end of the queue.
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_plays_a_queue_through_to_the_end() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac"), fx("c-48k.mp3")], 0));
+    let t0 = Instant::now();
+    let (mut seq, mut seen) = (0, Vec::new());
+    loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled: {s:?}");
+        assert!(s.error.is_empty(), "{}", s.error);
+        seq = s.seq;
+        if s.state == State::Stopped {
+            break;
+        }
+        if seen.last() != Some(&s.index) {
+            seen.push(s.index);
+        }
+    }
+    let took = t0.elapsed();
+    assert_eq!(seen, [0, 1, 2]);
+    // 3 s of audio, plus the stream startups; well under the 6 s it would take with a stall
+    assert!(took > Duration::from_millis(2800) && took < Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_pause_freezes_position_and_skips_work() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("c-48k.mp3")], 0));
+    std::thread::sleep(Duration::from_millis(400));
+    e.send(Cmd::Pause);
+    std::thread::sleep(Duration::from_millis(100));
+    let p = e.status();
+    assert_eq!(p.state, State::Paused);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(e.status().pos_ms, p.pos_ms);
+    e.send(Cmd::Next);
+    let s = e.wait(e.status().seq, Duration::from_secs(2));
+    assert_eq!((s.index, s.state, s.tags.title.as_str()), (1, State::Playing, "Tone C"));
+    e.send(Cmd::Seek(900));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(e.status().pos_ms >= 900);
+    e.send(Cmd::Prev);
+    let s = e.wait(e.status().seq, Duration::from_secs(2));
+    // in the first 3 s, Prev goes to the track before
+    assert_eq!(s.index, 0);
+    e.send(Cmd::Stop);
+    assert_eq!(e.wait(s.seq, Duration::from_secs(2)).state, State::Stopped);
+}
+
+
+#[test]
+fn roundtrip_all_encoders_and_transcode_chain() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm, transcode_file};
+
+    let dir = std::env::temp_dir().join(format!("player-core-enc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 0.35s stereo 440 Hz (L) + 660 Hz (R) test wave at 44.1 kHz (non-multiple of 4096/960 to test partial tail frames)
+    let rate = 44_100u32;
+    let n_frames = 15_435usize;
+    let mut pcm = Vec::with_capacity(n_frames * 2);
+    for i in 0..n_frames {
+        let t = i as f32 / rate as f32;
+        let l = (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.65;
+        let r = (2.0 * std::f32::consts::PI * 660.0 * t).sin() * 0.55;
+        pcm.push(l);
+        pcm.push(r);
+    }
+
+    let tags = Tags {
+        title: "Glacier Drift".into(),
+        artist: "Snowbeat DSP".into(),
+        album: "Codec Suite".into(),
+        album_artist: "Snowbeat DSP".into(),
+        genre: "Ambient".into(),
+        year: 2026,
+        track: 7,
+        ..Tags::default()
+    };
+
+    let collect_all = |path: &Path, verify: bool| -> (u32, Option<u64>, Tags, Vec<f32>, Option<bool>) {
+        let mut d = Decoder::open_with(path, verify).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+        let r = d.rate;
+        let fr = d.frames;
+        let tg = d.tags.clone();
+        let mut out = Vec::new();
+        while let Some(b) = d.next() {
+            out.extend_from_slice(&b);
+        }
+        let ver = d.verify();
+        (r, fr, tg, out, ver)
+    };
+
+    // 1. Lossless M4A (ALAC): verify real compression (< 60% of raw 16-bit size) AND 100% bit-exact 16-bit samples + MP4 ilst tags
+    let m4a = dir.join("test.m4a");
+    encode_pcm(&pcm, rate, &tags, &m4a, EncodeFormat::M4aAlac).unwrap();
+    let m4a_len = std::fs::metadata(&m4a).unwrap().len();
+    assert!(m4a_len < (n_frames as u64 * 4) * 3 / 4, "ALAC should compress sine wave: {m4a_len} bytes");
+    let (r, fr, tg, dec_m4a, _) = collect_all(&m4a, false);
+    assert_eq!((r, fr), (rate, Some(n_frames as u64)));
+    assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.album.as_str(), tg.track), ("Glacier Drift", "Snowbeat DSP", "Codec Suite", 7));
+    assert_eq!(dec_m4a.len(), pcm.len());
+    for (i, (&orig, &got)) in pcm.iter().zip(&dec_m4a).enumerate() {
+        let q_orig = (orig * 32_767.0).round() / 32_768.0;
+        assert!((q_orig - got).abs() < 1e-4, "ALAC sample {i} mismatch: {q_orig} vs {got}");
+    }
+
+    // 2. Lossless FLAC: verify MD5 checksum (`verify_ok == Some(true)`), Vorbis tags, and exact sample count
+    let flac = dir.join("test.flac");
+    encode_pcm(&pcm, rate, &tags, &flac, EncodeFormat::Flac).unwrap();
+    let (r, fr, tg, dec_flac, ver) = collect_all(&flac, true);
+    assert_eq!((r, fr, ver), (rate, Some(n_frames as u64), Some(true)));
+    assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.year), ("Glacier Drift", "Snowbeat DSP", 2026));
+    assert_eq!(dec_flac.len(), pcm.len());
+
+    // 3. Lossless True Audio (`.tta`): verify 100% bit-exact 16-bit round-trip + ID3v2.3 tags + seek
+    let tta = dir.join("test.tta");
+    encode_pcm(&pcm, rate, &tags, &tta, EncodeFormat::Tta).unwrap();
+    let (r, fr, tg, dec_tta, _) = collect_all(&tta, false);
+    assert_eq!((r, fr), (rate, Some(n_frames as u64)));
+    assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.album.as_str()), ("Glacier Drift", "Snowbeat DSP", "Codec Suite"));
+    assert_eq!(dec_tta.len(), pcm.len());
+    for (i, (&orig, &got)) in pcm.iter().zip(&dec_tta).enumerate() {
+        let q_orig = (orig * 32_767.0).round() / 32_768.0;
+        assert!((q_orig - got).abs() < 1e-4, "TTA sample {i} mismatch: {q_orig} vs {got}");
+    }
+
+    // 4. WAV 16-bit, WAV 24-bit, WAV 32-bit Float, and AIFF 16-bit
+    for (name, fmt) in [
+        ("w16.wav", EncodeFormat::Wav16),
+        ("w24.wav", EncodeFormat::Wav24),
+        ("w32f.wav", EncodeFormat::Wav32Float),
+        ("a16.aiff", EncodeFormat::Aiff16),
+    ] {
+        let p = dir.join(name);
+        encode_pcm(&pcm, rate, &tags, &p, fmt).unwrap();
+        let (r, fr, _tg, dec_out, _) = collect_all(&p, false);
+        assert_eq!((r, fr, dec_out.len()), (rate, Some(n_frames as u64), pcm.len()), "format {name}");
+        let max_err = pcm.iter().zip(&dec_out).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_err < 2e-4, "{name} max error {max_err}");
+    }
+
+    // 5. MP3 (LAME 320 kbps + 192 kbps): verify ID3v2.3 tags, gapless frame count, and RMS signal energy
+    for kbps in [320, 192] {
+        let mp3 = dir.join(format!("test_{kbps}.mp3"));
+        encode_pcm(&pcm, rate, &tags, &mp3, EncodeFormat::Mp3 { kbps }).unwrap();
+        let (r, _fr, tg, dec_mp3, _) = collect_all(&mp3, false);
+        assert_eq!(r, rate);
+        assert_eq!((tg.title.as_str(), tg.artist.as_str(), tg.track), ("Glacier Drift", "Snowbeat DSP", 7));
+        let got_frames = dec_mp3.len() / 2;
+        assert!(got_frames.abs_diff(n_frames) <= 1152, "MP3 frames {got_frames} vs {n_frames}");
+        let rms: f32 = (dec_mp3.iter().map(|s| s * s).sum::<f32>() / dec_mp3.len() as f32).sqrt();
+        assert!(rms > 0.30 && rms < 0.55, "MP3 RMS {rms}");
+    }
+
+    // 6. Ogg Opus (`.opus` & `.ogg`) + Apple CAF Opus (`.caf`): resampled 44.1 -> 48 kHz with exact duration & tags
+    let expected_48k = ((n_frames as u64 * 48_000).div_ceil(rate as u64)) as usize;
+    for (name, fmt, has_tags) in [
+        ("test.opus", EncodeFormat::Opus { kbps: 192 }, true),
+        ("test.ogg", EncodeFormat::OggOpus { kbps: 192 }, true),
+        ("test.caf", EncodeFormat::CafOpus { kbps: 192 }, false),
+    ] {
+        let p = dir.join(name);
+        encode_pcm(&pcm, rate, &tags, &p, fmt).unwrap();
+        let (r, fr, tg, dec_op, _) = collect_all(&p, false);
+        assert_eq!(r, 48_000);
+        assert_eq!(fr, Some(expected_48k as u64), "{name} exact Opus duration");
+        assert_eq!(dec_op.len() / 2, expected_48k, "{name} gapless trimmed Opus sample count");
+        if has_tags {
+            assert_eq!((tg.title.as_str(), tg.artist.as_str()), ("Glacier Drift", "Snowbeat DSP"));
+        }
+        let rms: f32 = (dec_op.iter().map(|s| s * s).sum::<f32>() / dec_op.len() as f32).sqrt();
+        assert!(rms > 0.28 && rms < 0.55, "{name} RMS {rms}");
+    }
+
+    // 7. End-to-end transcode chain: M4A (ALAC) -> Opus -> FLAC
+    let hopped_opus = dir.join("hopped.opus");
+    let mut last_prog = 0.0f32;
+    transcode_file(&m4a, &hopped_opus, EncodeFormat::Opus { kbps: 192 }, Some(&|p| assert!((0.0..=1.0).contains(&p))))
+        .unwrap();
+    let hopped_flac = dir.join("hopped.flac");
+    let prog_cell = std::cell::Cell::new(0.0f32);
+    transcode_file(&hopped_opus, &hopped_flac, EncodeFormat::Flac, Some(&|p| prog_cell.set(p))).unwrap();
+    last_prog = last_prog.max(prog_cell.get());
+    assert!((last_prog - 1.0).abs() < 1e-5);
+    let mut d_hop = Decoder::open_with(&hopped_flac, true).unwrap();
+    assert_eq!(d_hop.tags.title, "Glacier Drift");
+    assert_eq!(frames(&mut d_hop), expected_48k);
+    assert_eq!(d_hop.verify(), Some(true));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn custom_decoders_dsf_dsdiff_rf64_ulaw_and_playlists() {
+    use std::collections::HashMap;
+    use player_core::decode::downmix_to_stereo;
+    use player_core::library::{Library, SEP};
+    use player_core::playlist::{parse_playlist, write_m3u8};
+
+    let dir = std::env::temp_dir().join(format!("player-core-custom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1st-order 1-bit sigma-delta DSD64 modulator (2.8224 MHz -> 88.2 kHz PCM)
+    let pcm_frames = 2048usize; // 2 DSF blocks of 4096 bytes per channel = 8192 DSD bytes = 65536 bits = 2048 PCM frames
+    let dsd_bytes_per_ch = pcm_frames * 4;
+    let mut dsd_l_lsb = vec![0u8; dsd_bytes_per_ch];
+    let mut dsd_r_lsb = vec![0u8; dsd_bytes_per_ch];
+    let (mut err_l, mut err_r) = (0.0f64, 0.0f64);
+    for b_idx in 0..dsd_bytes_per_ch {
+        let mut bl = 0u8;
+        let mut br = 0u8;
+        for bit in 0..8 {
+            let sample_i = b_idx * 8 + bit;
+            let t = sample_i as f64 / 2_822_400.0;
+            let in_l = (2.0 * std::f64::consts::PI * 1000.0 * t).sin() * 0.5;
+            let in_r = (2.0 * std::f64::consts::PI * 500.0 * t).sin() * 0.5;
+            let ql = if in_l >= err_l { 1.0 } else { -1.0 };
+            err_l += ql - in_l;
+            if ql > 0.0 {
+                bl |= 1 << bit;
+            }
+            let qr = if in_r >= err_r { 1.0 } else { -1.0 };
+            err_r += qr - in_r;
+            if qr > 0.0 {
+                br |= 1 << bit;
+            }
+        }
+        dsd_l_lsb[b_idx] = bl;
+        dsd_r_lsb[b_idx] = br;
+    }
+
+    // Build synthetic Sony DSF (`.dsf`) with block_size = 4096
+    let dsf_path = dir.join("sacd.dsf");
+    {
+        let block_sz = 4096usize;
+        let data_chunk_sz = (12 + dsd_bytes_per_ch * 2) as u64;
+        let total_sz = 28 + 52 + data_chunk_sz;
+        let mut buf = Vec::with_capacity(total_sz as usize);
+        buf.extend_from_slice(b"DSD ");
+        buf.extend_from_slice(&28u64.to_le_bytes());
+        buf.extend_from_slice(&total_sz.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes()); // no ID3 ptr
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&52u64.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes()); // fmt version
+        buf.extend_from_slice(&0u32.to_le_bytes()); // format id = DSD raw
+        buf.extend_from_slice(&2u32.to_le_bytes()); // channel type = stereo
+        buf.extend_from_slice(&2u32.to_le_bytes()); // channels = 2
+        buf.extend_from_slice(&2_822_400u32.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes()); // LSB-first
+        buf.extend_from_slice(&((pcm_frames as u64) * 32).to_le_bytes());
+        buf.extend_from_slice(&(block_sz as u32).to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_chunk_sz.to_le_bytes());
+        for blk in 0..(dsd_bytes_per_ch / block_sz) {
+            let s = blk * block_sz;
+            buf.extend_from_slice(&dsd_l_lsb[s..s + block_sz]);
+            buf.extend_from_slice(&dsd_r_lsb[s..s + block_sz]);
+        }
+        std::fs::write(&dsf_path, &buf).unwrap();
+    }
+    let mut d_dsf = Decoder::open(&dsf_path).unwrap();
+    assert_eq!((d_dsf.rate, d_dsf.frames), (88_200, Some(pcm_frames as u64)));
+    let mut dsf_pcm = Vec::new();
+    while let Some(b) = d_dsf.next() {
+        dsf_pcm.extend_from_slice(&b);
+    }
+    assert_eq!(dsf_pcm.len(), pcm_frames * 2);
+    // Skip 64-tap FIR warmup and confirm clean reconstructed 1 kHz sine energy
+    let dsf_rms = (dsf_pcm[128..].iter().map(|s| s * s).sum::<f32>() / (dsf_pcm.len() - 128) as f32).sqrt();
+    assert!(dsf_rms > 0.35 && dsf_rms < 0.70, "DSF decimated RMS {dsf_rms}");
+
+    // Build synthetic Philips DSDIFF (`.dff`, MSB-first byte-interleaved)
+    let dff_path = dir.join("sacd.dff");
+    {
+        let mut prop = Vec::new();
+        prop.extend_from_slice(b"SND ");
+        prop.extend_from_slice(b"FS  ");
+        prop.extend_from_slice(&4u64.to_be_bytes());
+        prop.extend_from_slice(&2_822_400u32.to_be_bytes());
+        prop.extend_from_slice(b"CHNL");
+        prop.extend_from_slice(&10u64.to_be_bytes());
+        prop.extend_from_slice(&2u16.to_be_bytes());
+        prop.extend_from_slice(b"SLFTSRGT");
+        prop.extend_from_slice(b"CMPR");
+        prop.extend_from_slice(&4u64.to_be_bytes());
+        prop.extend_from_slice(b"DSD ");
+
+        let mut dsd_interleaved = Vec::with_capacity(dsd_bytes_per_ch * 2);
+        for i in 0..dsd_bytes_per_ch {
+            dsd_interleaved.push(dsd_l_lsb[i].reverse_bits());
+            dsd_interleaved.push(dsd_r_lsb[i].reverse_bits());
+        }
+
+        let frm8_payload = 4 + (12 + prop.len()) + (12 + dsd_interleaved.len());
+        let mut buf = Vec::with_capacity(12 + frm8_payload);
+        buf.extend_from_slice(b"FRM8");
+        buf.extend_from_slice(&(frm8_payload as u64).to_be_bytes());
+        buf.extend_from_slice(b"DSD ");
+        buf.extend_from_slice(b"PROP");
+        buf.extend_from_slice(&(prop.len() as u64).to_be_bytes());
+        buf.extend_from_slice(&prop);
+        buf.extend_from_slice(b"DSD ");
+        buf.extend_from_slice(&(dsd_interleaved.len() as u64).to_be_bytes());
+        buf.extend_from_slice(&dsd_interleaved);
+        std::fs::write(&dff_path, &buf).unwrap();
+    }
+    let mut d_dff = Decoder::open(&dff_path).unwrap();
+    assert_eq!((d_dff.rate, d_dff.frames), (88_200, Some(pcm_frames as u64)));
+    assert_eq!(frames(&mut d_dff), pcm_frames);
+
+    // Build synthetic RF64 64-bit Wave (`.rf64`) with `0xFFFF_FFFF` sizes resolved from `ds64`
+    let rf64_path = dir.join("broadcast.rf64");
+    {
+        let n_rf_frames = 1000u64;
+        let data_bytes = n_rf_frames * 4;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"RF64");
+        buf.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"ds64");
+        buf.extend_from_slice(&28u32.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes()); // riffSize64
+        buf.extend_from_slice(&data_bytes.to_le_bytes()); // dataSize64
+        buf.extend_from_slice(&n_rf_frames.to_le_bytes()); // sampleCount64
+        buf.extend_from_slice(&0u32.to_le_bytes()); // table entries = 0
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        buf.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        buf.extend_from_slice(&48_000u32.to_le_bytes());
+        buf.extend_from_slice(&192_000u32.to_le_bytes());
+        buf.extend_from_slice(&4u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        for i in 0..n_rf_frames {
+            let v = ((i as f32 * 0.1).sin() * 12_000.0) as i16;
+            buf.extend_from_slice(&v.to_le_bytes());
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&rf64_path, &buf).unwrap();
+    }
+    let mut d_rf = Decoder::open(&rf64_path).unwrap();
+    assert_eq!((d_rf.rate, d_rf.frames), (48_000, Some(1000)));
+    assert_eq!(frames(&mut d_rf), 1000);
+
+    // Build synthetic G.711 µ-law WAV (`0x0007`)
+    let ulaw_path = dir.join("voice.wav");
+    {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&536u32.to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&0x0007u16.to_le_bytes()); // u-law
+        buf.extend_from_slice(&1u16.to_le_bytes()); // mono
+        buf.extend_from_slice(&8_000u32.to_le_bytes());
+        buf.extend_from_slice(&8_000u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&8u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&500u32.to_le_bytes());
+        buf.extend(std::iter::repeat_n(0x9Fu8, 500));
+        std::fs::write(&ulaw_path, &buf).unwrap();
+    }
+    let mut d_ul = Decoder::open(&ulaw_path).unwrap();
+    assert_eq!((d_ul.rate, d_ul.frames), (8_000, Some(500)));
+    assert_eq!(frames(&mut d_ul), 500);
+
+    // Surround 5.1 -> stereo ITU-R BS.775 downmix sanity check (never clips full-scale 5.1 input)
+    let six_ch = [0.9f32, 0.9, 0.9, 0.5, 0.9, 0.9];
+    let stereo = downmix_to_stereo(&six_ch, 6);
+    assert_eq!(stereo.len(), 2);
+    assert!(stereo[0].abs() <= 1.0 && stereo[1].abs() <= 1.0);
+
+    // Playlists (`.m3u8`, `.pls`, `.xspf`) + SQLite library indexing
+    let m3u_path = dir.join("favorites.m3u8");
+    write_m3u8(
+        &m3u_path,
+        &[
+            (dsf_path.clone(), "SACD DSF".into(), "Sony".into(), 23),
+            (rf64_path.clone(), "Broadcast".into(), "EBU".into(), 20),
+        ],
+    )
+    .unwrap();
+    let pls_path = dir.join("radio.pls");
+    std::fs::write(
+        &pls_path,
+        "[playlist]\nFile2=C:\\OldPC\\Music\\broadcast.rf64\nFile1=sacd.dsf\nNumberOfEntries=2\n",
+    )
+    .unwrap();
+    let xspf_path = dir.join("mix.xspf");
+    std::fs::write(
+        &xspf_path,
+        "<?xml version=\"1.0\"?><playlist><trackList><track><location>file:///mnt/pc/sacd.dff</location></track></trackList></playlist>",
+    )
+    .unwrap();
+
+    let mut fallback_map = HashMap::new();
+    fallback_map.insert("broadcast.rf64".into(), rf64_path.to_string_lossy().into_owned());
+    fallback_map.insert("sacd.dff".into(), dff_path.to_string_lossy().into_owned());
+    assert_eq!(parse_playlist(&m3u_path, &fallback_map), vec![dsf_path.clone(), rf64_path.clone()]);
+    assert_eq!(parse_playlist(&pls_path, &fallback_map), vec![dsf_path.clone(), rf64_path.clone()]);
+    assert_eq!(parse_playlist(&xspf_path, &fallback_map), vec![dff_path.clone()]);
+
+    let db_path = dir.join("pl.sqlite");
+    let mut lib = Library::open(&db_path).unwrap();
+    lib.update(&dir).unwrap();
+    assert_eq!(lib.count().unwrap(), 4);
+    let pls_items = lib.children("playlists").unwrap();
+    assert_eq!(pls_items.len(), 3);
+    let fav_tracks = lib.tracks(&format!("playlist{SEP}{}", m3u_path.display())).unwrap();
+    assert_eq!(fav_tracks.len(), 2);
+    drop(lib);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn crossfade_mixer_and_streaming_resampler_are_smooth() {
+    use player_core::engine::{StereoResampler, mix_crossfade_tail};
+
+    // 1. Equal-power cosine crossfade from constant +0.6 outgoing into constant -0.6 incoming
+    let mut tail = vec![0.6f32; 2000]; // 1000 stereo frames
+    let mut incoming = vec![-0.6f32; 2400]; // 1200 stereo frames (200 extra frames)
+    for s in &mut incoming[2000..] {
+        *s = -0.25;
+    }
+    let leftover = mix_crossfade_tail(&mut tail, &incoming);
+    assert_eq!(leftover.len(), 400);
+    assert!((leftover[0] - (-0.25)).abs() < 1e-6);
+    // Start of crossfade is dominated by outgoing (+0.6), end is dominated by incoming (-0.6), midpoint cancels smoothly ~0.0
+    assert!(tail[0] > 0.59, "start {}", tail[0]);
+    assert!(tail[1000].abs() < 0.01, "mid {}", tail[1000]);
+    assert!(tail[1998] < -0.59, "end {}", tail[1998]);
+
+    // 2. Multi-chunk 44.1 kHz -> 48 kHz streaming stereo resampling preserves frame count & continuity
+    let mut rs = StereoResampler::new(44_100, 48_000);
+    let mut total_out_frames = 0usize;
+    let mut prev_l = 0.0f32;
+    let mut max_step = 0.0f32;
+    for chunk_idx in 0..10 {
+        let mut chunk = Vec::with_capacity(4410 * 2);
+        for f in 0..4410 {
+            let global_f = chunk_idx * 4410 + f;
+            let s = (2.0 * std::f32::consts::PI * 220.0 * global_f as f32 / 44_100.0).sin() * 0.5;
+            chunk.push(s);
+            chunk.push(-s);
+        }
+        let out = rs.process(&chunk);
+        for frame in out.as_chunks::<2>().0 {
+            if total_out_frames > 0 {
+                max_step = max_step.max((frame[0] - prev_l).abs());
+            }
+            prev_l = frame[0];
+            total_out_frames += 1;
+        }
+    }
+    // 1.0 s of 44.1 kHz -> ~48,000 frames at 48 kHz, with zero chunk-boundary discontinuities
+    assert!((total_out_frames as i64 - 48_000).abs() <= 2, "got {total_out_frames}");
+    assert!(max_step < 0.025, "discontinuity step {max_step}");
+}

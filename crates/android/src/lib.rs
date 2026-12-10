@@ -1,0 +1,282 @@
+//! Android entry points:
+//! 1. `Java_app_carplayer_Native_*` JNI methods used by `PlaybackService` and `MainActivity`.
+//! 2. `android_main(AndroidApp)` used by `MainActivity` (`android.app.NativeActivity`) to render the `egui` UI
+//!    and Antigravity snowfall effect in the same process as `PlaybackService`.
+
+#[cfg(target_os = "android")]
+mod jni_glue {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    use android_activity::AndroidApp;
+    use jni::EnvUnowned;
+    use jni::errors::{Error, ThrowRuntimeExAndDefault};
+    use jni::objects::{JClass, JObject, JString};
+    use jni::sys::{jboolean, jbyte, jint, jlong};
+    use player_core::decode;
+    use player_core::engine::{Cmd, State};
+    use player_ui::{CoreContext, PlayerApp};
+
+    static CORE: OnceLock<Arc<CoreContext>> = OnceLock::new();
+    static HOOKS_SET: OnceLock<()> = OnceLock::new();
+    /// Signals `PlaybackService.watch()` that playback was started from the `egui` UI so Java acquires AudioFocus
+    /// and promotes `PlaybackService` to a `mediaPlayback` foreground service.
+    static UI_PLAY_FLAG: AtomicBool = AtomicBool::new(false);
+
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    }
+
+    /// To logcat, tag CarPlayer, level info.
+    fn log(m: &str) {
+        let m = std::ffi::CString::new(m).unwrap_or_default();
+        unsafe { __android_log_write(4, c"CarPlayer".as_ptr(), m.as_ptr()) };
+    }
+
+    fn install_hooks() {
+        HOOKS_SET.get_or_init(|| {
+            // A panic on any thread is otherwise invisible: Android discards stderr.
+            std::panic::set_hook(Box::new(|p| log(&format!("panic: {p}"))));
+            player_core::engine::set_log(log);
+        });
+    }
+
+    fn ensure_core(files_dir: PathBuf, music_dir: PathBuf) -> &'static Arc<CoreContext> {
+        install_hooks();
+        CORE.get_or_init(|| {
+            let lastfm = Some(music_dir.join("lastfm_export")).filter(|p| p.is_dir());
+            let ctx = CoreContext::new(files_dir, music_dir, lastfm);
+            ctx.set_on_play_hook(Arc::new(|| {
+                UI_PLAY_FLAG.store(true, Ordering::Relaxed);
+            }));
+            ctx
+        })
+    }
+
+    fn core() -> &'static Arc<CoreContext> {
+        ensure_core(PathBuf::from("/data/user/0/app.carplayer/files"), PathBuf::from("/storage/emulated/0/Music"))
+    }
+
+    /// `init(String filesDir, String musicDir)`: once per process, before anything plays.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_init<'a>(
+        mut env: EnvUnowned<'a>,
+        _c: JClass<'a>,
+        dir: JString<'a>,
+        music: JString<'a>,
+    ) {
+        let pair = env
+            .with_env(|env| -> Result<(String, String), Error> { Ok((dir.try_to_string(env)?, music.try_to_string(env)?)) })
+            .resolve::<ThrowRuntimeExAndDefault>();
+        if !pair.0.is_empty() {
+            ensure_core(PathBuf::from(pair.0), PathBuf::from(pair.1));
+        }
+    }
+
+    /// `rescan()`: triggers a non-blocking incremental SQLite scan (e.g. right after `READ_MEDIA_AUDIO` is granted).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_rescan<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) {
+        core().trigger_scan();
+    }
+
+    /// `String browse(String parent)`: SQLite browse children for Android Auto (`"root"` maps to `""`).
+    /// When browsing `"root"` while a song is playing, pins the playing track's Album, Artist, and Folder at the top.
+    /// One item per line: `id \t title \t subtitle \t playable(1|0)`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_browse<'a>(
+        mut env: EnvUnowned<'a>,
+        _c: JClass<'a>,
+        parent: JString<'a>,
+    ) -> JObject<'a> {
+        env.with_env(|env| -> Result<JObject<'a>, Error> {
+            let p = parent.try_to_string(env)?;
+            let node = if p == "root" { "" } else { p.as_str() };
+            let cur_path = core().engine.status().path;
+            let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+            let lines = match core().open_lib().and_then(|l| l.children_with_current(node, &cur_path)) {
+                Ok(items) => items
+                    .into_iter()
+                    .map(|i| format!("{}\t{}\t{}\t{}", i.id, clean(&i.title), clean(&i.subtitle), u8::from(i.playable)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Err(e) => {
+                    log(&format!("browse {node} failed: {e}"));
+                    String::new()
+                }
+            };
+            Ok(env.new_string(lines)?.into())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// `String queueItems()`: window of up to 150 active queue entries around the playing index for Android Auto's
+    /// MediaSession queue drawer (`index \t title \t artist` per line).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_queueItems<'a>(
+        mut env: EnvUnowned<'a>,
+        _c: JClass<'a>,
+    ) -> JObject<'a> {
+        env.with_env(|env| -> Result<JObject<'a>, Error> {
+            let c = core();
+            let paths = c.engine.queue();
+            let cur = c.engine.status().index;
+            let start = cur.saturating_sub(25);
+            let end = (start + 150).min(paths.len());
+            let titles_map = c.open_lib().ok().map(|l| l.all_titles_map()).unwrap_or_default();
+            let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+            let mut lines = Vec::with_capacity(end.saturating_sub(start));
+            for (idx, p) in paths.iter().enumerate().take(end).skip(start) {
+                let ps = p.to_string_lossy();
+                let (title, artist) = if let Some((t, a)) = titles_map.get(ps.as_ref()) {
+                    (t.clone(), a.clone())
+                } else {
+                    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    (stem, String::new())
+                };
+                lines.push(format!("{idx}\t{}\t{}", clean(&title), clean(&artist)));
+            }
+            Ok(env.new_string(lines.join("\n"))?.into())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// `boolean playItem(String id)`: plays a browse node, track id, `"shuffle"`, or `"search\u001f<query>"`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_playItem<'a>(
+        mut env: EnvUnowned<'a>,
+        _c: JClass<'a>,
+        id: JString<'a>,
+    ) -> jboolean {
+        let id = env.with_env(|env| id.try_to_string(env)).resolve::<ThrowRuntimeExAndDefault>();
+        match core().play_item(&id) {
+            Ok(ok) => ok,
+            Err(e) => {
+                log(&format!("playItem {id} failed: {e}"));
+                false
+            }
+        }
+    }
+
+    /// `cmd(int c, long arg)`: 0 play, 1 pause, 2 stop, 3 next, 4 previous, 5 seek to `arg` ms, 6 jump to queue `arg`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_cmd<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, c: jint, arg: jlong) {
+        let c = match c {
+            0 => Cmd::Play,
+            1 => Cmd::Pause,
+            2 => Cmd::Stop,
+            3 => Cmd::Next,
+            4 => Cmd::Prev,
+            5 => Cmd::Seek(arg.max(0) as u64),
+            6 => Cmd::JumpTo(arg.max(0) as usize),
+            _ => return,
+        };
+        core().engine.send(c);
+    }
+
+    /// `String waitStatus(long seq)`: blocks up to a second for a change past `seq`, flushes completed/skipped outcomes,
+    /// and returns tab-separated: `seq state index posMs durMs path title artist album error liked uiPlay`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_waitStatus<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, seq: jlong) -> JObject<'a> {
+        let c = core();
+        let s = c.engine.wait(seq as u64, Duration::from_secs(1));
+        c.flush_outcomes();
+        let st = match s.state {
+            State::Stopped => 0,
+            State::Playing => 1,
+            State::Paused => 2,
+        };
+        let liked = if s.path.is_empty() {
+            false
+        } else {
+            c.open_lib().ok().and_then(|l| l.track_stats(&s.path).ok()).is_some_and(|ts| ts.likes > 0)
+        };
+        let ui_play = UI_PLAY_FLAG.swap(false, Ordering::Relaxed);
+        let pause_noisy = c.pause_on_noisy.load(Ordering::Relaxed);
+        let auto_hide_nav = c.auto_hide_nav.load(Ordering::Relaxed);
+        let clean = |x: &str| x.replace(['\t', '\n', '\r'], " ");
+        let line = format!(
+            "{}\t{st}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            s.seq,
+            s.index,
+            s.pos_ms,
+            s.dur_ms,
+            clean(&s.path),
+            clean(&s.tags.title),
+            clean(&s.tags.artist),
+            clean(&s.tags.album),
+            clean(&s.error),
+            u8::from(liked),
+            u8::from(ui_play),
+            s.queue_seq,
+            u8::from(pause_noisy),
+            u8::from(auto_hide_nav),
+        );
+        env.with_env(|env| -> Result<JObject<'a>, Error> { Ok(env.new_string(line)?.into()) })
+            .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// `rate(int v)`: +1 likes the playing track (Car Keepers), -1 dislikes it (cooldown / Review list) and skips.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_rate<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>, v: jint) {
+        let _ = core().rate_current(v);
+    }
+
+    /// `byte[] art(String path)`: embedded or folder cover art bytes (JPEG/PNG) for Android Auto & lock screen, or null.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_art<'a>(
+        mut env: EnvUnowned<'a>,
+        _c: JClass<'a>,
+        path: JString<'a>,
+    ) -> JObject<'a> {
+        env.with_env(|env| -> Result<JObject<'a>, Error> {
+            let p = path.try_to_string(env)?;
+            let Some(bytes) = (!p.is_empty()).then(|| decode::art(Path::new(&p))).flatten() else {
+                return Ok(JObject::null());
+            };
+            let arr = env.new_byte_array(bytes.len())?;
+            let signed = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<jbyte>(), bytes.len()) };
+            arr.set_region(env, 0, signed)?;
+            Ok(arr.into())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// `setSystemInsets(int topPx, int bottomPx)`: live physical pixel insets from Android `WindowInsets`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_setSystemInsets<'a>(
+        _env: EnvUnowned<'a>,
+        _c: JClass<'a>,
+        top_px: jint,
+        bottom_px: jint,
+    ) {
+        let c = core();
+        c.sys_top_px.store(top_px.max(0) as u32, Ordering::Relaxed);
+        c.sys_bottom_px.store(bottom_px.max(0) as u32, Ordering::Relaxed);
+    }
+
+    /// `boolean isAutoHideNav()`: whether Android's bottom navigation bar should auto-hide (immersive swipe).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_isAutoHideNav<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) -> jboolean {
+        core().auto_hide_nav.load(Ordering::Relaxed)
+    }
+
+    /// Entry point invoked by `android.app.NativeActivity` (`MainActivity`) to run the Rust `egui` UI.
+    #[unsafe(no_mangle)]
+    pub fn android_main(app: AndroidApp) {
+        let data_dir = app
+            .internal_data_path()
+            .unwrap_or_else(|| PathBuf::from("/data/user/0/app.carplayer/files"));
+        let ctx = Arc::clone(ensure_core(data_dir, PathBuf::from("/storage/emulated/0/Music")));
+        log("starting egui NativeActivity UI");
+        let options = eframe::NativeOptions {
+            android_app: Some(app),
+            ..Default::default()
+        };
+        if let Err(e) = eframe::run_native("Snowbeat", options, Box::new(move |_cc| Ok(Box::new(PlayerApp::new(ctx))))) {
+            log(&format!("eframe exited: {e}"));
+        }
+    }
+}

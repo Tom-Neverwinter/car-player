@@ -1,0 +1,225 @@
+# Feature checklist
+
+Every feature of **Poweramp** (build-1035) and **BlackPlayer EX** (20.66), plus the plan's own, from the setting and screen names in their APKs (`reference_apks/`, 2026-12-07). Store, ads, licensing and translation entries are left out.
+
+**How to use:** tick `[x]` to keep a feature and untick it to drop it. Add a note after a line if you want it changed.
+Pre-ticked items are already built (✅) or already decided in `media-player-plan.md` (📋). Untick those too if you've changed your mind.
+
+Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.md · **New** neither app.
+**UI** = needs the phone screen (section 0) to be usable. Without one, it works only through Android Auto, the notification and settings.
+
+---
+
+## 0. Phone screen (a prerequisite for most of BlackPlayer)
+- [x] **Phone UI in Rust (egui)**: library tabs, now playing, queue, settings. **Decided 2026-12-07:** car first, but it must also be a good player for walking. *(Plan)*
+- [ ] **Swipeable library tabs (pages)**, with the order and visibility editable ("Manage Pages") *(BP)* · UI
+- [ ] **Sliding left menu** *(BP)* · UI
+- [ ] **Bottom navigation bar** (choose the number of items, show titles) *(BP)* · UI
+- [ ] **Start page**: the page shown when the app opens *(BP)* · UI
+- [ ] **XMB-style "big mode"** (PSP: one axis for categories, one for items) *(Plan)* · UI
+- [ ] **Landscape layout** and a screen-rotation lock *(PA, BP)* · UI
+- [ ] **Multi-select** in lists (play, queue, add to playlist, delete) *(BP)* · UI
+- [ ] **Fast A–Z scroller**, localized *(PA, BP)* · UI
+- [ ] **Search** across tracks, albums and artists, with category filters *(PA, BP)* · UI
+- [ ] **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI
+- [ ] **Long-press menus** you can customize *(BP)* · UI
+- [ ] **Screen always on** while open *(BP)* · UI
+- [ ] **Floating remote** (a bubble over other apps) *(BP)*
+
+## 1. Playback engine
+- [x] **Gapless playback** (same sample rate) ✅ *(PA, BP)*
+- [x] **MP3/AAC gapless trimming** (encoder delay/padding) ✅ *(PA)*
+- [x] **Accurate seek** ✅
+- [x] **Low-power output** (AAudio deep-buffer) ✅ *(Plan)*
+- [x] **Audio focus**: pause for calls and navigation, resume afterwards ✅ *(PA, BP)*
+- [x] **Pause when headphones or Bluetooth disconnect** ✅ *(PA)*
+- [ ] **Gapless across a sample-rate change** (one 44.1 kHz and one 48 kHz track) *(PA "Prefer No Gap")*
+- [ ] **Crossfade**: length, style, and a separate short crossfade for manual skips *(PA, BP)*
+- [ ] **Fade on play/pause/stop** and on seek, with lengths *(PA, BP)*
+- [ ] **Silence between tracks** (adjustable) *(PA)*
+- [ ] **Resume position**: remember the queue and position after a restart *(PA, BP)*
+- [ ] **Per-track resume** for long tracks (audiobooks, mixes) *(PA "Store/Restore Per Track Progress")*
+- [ ] **Bookmarks** inside a track *(BP)*
+- [ ] **A–B loop / start and end markers** *(BP)*
+- [ ] **Playback speed and pitch control** *(BP)*
+- [ ] **Repeat**: off / all / one *(PA, BP)*
+- [ ] **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
+- [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*
+- [ ] **Ignore audio focus / no ducking** options *(PA)*
+- [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*
+- [ ] **High-quality resampler** (SoX-class) instead of Android's *(PA)*
+- [ ] **Dither / noise shaping** when reducing bit depth *(PA)*
+- [ ] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*
+- [ ] **Surround downmix** (5.1 → stereo; today only front L/R plays) *(New)*
+
+## 2. Sound (DSP)
+- [x] **10-band graphic EQ** 📋 *(PA, BP)*
+- [x] **Parametric EQ with AutoEQ headphone presets** 📋 *(PA)*
+- [x] **ReplayGain**: track/album, preamp, preamp for untagged files, clipping prevention 📋 *(PA)*
+- [x] **Limiter** 📋 *(PA)*
+- [x] **Car profile**: EQ and compression for road noise, switched on when Android Auto connects 📋 *(Plan)*
+- [ ] **Custom number of EQ bands** and frequency range *(PA)*
+- [ ] **Bass and treble tone controls** *(PA)*
+- [ ] **Bass boost** *(BP)*
+- [ ] **Virtualizer / stereo widening** *(BP)*
+- [ ] **Reverb** with presets *(PA, BP)*
+- [ ] **Balance (left/right)** *(BP "Sound balance")*
+- [ ] **Amplifier / preamp** *(BP)*
+- [ ] **EQ presets**: save, rename, import/export *(PA, BP)*
+- [ ] **Per-folder / per-album / per-device presets** (e.g. one for the car, one for headphones) *(PA "Folder Presets")*
+- [ ] **EQ spectrum display** *(PA)*
+- [ ] **Loudness scan** (EBU R128) to make ReplayGain values for untagged files *(Plan)*
+- [ ] **Mono downmix** (one earbud) *(New)*
+
+## 3. Formats
+- [x] **MP3, AAC/M4A, FLAC, Ogg Vorbis, ALAC, WAV, AIFF, CAF** ✅
+- [x] **Opus**: 59 files in your library are skipped today 📋
+- [x] **APE (Monkey's Audio), WavPack** 📋
+- [x] **DSD (DSF/DFF)** 📋 *(PA)*
+- [x] **TTA** 📋
+- [x] **Tracker: MOD/XM/S3M/IT** 📋
+- [x] **Game music: NSF, SPC, GBS, VGM** 📋
+- [x] **HE-AAC (SBR/PS)** 📋
+- [x] **WMA, PSF** (last) 📋
+- [ ] **MIDI with a SoundFont** *(Plan table)*
+- [ ] **CUE sheets** (one big file shown as tracks) *(PA)*
+- [ ] **Playlists as files**: M3U/M3U8, PLS, XSPF *(PA, Plan)*
+- [ ] **Ignore video files** (your Music folder has 70 .mp4s) *(PA, BP)*
+- [ ] **Network streams / internet radio URLs** *(PA)*
+
+## 4. Library and scanning
+- [x] **Library database** with tags (fixes the 15 s scan at every start) 📋
+- [ ] **Choose music folders** to scan *(PA, BP)*
+- [ ] **Folder blacklist** and **track blacklist** *(BP)*
+- [ ] **Skip hidden, `.nomedia`, ringtone and WhatsApp folders** *(BP)*
+- [ ] **Hide short tracks** (under N seconds) *(BP)*
+- [ ] **Auto-rescan** when files change, when charging, on SD card mount *(PA, BP, Plan)*
+- [ ] **Full rescan / reload tags** by hand *(PA, BP)*
+- [ ] **Remove deleted files automatically** *(BP)*
+- [ ] **Split multiple artists/genres/composers** ("A; B", "A feat. B") *(PA, BP "Multi Artist Support")*
+- [ ] **Album artist** used for grouping *(PA, BP)*
+- [ ] **Merge albums with the same title** *(BP)*
+- [ ] **Hide "Unknown" artist/album** *(PA, BP)*
+- [ ] **Hide small albums/artists/genres** *(BP)*
+- [ ] **Sort ignoring "The"** *(PA)*
+- [ ] **Filename as title** when there's no tag (✅ built as a fallback) *(PA, BP)*
+- [ ] **Tag text encoding** option for old non-UTF-8 files *(PA)*
+
+## 5. Browsing (categories and views)
+- [ ] **Artists → Albums → Tracks** *(PA, BP)*
+- [ ] **Album artists** *(BP)*
+- [ ] **Albums** *(PA, BP)*
+- [ ] **Genres** *(PA, BP)*
+- [ ] **Composers** *(PA, BP)*
+- [ ] **Years** *(PA, BP)*
+- [ ] **Folders**, flat and as a hierarchy *(PA, BP)*
+- [ ] **All tracks** *(PA, BP)*
+- [ ] **Recently added** (tracks and albums) *(PA, BP)*
+- [ ] **Recently played** *(BP)*
+- [ ] **Most played** (all time / this month) *(PA, BP)*
+- [ ] **Never played** *(BP)*
+- [ ] **Top rated** *(PA, BP)*
+- [ ] **Favorites** *(BP)*
+- [ ] **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
+- [ ] **Grid or list views** per category, with grid sizes *(PA, BP)* · UI
+- [ ] **Track numbers and disc numbers** shown *(PA, BP)*
+- [ ] **Instant mix** (similar tracks to the current one) *(BP)*
+
+## 6. Queue and playlists
+- [ ] **Queue view**: reorder, remove, clear, show total duration *(PA, BP)* · UI
+- [ ] **Play next / add to queue** *(PA, BP)*
+- [ ] **Restore the previous queue** *(BP)*
+- [ ] **What happens at the end of the queue** (stop, return to the category, repeat) *(PA)*
+- [ ] **Playlists**: create, rename, delete, reorder, add/remove tracks *(PA, BP)*
+- [ ] **No duplicates when adding** *(PA)*
+- [ ] **Import/export playlists** (M3U), import Android's system playlists *(PA, BP)*
+- [ ] **Synchronized playlists** (kept in step with an .m3u file) *(BP)*
+- [ ] **Auto-backup of playlists** *(BP)*
+- [x] **Smart playlists** (`score ≥ 3 AND not played in 30 days AND in season…`) 📋 *(Plan)*
+
+## 7. Ratings, stats and smart lists (yours)
+- [x] **👍/👎 in Android Auto and the notification** ✅ buttons (they write a log only) 📋 full model *(Plan)*
+- [x] **Skip ≠ dislike cooldowns** (2 days / 30 / 90 / review) 📋 *(Plan)*
+- [x] **Car Keepers, Quiet Favorites, Review list** 📋 *(Plan)*
+- [x] **Seasonal/holiday rules** on every queue 📋 *(Plan)*
+- [x] **Ratings written to file tags** (POPM, FMPS, APE, MP4) when idle 📋 *(Plan)*
+- [x] **Import ratings already in tags** (from BlackPlayer/Poweramp/MusicBee) 📋 *(PA, Plan)*
+- [ ] **5-star ratings** as well as 👍/👎 *(PA, BP)*
+- [ ] **Play counts and listening statistics** (time played, tracks per month, top artists) *(BP)*
+- [ ] **"Count as played" threshold** (✅ decided: 50% or 4 min) *(PA)*
+- [ ] **Export/import statistics** *(BP)*
+
+## 8. Tags, album art and lyrics
+- [ ] **Album art on the now-playing screen, Android Auto and the lock screen** (embedded, or `cover.jpg`/`folder.jpg`) *(PA, BP)*
+- [ ] **Prefer embedded art over folder art** (or the reverse) *(BP)*
+- [ ] **Set an album cover by hand** from the gallery *(BP)* · UI
+- [ ] **Embed a cover into the files** *(BP)*
+- [ ] **Download missing covers** from the internet *(PA, BP)*: needs an outside service (MusicBrainz Cover Art Archive is free)
+- [ ] **Artist images and biographies** *(BP)*: Last.fm no longer serves artist images; bios work
+- [x] **Tag editor** 📋 *(BP)* · UI
+- [ ] **Lyrics**: embedded tags and `.lrc` files, synced scrolling, offset *(PA, BP)* · UI
+- [ ] **Edit and save lyrics** *(BP)* · UI
+- [ ] **Search the web for lyrics** *(BP)*
+
+## 9. Car, buttons and voice
+- [x] **Android Auto media app** with a browse tree ✅ (DHU test still to do) *(Plan)*
+- [x] **Steering-wheel next/prev/play** (via the media session) ✅
+- [x] **Voice: "play music on Car Player"** ✅ (shuffles all for now)
+- [ ] **Voice search for a song, artist or album** ("play Skyfall on Car Player") *(BP "Voice Play")*
+- [x] **Bluetooth gesture fallback** (double-tap = 👍, next twice = 👎, prev→next = undo) 📋 *(Plan)*
+- [ ] **Headset button presses**: double/triple for next/previous, long press *(PA, BP)*
+- [ ] **Long-press volume keys to change track** *(PA)*
+- [ ] **Auto-play when Android Auto or Bluetooth connects** *(BP "Bluetooth Connected Start", Plan)*
+- [ ] **Auto-play when a wired headset is plugged in** *(BP "Analog Connected Start")*
+- [x] **Spoken confirmation** of 👍/👎 ("liked", "resting for a month") 📋 *(Plan)*
+- [x] **Driving mode** (only score ≥ 0, not cooling down, in season) 📋 *(Plan)*
+
+## 10. Notification, lock screen and widgets
+- [x] **Media notification** with controls ✅ *(PA, BP)*
+- [ ] **Choose the notification buttons** (up to 6) *(PA)*
+- [ ] **Colorized notification** from the album art *(PA)*
+- [ ] **Remove the notification when paused** for a while, or keep it *(PA, BP)*
+- [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)*
+- [ ] **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)*
+- [ ] **Quick Settings tile** *(New)*
+- [ ] **App shortcuts** (long-press the icon: shuffle, Car Keepers) *(BP "Create Shortcut")*
+
+## 11. Look and feel
+- [x] **Skins/themes** 📋 *(PA, Plan)*
+- [ ] **Dark / black / light themes**, follow day/night *(PA, BP)*
+- [ ] **Accent color**, colors taken from the album art *(PA, BP)*
+- [ ] **Blurred album-art background** *(PA, BP)*
+- [ ] **Custom font** and font sizes *(BP)*
+- [ ] **Animations and page transitions** *(BP)*
+- [ ] **Third-party skin packs** *(PA)*
+
+## 12. Visualizer
+- [x] **Milkdrop visualizer (projectM)** 📋 *(PA, Plan)*
+- [ ] **Spectrum bars** (simple, cheap) *(PA, BP)*
+- [ ] **Visualizer in the library / now-playing screen** *(PA)*
+
+## 13. Integrations (your allowed set: Last.fm, Kodi, Home Assistant)
+- [x] **Last.fm scrobbling**, queued offline 📋 *(PA, BP, Plan)*
+- [x] **Last.fm love on 👍** 📋 *(Plan)*
+- [x] **Last.fm tags for holiday/genre detection** 📋 *(Plan)*
+- [x] **Import Last.fm history** (`tools/lastfm_export.py` data) 📋 *(Plan)*
+- [x] **Kodi**: continue on Kodi, remote, rating sync 📋 *(Plan)*
+- [x] **Home Assistant**: `media_player` entity, automations, holiday switch 📋 *(Plan)*
+- [ ] **"Now playing" broadcast** for other apps (e.g. Tasker) *(PA, BP)*
+
+## 14. Tools and housekeeping
+- [ ] **Sleep timer**: minutes, "finish the current track", +5 min *(BP)*
+- [ ] **Backup/restore settings, playlists and stats** (automatic) *(PA, BP)*
+- [ ] **Delete a track or folder** from the app *(PA, BP)*
+- [ ] **Share a track** *(BP)*
+- [ ] **Set a track as ringtone/notification sound** *(BP)*
+- [ ] **Open the file location** / show file path *(BP)*
+
+## 15. Left out by default (tick to bring back)
+- [ ] **Chromecast / casting**: outside your allowed integrations *(PA, BP)*
+- [ ] **Podcasts and mixes** *(BP)*
+- [ ] **Video search / web video** *(BP)*
+- [ ] **Scrobbling through other apps** (Simple Last.fm Scrobbler): we scrobble directly *(PA, BP)*
+- [ ] **Choice of decoder backend** (ExoPlayer/MediaPlayer): we have one engine *(BP)*
+- [ ] **Shizuku / root tweaks, direct volume control hacks** *(PA)*
+- [ ] **Loading custom native libraries** *(PA)*

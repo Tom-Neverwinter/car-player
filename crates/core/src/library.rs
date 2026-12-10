@@ -1,0 +1,1116 @@
+//! The library database (SQLite): every playable file under the music folder with its tags, so the app opens and
+//! browses at once instead of walking the folder (15 s for 3,657 files on the Pixel), plus the browse tree,
+//! skip/dislike cooldowns, Car Keepers / Quiet Favorites scoring, and seasonal holiday filtering on top.
+//!
+//! Browse nodes are strings so Android Auto and the phone/desktop UI can hand them back:
+//! `keepers`, `quiet`, `season`, `review`, `artists`, `albums`, `genres`, `folders`, `recent`, `all`,
+//! `artist␟<name>`, `album␟<artist>␟<album>`, `genre␟<g>`, `folder␟<dir>`, `search␟<query>`.
+//! A track's id is `<node>␞<path>`: playing it queues that node's tracks from that one.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::decode::Decoder;
+
+/// Separates a node's kind from its values (ASCII unit separator: never in a tag or path).
+pub const SEP: char = '\u{1f}';
+/// Separates a track's node from its path (ASCII record separator).
+pub const TRACK: char = '\u{1e}';
+
+const DAY_SECS: i64 = 86_400;
+
+/// Holiday title keywords from plan §5.
+const HOLIDAY_KEYWORDS: &[&str] = &[
+    "jingle",
+    "santa",
+    "noel",
+    "sleigh",
+    "mistletoe",
+    "christmas",
+    "xmas",
+    "frosty",
+    "rudolph",
+    "silent night",
+    "winter wonderland",
+    "deck the halls",
+    "hark the herald",
+    "o holy night",
+    "bethlehem",
+    "wenceslas",
+    "nutcracker",
+    "feliz navidad",
+    "silver bells",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeasonMode {
+    /// Allow holiday tracks only inside Nov 25 – Dec 31.
+    #[default]
+    Auto,
+    /// Allow holiday tracks all year.
+    AllowAll,
+    /// Exclude holiday tracks even in Nov/Dec.
+    HideHoliday,
+}
+
+impl SeasonMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::AllowAll => "allow",
+            Self::HideHoliday => "hide",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "allow" => Self::AllowAll,
+            "hide" => Self::HideHoliday,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn allows_holiday_at(self, unix_secs: i64) -> bool {
+        match self {
+            Self::Auto => is_holiday_window(unix_secs),
+            Self::AllowAll => true,
+            Self::HideHoliday => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub playable: bool,
+}
+
+/// What to play for an item.
+#[derive(Debug, PartialEq)]
+pub struct Play {
+    pub paths: Vec<PathBuf>,
+    pub index: usize,
+    pub shuffle: bool,
+    /// Album ReplayGain (the album is played in order), else track gain.
+    pub album: bool,
+}
+
+/// Per-track rating, cooldown, and seasonal status.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackStats {
+    pub likes: i64,
+    pub dislikes: i64,
+    pub plays: i64,
+    pub started: i64,
+    pub early_skips: i64,
+    pub cooldown_until: i64,
+    pub review: bool,
+    /// `Some(true)` forced holiday, `Some(false)` forced non-holiday, `None` auto-detected.
+    pub holiday_override: Option<bool>,
+    pub is_holiday: bool,
+    pub score: f64,
+}
+
+/// Rich track row for UI lists and queue display.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackRow {
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    pub year: u32,
+    pub track: u32,
+    pub dur_ms: u64,
+    pub likes: i64,
+    pub dislikes: i64,
+    pub plays: i64,
+    pub cooldown_until: i64,
+    pub review: bool,
+    pub is_holiday: bool,
+}
+
+/// Direct browse-tree target `(node_id, label)` links for a playing track so tapping cover art, title,
+/// artist, album, folder, or genre jumps straight into that group's songs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackLinks {
+    pub album: Option<(String, String)>,
+    pub artist: Option<(String, String)>,
+    pub folder: Option<(String, String)>,
+    pub genre: Option<(String, String)>,
+}
+
+impl TrackLinks {
+    /// Primary group for tapping cover art or song title: the track's Album if tagged, else its Folder.
+    pub fn primary_group(&self) -> Option<&(String, String)> {
+        self.album.as_ref().or(self.folder.as_ref()).or(self.artist.as_ref())
+    }
+}
+
+pub struct Library {
+    db: Connection,
+}
+
+/// Album artist, else artist: what albums and the Artists list group by.
+const WHO: &str = "COALESCE(NULLIF(t.album_artist, ''), t.artist)";
+
+pub fn now_unix() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Checks whether a UTC/local Unix timestamp falls in the Christmas/Holiday window (Nov 25 ..= Dec 31).
+pub fn is_holiday_window(unix_secs: i64) -> bool {
+    // Civil date conversion (Howard Hinnant's algorithm) so we need no chrono dependency.
+    let z = unix_secs.div_euclid(DAY_SECS) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (month == 11 && day >= 25) || month == 12
+}
+
+/// Auto-detects holiday tracks by genre, folder, or title keywords (plan §5).
+pub fn detect_holiday(genre: &str, folder: &str, title: &str, album: &str) -> bool {
+    let g = genre.to_ascii_lowercase();
+    if g.contains("christmas") || g.contains("holiday") || g.contains("xmas") {
+        return true;
+    }
+    let f = folder.to_ascii_lowercase();
+    if f.split(['/', '\\']).any(|seg| seg == "holiday" || seg == "christmas" || seg == "xmas") {
+        return true;
+    }
+    let hay = format!("{} {}", title.to_ascii_lowercase(), album.to_ascii_lowercase());
+    HOLIDAY_KEYWORDS.iter().any(|kw| hay.contains(kw))
+}
+
+impl Library {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        static SCHEMA_READY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+            std::sync::OnceLock::new();
+
+        let db = Connection::open(path).map_err(|e| e.to_string())?;
+        // Configure busy_timeout FIRST so concurrent background scans never cause instant SQLITE_BUSY errors.
+        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+
+        let ready_set = SCHEMA_READY.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+        let needs_init = !ready_set.lock().unwrap().contains(path);
+        if needs_init {
+            // WAL: the scan writes while browsing reads, each on its own connection.
+            db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+            let _ = db.pragma_update(None, "synchronous", "NORMAL");
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS tracks(
+                    path TEXT PRIMARY KEY, folder TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+                    title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, album_artist TEXT NOT NULL,
+                    genre TEXT NOT NULL, year INTEGER NOT NULL, track INTEGER NOT NULL, disc INTEGER NOT NULL,
+                    dur_ms INTEGER NOT NULL, auto_holiday INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE IF NOT EXISTS stats(
+                    path TEXT PRIMARY KEY,
+                    likes INTEGER NOT NULL DEFAULT 0,
+                    dislikes INTEGER NOT NULL DEFAULT 0,
+                    plays INTEGER NOT NULL DEFAULT 0,
+                    started INTEGER NOT NULL DEFAULT 0,
+                    early_skips INTEGER NOT NULL DEFAULT 0,
+                    cooldown_until INTEGER NOT NULL DEFAULT 0,
+                    review INTEGER NOT NULL DEFAULT 0,
+                    holiday_override INTEGER NOT NULL DEFAULT 0,
+                    last_played INTEGER NOT NULL DEFAULT 0,
+                    last_dislike INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE IF NOT EXISTS settings(
+                    key TEXT PRIMARY KEY,
+                    val TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS playlists(
+                    path TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    mtime INTEGER NOT NULL);",
+            )
+            .map_err(|e| e.to_string())?;
+            let has_col: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'auto_holiday'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_col {
+                let _ = db.execute("ALTER TABLE tracks ADD COLUMN auto_holiday INTEGER NOT NULL DEFAULT 0", []);
+            }
+            ready_set.lock().unwrap().insert(path.to_path_buf());
+        }
+        Ok(Library { db })
+    }
+
+    /// Reads all settings in a single query for sub-millisecond cold startup.
+    pub fn all_settings(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        if let Ok(mut q) = self.db.prepare("SELECT key, val FROM settings")
+            && let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        {
+            for row in rows.flatten() {
+                out.insert(row.0, row.1);
+            }
+        }
+        out
+    }
+
+    pub fn get_setting(&self, key: &str) -> Option<String> {
+        self.db.query_row("SELECT val FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, val: &str) -> Result<(), String> {
+        self.db.execute("INSERT OR REPLACE INTO settings(key, val) VALUES(?1, ?2)", params![key, val]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn season_mode(&self) -> SeasonMode {
+        self.get_setting("season_mode").map(|s| SeasonMode::parse(&s)).unwrap_or_default()
+    }
+
+    pub fn set_season_mode(&self, mode: SeasonMode) -> Result<(), String> {
+        self.set_setting("season_mode", mode.as_str())
+    }
+
+    /// Brings the database in line with the files under `root`: directory traversal and tag decoding happen completely
+    /// outside SQLite write transactions, and zero write locks are taken when no files changed.
+    pub fn update(&mut self, root: &Path) -> Result<usize, String> {
+        let e = |e: rusqlite::Error| e.to_string();
+        let known: HashMap<String, (i64, i64)> = {
+            let mut q = self.db.prepare("SELECT path, mtime, size FROM tracks").map_err(e)?;
+            q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?
+        };
+        let known_pls: HashMap<String, i64> = {
+            let mut q = self.db.prepare("SELECT path, mtime FROM playlists").map_err(e)?;
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?
+        };
+
+        // Single-pass FUSE walk with zero SQLite lock held!
+        let crate::ScannedFiles {
+            audio: disk_audio,
+            playlists: disk_pls,
+        } = crate::scan_all(root);
+
+        let mut seen = std::collections::HashSet::with_capacity(disk_audio.len());
+        let mut to_probe: Vec<(PathBuf, String, i64, i64)> = Vec::new();
+        for (p, mtime, size) in disk_audio {
+            let key = p.to_string_lossy().into_owned();
+            seen.insert(key.clone());
+            if known.get(&key) != Some(&(mtime, size)) {
+                to_probe.push((p, key, mtime, size));
+            }
+        }
+        let gone: Vec<String> = known.keys().filter(|k| !seen.contains(*k)).cloned().collect();
+
+        let mut changed = 0usize;
+        // Decode tags in batches of 80 OUTSIDE any SQLite write lock, then commit each batch in < 5 ms.
+        for chunk in to_probe.chunks(80) {
+            let mut rows = Vec::with_capacity(chunk.len());
+            for (p, key, mtime, size) in chunk {
+                let Ok(d) = Decoder::open(p) else { continue };
+                let folder = p.parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let dur = d.frames.map_or(0, |f| f * 1000 / d.rate.max(1) as u64) as i64;
+                let hol = i64::from(detect_holiday(&d.tags.genre, &folder, &d.tags.title, &d.tags.album));
+                rows.push((key.clone(), folder, *mtime, *size, d.tags, dur, hol));
+            }
+            if !rows.is_empty() {
+                let tx = self.db.transaction().map_err(e)?;
+                for (key, folder, mtime, size, t, dur, hol) in rows {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO tracks(path,folder,mtime,size,title,artist,album,album_artist,genre,year,track,disc,dur_ms,auto_holiday)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                        params![key, folder, mtime, size, t.title, t.artist, t.album, t.album_artist, t.genre, t.year, t.track, t.disc, dur, hol],
+                    )
+                    .map_err(e)?;
+                    changed += 1;
+                }
+                tx.commit().map_err(e)?;
+            }
+        }
+
+        if !gone.is_empty() {
+            let tx = self.db.transaction().map_err(e)?;
+            for g in &gone {
+                tx.execute("DELETE FROM tracks WHERE path = ?1", [g]).map_err(e)?;
+                changed += 1;
+            }
+            tx.commit().map_err(e)?;
+        }
+
+        // Only open a write transaction for playlists if the playlist set or mtimes actually changed!
+        let pls_unchanged = disk_pls.len() == known_pls.len()
+            && disk_pls
+                .iter()
+                .all(|(pl, mt)| known_pls.get(pl.to_string_lossy().as_ref()) == Some(mt));
+        if !pls_unchanged {
+            let tx = self.db.transaction().map_err(e)?;
+            tx.execute("DELETE FROM playlists", []).map_err(e)?;
+            for (pl, mtime) in disk_pls {
+                let name = pl
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Playlist".into());
+                let key = pl.to_string_lossy().into_owned();
+                tx.execute(
+                    "INSERT OR REPLACE INTO playlists(path, name, mtime) VALUES(?1, ?2, ?3)",
+                    params![key, name, mtime],
+                )
+                .map_err(e)?;
+            }
+            tx.commit().map_err(e)?;
+        }
+
+        Ok(changed)
+    }
+
+    /// Forces a full tag & duration rebuild of every playable file under `root`.
+    pub fn force_rebuild(&mut self, root: &Path) -> Result<usize, String> {
+        self.db.execute("DELETE FROM tracks", []).map_err(|e| e.to_string())?;
+        self.update(root)
+    }
+
+    /// Single-query map of `path -> (title, artist)` so large queues (3,000+ songs) resolve in < 2 ms without N+1 SQL queries.
+    pub fn all_titles_map(&self) -> HashMap<String, (String, String)> {
+        let mut out = HashMap::new();
+        if let Ok(mut q) = self.db.prepare("SELECT path, title, artist FROM tracks")
+            && let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+        {
+            for row in rows.flatten() {
+                out.insert(row.0, (row.1, row.2));
+            }
+        }
+        out
+    }
+
+    pub fn skip_cooldown_hours(&self) -> i64 {
+        self.get_setting("skip_cooldown_hours")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(48)
+    }
+
+    pub fn dislike_cooldown_days(&self) -> i64 {
+        self.get_setting("dislike_cooldown_days")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(30)
+    }
+
+    pub fn clear_all_cooldowns(&self) -> Result<usize, String> {
+        self.db
+            .execute("UPDATE stats SET cooldown_until = 0 WHERE cooldown_until > 0", [])
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn restore_all_hidden(&self) -> Result<usize, String> {
+        self.db
+            .execute("UPDATE stats SET review = 0, dislikes = 0, cooldown_until = 0 WHERE review != 0", [])
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn export_liked_m3u8(&self, out_path: &Path) -> Result<usize, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT t.path, t.title, t.artist, t.dur_ms
+                 FROM tracks t JOIN stats s ON s.path = t.path
+                 WHERE s.likes > 0 AND s.review = 0
+                 ORDER BY s.likes DESC, COALESCE(s.plays, 0) DESC, t.title COLLATE NOCASE",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((
+                    PathBuf::from(r.get::<_, String>(0)?),
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?.max(0) as u64,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        crate::playlist::write_m3u8(out_path, &rows)?;
+        Ok(rows.len())
+    }
+
+    /// Rates `path`: `+1` = 👍 (Car Keepers, clears cooldown/review), `-1` = 👎 (30d → 90d → Review list),
+    /// `0` = clear cooldown/review (e.g. "Keep" from Review list). Returns updated [`TrackStats`].
+    pub fn rate(&self, path: &str, v: i32) -> Result<TrackStats, String> {
+        self.rate_at(path, v, now_unix())
+    }
+
+    pub fn rate_at(&self, path: &str, v: i32, now: i64) -> Result<TrackStats, String> {
+        self.ensure_stats(path)?;
+        let (mut likes, mut dislikes, last_dislike): (i64, i64, i64) = self
+            .db
+            .query_row(
+                "SELECT likes, dislikes, last_dislike FROM stats WHERE path = ?1",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| e.to_string())?;
+
+        // Plan §4: dislikes older than a year expire, because tastes change.
+        if dislikes > 0 && last_dislike > 0 && now - last_dislike > 365 * DAY_SECS {
+            dislikes = 0;
+        }
+
+        if v > 0 {
+            likes = (likes + 1).max(1);
+            self.db
+                .execute(
+                    "UPDATE stats SET likes = ?2, early_skips = 0, cooldown_until = 0, review = 0 WHERE path = ?1",
+                    params![path, likes],
+                )
+                .map_err(|e| e.to_string())?;
+        } else if v < 0 {
+            dislikes += 1;
+            let base_days = self.dislike_cooldown_days();
+            let (cooldown, review) = if base_days <= 0 {
+                (0, 1)
+            } else {
+                match dislikes {
+                    1 => (now + base_days * DAY_SECS, 0),
+                    2 => (now + (base_days * 3) * DAY_SECS, 0),
+                    _ => (0, 1),
+                }
+            };
+            self.db
+                .execute(
+                    "UPDATE stats SET dislikes = ?2, cooldown_until = ?3, review = ?4, last_dislike = ?5 WHERE path = ?1",
+                    params![path, dislikes, cooldown, review, now],
+                )
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.db
+                .execute("UPDATE stats SET dislikes = 0, cooldown_until = 0, review = 0 WHERE path = ?1", [path])
+                .map_err(|e| e.to_string())?;
+        }
+        self.track_stats(path)
+    }
+
+    /// Marks or unmarks a track as holiday (`Some(true)` = holiday, `Some(false)` = not holiday, `None` = auto).
+    /// When rescuing an out-of-season track after a 👎 ("Mark as holiday instead?"), also clears any dislike/cooldown.
+    pub fn set_holiday_override(&self, path: &str, ov: Option<bool>, forgive_dislike: bool) -> Result<TrackStats, String> {
+        self.ensure_stats(path)?;
+        let code = match ov {
+            Some(true) => 1,
+            Some(false) => -1,
+            None => 0,
+        };
+        if forgive_dislike {
+            self.db
+                .execute(
+                    "UPDATE stats SET holiday_override = ?2, dislikes = MAX(0, dislikes - 1), cooldown_until = 0, review = 0 WHERE path = ?1",
+                    params![path, code],
+                )
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.db
+                .execute("UPDATE stats SET holiday_override = ?2 WHERE path = ?1", params![path, code])
+                .map_err(|e| e.to_string())?;
+        }
+        self.track_stats(path)
+    }
+
+    /// Records what happened when a track finished or was skipped (plan §4):
+    /// - Played >= 50% or >= 4 min: +1 play, +1 started.
+    /// - Skipped in first 10 s: +1 early_skip, +1 started, 2-day mood rest.
+    /// - Mood skip (< 50%, after 10 s): 2-day mood rest, excluded from completion_rate (`started` unchanged).
+    pub fn record_outcome(&self, path: &str, played_ms: u64, dur_ms: u64, manual_skip: bool) -> Result<(), String> {
+        self.record_outcome_at(path, played_ms, dur_ms, manual_skip, now_unix())
+    }
+
+    pub fn record_outcome_at(&self, path: &str, played_ms: u64, dur_ms: u64, manual_skip: bool, now: i64) -> Result<(), String> {
+        if path.is_empty() {
+            return Ok(());
+        }
+        self.ensure_stats(path)?;
+        let half = if dur_ms > 0 { dur_ms / 2 } else { 30_000 };
+        if played_ms >= 240_000 || (dur_ms > 0 && played_ms >= half) || (!manual_skip && played_ms >= 15_000) {
+            self.db
+                .execute(
+                    "UPDATE stats SET plays = plays + 1, started = started + 1, last_played = ?2 WHERE path = ?1",
+                    params![path, now],
+                )
+                .map_err(|e| e.to_string())?;
+        } else if manual_skip && played_ms >= 1_500 {
+            let skip_hrs = self.skip_cooldown_hours();
+            let rest = if skip_hrs > 0 { now + skip_hrs * 3600 } else { 0 };
+            if played_ms < 10_000 {
+                self.db
+                    .execute(
+                        "UPDATE stats SET early_skips = early_skips + 1, started = started + 1, cooldown_until = MAX(cooldown_until, ?2) WHERE path = ?1 AND likes = 0",
+                        params![path, rest],
+                    )
+                    .map_err(|e| e.to_string())?;
+            } else if rest > 0 {
+                self.db
+                    .execute(
+                        "UPDATE stats SET cooldown_until = MAX(cooldown_until, ?2) WHERE path = ?1 AND likes = 0",
+                        params![path, rest],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_stats(&self, path: &str) -> Result<(), String> {
+        self.db.execute("INSERT OR IGNORE INTO stats(path) VALUES(?1)", [path]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn track_stats(&self, path: &str) -> Result<TrackStats, String> {
+        let auto_hol: i64 = self.db.query_row("SELECT auto_holiday FROM tracks WHERE path = ?1", [path], |r| r.get(0)).unwrap_or(0);
+        let row = self
+            .db
+            .query_row(
+                "SELECT likes, dislikes, plays, started, early_skips, cooldown_until, review, holiday_override FROM stats WHERE path = ?1",
+                [path],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, i64>(7)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let (likes, dislikes, plays, started, early_skips, cooldown_until, rev, ov) = row.unwrap_or((0, 0, 0, 0, 0, 0, 0, 0));
+        let holiday_override = match ov {
+            1 => Some(true),
+            -1 => Some(false),
+            _ => None,
+        };
+        let is_holiday = holiday_override.unwrap_or(auto_hol != 0);
+        let completion = if started > 0 { plays as f64 / started as f64 } else { 0.0 };
+        let early_patterns = (early_skips / 3) as f64;
+        let score = likes as f64 * 3.0 + completion * 2.0 - dislikes as f64 * 2.0 - early_patterns;
+        Ok(TrackStats {
+            likes,
+            dislikes,
+            plays,
+            started,
+            early_skips,
+            cooldown_until,
+            review: rev != 0,
+            holiday_override,
+            is_holiday,
+            score,
+        })
+    }
+
+    pub fn track_row(&self, path: &str) -> Option<TrackRow> {
+        self.db
+            .query_row(
+                "SELECT t.path, t.title, t.artist, t.album, t.genre, t.year, t.track, t.dur_ms,
+                        COALESCE(s.likes, 0), COALESCE(s.dislikes, 0), COALESCE(s.plays, 0),
+                        COALESCE(s.cooldown_until, 0), COALESCE(s.review, 0),
+                        CASE WHEN COALESCE(s.holiday_override, 0) = 1 THEN 1
+                             WHEN COALESCE(s.holiday_override, 0) = -1 THEN 0
+                             ELSE t.auto_holiday END
+                 FROM tracks t LEFT JOIN stats s ON s.path = t.path
+                 WHERE t.path = ?1",
+                [path],
+                |r| {
+                    Ok(TrackRow {
+                        path: r.get(0)?,
+                        title: r.get(1)?,
+                        artist: r.get(2)?,
+                        album: r.get(3)?,
+                        genre: r.get(4)?,
+                        year: r.get::<_, i64>(5)?.max(0) as u32,
+                        track: r.get::<_, i64>(6)?.max(0) as u32,
+                        dur_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                        likes: r.get(8)?,
+                        dislikes: r.get(9)?,
+                        plays: r.get(10)?,
+                        cooldown_until: r.get(11)?,
+                        review: r.get::<_, i64>(12)? != 0,
+                        is_holiday: r.get::<_, i64>(13)? != 0,
+                    })
+                },
+            )
+            .ok()
+    }
+
+    /// Imports Last.fm CSV exports (`loved.csv`, `top_tracks.csv`, `seasonal_candidates.csv`) from `dir`,
+    /// matching `(artist, track)` case-insensitively against local tracks. Returns `(loved, top, seasonal)` matched counts.
+    pub fn import_lastfm_dir(&mut self, dir: &Path) -> Result<(usize, usize, usize), String> {
+        let mut by_key: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut by_title: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut q = self.db.prepare("SELECT path, artist, title FROM tracks").map_err(|e| e.to_string())?;
+            let rows = q
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                let (p, a, t) = (row.0, row.1.trim().to_ascii_lowercase(), row.2.trim().to_ascii_lowercase());
+                by_key.entry((a, t.clone())).or_default().push(p.clone());
+                by_title.entry(t).or_default().push(p);
+            }
+        }
+        let lookup = |artist: &str, track: &str| -> Vec<String> {
+            let a = artist.trim().to_ascii_lowercase();
+            let t = track.trim().to_ascii_lowercase();
+            if let Some(v) = by_key.get(&(a.clone(), t.clone())) {
+                return v.clone();
+            }
+            // Also handle "Artist - Title" rows common in Monstercat/YouTube scrobbles
+            if let Some((_, stripped)) = t.split_once(" - ")
+                && let Some(v) = by_title.get(stripped.trim())
+            {
+                return v.clone();
+            }
+            Vec::new()
+        };
+
+        let tx = self.db.transaction().map_err(|e| e.to_string())?;
+        let (mut n_loved, mut n_top, mut n_season) = (0usize, 0usize, 0usize);
+
+        if let Ok(csv) = std::fs::read_to_string(dir.join("loved.csv")) {
+            for line in csv.lines().skip(1) {
+                let cols = parse_csv_line(line);
+                if cols.len() >= 2 {
+                    for p in lookup(&cols[0], &cols[1]) {
+                        tx.execute("INSERT OR IGNORE INTO stats(path) VALUES(?1)", [&p]).map_err(|e| e.to_string())?;
+                        tx.execute("UPDATE stats SET likes = MAX(likes, 1) WHERE path = ?1", [&p]).map_err(|e| e.to_string())?;
+                        n_loved += 1;
+                    }
+                }
+            }
+        }
+
+        if let Ok(csv) = std::fs::read_to_string(dir.join("top_tracks.csv")) {
+            for line in csv.lines().skip(1) {
+                let cols = parse_csv_line(line);
+                if cols.len() >= 3
+                    && let Ok(pc) = cols[2].trim().parse::<i64>()
+                {
+                    for p in lookup(&cols[0], &cols[1]) {
+                        tx.execute("INSERT OR IGNORE INTO stats(path) VALUES(?1)", [&p]).map_err(|e| e.to_string())?;
+                        tx.execute("UPDATE stats SET plays = MAX(plays, ?2), started = MAX(started, ?2) WHERE path = ?1", params![p, pc])
+                            .map_err(|e| e.to_string())?;
+                        n_top += 1;
+                    }
+                }
+            }
+        }
+
+        if let Ok(csv) = std::fs::read_to_string(dir.join("seasonal_candidates.csv")) {
+            for line in csv.lines().skip(1) {
+                let cols = parse_csv_line(line);
+                if cols.len() >= 4
+                    && cols[3].trim().parse::<f64>().is_ok_and(|sh| sh >= 0.8)
+                {
+                    for p in lookup(&cols[0], &cols[1]) {
+                        tx.execute("INSERT OR IGNORE INTO stats(path) VALUES(?1)", [&p]).map_err(|e| e.to_string())?;
+                        tx.execute("UPDATE stats SET holiday_override = CASE WHEN holiday_override = 0 THEN 1 ELSE holiday_override END WHERE path = ?1", [&p])
+                            .map_err(|e| e.to_string())?;
+                        n_season += 1;
+                    }
+                }
+            }
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((n_loved, n_top, n_season))
+    }
+
+    /// Looks up the Album, Artist, Folder, and Genre browse nodes for `path` (falls back to `fallback_tags` or live
+    /// file probe if the file has not been indexed in SQLite yet).
+    pub fn links_for_path(&self, path: &str) -> Option<TrackLinks> {
+        self.links_for_path_with_tags(path, None)
+    }
+
+    /// Non-blocking version of [`Self::links_for_path`] for the UI render loop: uses `fallback_tags` (from `Engine::status`)
+    /// instead of probing the audio file on disk when the track is not yet in SQLite.
+    pub fn links_for_path_with_tags(&self, path: &str, fallback_tags: Option<&crate::decode::Tags>) -> Option<TrackLinks> {
+        if path.is_empty() {
+            return None;
+        }
+        let from_db: Option<(String, String, String, String)> = self
+            .db
+            .query_row(
+                &format!("SELECT t.album, {WHO}, t.folder, t.genre FROM tracks t WHERE t.path = ?1"),
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .ok();
+
+        let (album, who, folder, genre) = if let Some(t) = from_db {
+            t
+        } else if let Some(tg) = fallback_tags {
+            let p = Path::new(path);
+            let folder = p.parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            let who = if tg.album_artist.is_empty() {
+                tg.artist.clone()
+            } else {
+                tg.album_artist.clone()
+            };
+            (tg.album.clone(), who, folder, tg.genre.clone())
+        } else {
+            let p = Path::new(path);
+            let folder = p.parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Ok(d) = Decoder::open(p) {
+                let who = if d.tags.album_artist.is_empty() {
+                    d.tags.artist
+                } else {
+                    d.tags.album_artist
+                };
+                (d.tags.album, who, folder, d.tags.genre)
+            } else {
+                (String::new(), String::new(), folder, String::new())
+            }
+        };
+
+        let folder_name = Path::new(&folder)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| folder.clone());
+
+        Some(TrackLinks {
+            album: (!album.is_empty()).then(|| (format!("album{SEP}{who}{SEP}{album}"), album)),
+            artist: (!who.is_empty()).then(|| (format!("artist{SEP}{who}"), who)),
+            folder: (!folder.is_empty()).then(|| (format!("folder{SEP}{folder}"), folder_name)),
+            genre: (!genre.is_empty()).then(|| (format!("genre{SEP}{genre}"), genre)),
+        })
+    }
+
+    /// The items under a browse node ("" is the root).
+    pub fn children(&self, node: &str) -> Result<Vec<Item>, String> {
+        self.children_with_current(node, "")
+    }
+
+    /// Like [`Self::children`], and when `node` is root `""` and `current_path` is non-empty, pins 1-tap
+    /// drill-down items for the currently playing track's Album, Artist, and Folder at the top (for Android Auto).
+    pub fn children_with_current(&self, node: &str, current_path: &str) -> Result<Vec<Item>, String> {
+        let dir = |id: &str, title: &str, sub: &str| Item { id: id.into(), title: title.into(), subtitle: sub.into(), playable: false };
+        let (kind, rest) = node.split_once(SEP).unwrap_or((node, ""));
+        let list = |sql: &str, kind: &str, args: &[&str]| -> Result<Vec<Item>, String> {
+            let mut q = self.db.prepare(sql).map_err(|e| e.to_string())?;
+            let rows = q
+                .query_map(rusqlite::params_from_iter(args), |r| {
+                    let (a, b, n): (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                    Ok((a, b, n))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (a, b, n) = row.map_err(|e| e.to_string())?;
+                let songs = format!("{n} song{}", if n == 1 { "" } else { "s" });
+                out.push(match kind {
+                    "artist" => Item { id: format!("artist{SEP}{a}"), title: or_unknown(&a, "artist"), subtitle: songs, playable: false },
+                    "album" => Item { id: format!("album{SEP}{b}{SEP}{a}"), title: or_unknown(&a, "album"), subtitle: or_unknown(&b, "artist"), playable: false },
+                    "genre" => Item { id: format!("genre{SEP}{a}"), title: or_unknown(&a, "genre"), subtitle: songs, playable: false },
+                    _ => Item { id: format!("folder{SEP}{a}"), title: b, subtitle: songs, playable: false },
+                });
+            }
+            Ok(out)
+        };
+        let albums = format!("SELECT t.album, {WHO} AS w, COUNT(*) FROM tracks t");
+        Ok(match kind {
+            "" => {
+                let liked_n: i64 = self.db.query_row("SELECT COUNT(*) FROM stats WHERE likes > 0 AND review = 0", [], |r| r.get(0)).unwrap_or(0);
+                let review_n: i64 = self.db.query_row("SELECT COUNT(*) FROM stats WHERE review != 0", [], |r| r.get(0)).unwrap_or(0);
+                let pl_n: i64 = self.db.query_row("SELECT COUNT(*) FROM playlists", [], |r| r.get(0)).unwrap_or(0);
+                let mut root_items = Vec::new();
+                if let Some(links) = self.links_for_path(current_path) {
+                    if let Some((id, alb)) = links.album {
+                        root_items.push(dir(&id, &alb, "Current album"));
+                    }
+                    if let Some((id, art)) = links.artist {
+                        root_items.push(dir(&id, &art, "Current artist"));
+                    }
+                    if let Some((id, fld)) = links.folder {
+                        root_items.push(dir(&id, &fld, "Current folder"));
+                    }
+                }
+                root_items.extend([
+                    Item { id: "shuffle".into(), title: "Shuffle".into(), subtitle: String::new(), playable: true },
+                    dir("all", "Tracks", ""),
+                    dir("albums", "Albums", ""),
+                    dir("artists", "Artists", ""),
+                    dir("folders", "Folders", ""),
+                    dir("genres", "Genres", ""),
+                    dir("keepers", "Liked", &format!("{liked_n} tracks")),
+                    dir("recent", "Recently Added", ""),
+                ]);
+                if pl_n > 0 {
+                    root_items.push(dir("playlists", "Playlists", &format!("{pl_n} files")));
+                }
+                if review_n > 0 {
+                    root_items.push(dir("review", "Hidden", &format!("{review_n} tracks")));
+                }
+                root_items
+            }
+            "playlists" => {
+                let mut q = self
+                    .db
+                    .prepare("SELECT path, name FROM playlists ORDER BY name COLLATE NOCASE")
+                    .map_err(|e| e.to_string())?;
+                let rows = q
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?;
+                let mut out = Vec::new();
+                for row in rows {
+                    let (pt, nm) = row.map_err(|e| e.to_string())?;
+                    let ext = Path::new(&pt)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_uppercase())
+                        .unwrap_or_else(|| "PLAYLIST".into());
+                    out.push(Item {
+                        id: format!("playlist{SEP}{pt}"),
+                        title: nm,
+                        subtitle: format!("{ext} playlist"),
+                        playable: false,
+                    });
+                }
+                out
+            }
+            "artists" => list(&format!("SELECT {WHO} AS w, '', COUNT(*) FROM tracks t GROUP BY w ORDER BY w = '', w COLLATE NOCASE"), "artist", &[])?,
+            "albums" => list(&format!("{albums} GROUP BY t.album, w ORDER BY t.album = '', t.album COLLATE NOCASE"), "album", &[])?,
+            "artist" => {
+                let mut albs = list(&format!("{albums} WHERE w = ?1 GROUP BY t.album ORDER BY MAX(t.year), t.album COLLATE NOCASE"), "album", &[rest])?;
+                let total_songs: i64 = self
+                    .db
+                    .query_row(&format!("SELECT COUNT(*) FROM tracks t WHERE {WHO} = ?1"), [rest], |r| r.get(0))
+                    .unwrap_or(0);
+                if albs.len() <= 1 {
+                    // Single-album or untagged-album artist: show all their songs directly so 1 click reaches the tracks!
+                    self.track_items(&format!("artist_all{SEP}{rest}"))?
+                } else {
+                    albs.insert(
+                        0,
+                        Item {
+                            id: format!("artist_all{SEP}{rest}"),
+                            title: "All Tracks".into(),
+                            subtitle: format!("{total_songs} songs"),
+                            playable: false,
+                        },
+                    );
+                    albs
+                }
+            }
+            "genres" => list("SELECT t.genre, '', COUNT(*) FROM tracks t GROUP BY t.genre ORDER BY t.genre = '', t.genre COLLATE NOCASE", "genre", &[])?,
+            // folders named by their path under the music root, so "Disc 1" folders stay distinguishable
+            "folders" => {
+                let mut f = list("SELECT t.folder, t.folder, COUNT(*) FROM tracks t GROUP BY t.folder ORDER BY t.folder COLLATE NOCASE", "folder", &[])?;
+                let root = common_prefix(f.iter().map(|i| i.title.as_str()));
+                f.iter_mut().for_each(|i| i.title = i.title[root..].trim_start_matches(['/', '\\']).to_string());
+                f
+            }
+            _ => self.track_items(node)?,
+        })
+    }
+
+    /// A node's tracks as playable items.
+    fn track_items(&self, node: &str) -> Result<Vec<Item>, String> {
+        Ok(self
+            .tracks(node)?
+            .into_iter()
+            .map(|(path, title, artist)| Item { id: format!("{node}{TRACK}{path}"), title, subtitle: or_unknown(&artist, "artist"), playable: true })
+            .collect())
+    }
+
+    /// A node's tracks in play order: (path, title, artist).
+    pub fn tracks(&self, node: &str) -> Result<Vec<(String, String, String)>, String> {
+        self.tracks_at(node, now_unix())
+    }
+
+    pub fn tracks_at(&self, node: &str, now: i64) -> Result<Vec<(String, String, String)>, String> {
+        let (kind, rest) = node.split_once(SEP).unwrap_or((node, ""));
+        let in_album = "t.disc, t.track, t.path";
+        let is_hol_expr = "CASE WHEN COALESCE(s.holiday_override, 0) = 1 THEN 1 WHEN COALESCE(s.holiday_override, 0) = -1 THEN 0 ELSE t.auto_holiday END";
+        let allow_hol = self.season_mode().allows_holiday_at(now);
+        let active_rotation = format!(
+            "COALESCE(s.review, 0) = 0 AND COALESCE(s.cooldown_until, 0) <= {now} AND ({allow} OR ({is_hol_expr}) = 0)",
+            allow = if allow_hol { "1" } else { "0" }
+        );
+        let season_only = format!("COALESCE(s.review, 0) = 0 AND ({allow} OR ({is_hol_expr}) = 0)", allow = if allow_hol { "1" } else { "0" });
+
+        let (filter, order, args): (String, String, Vec<String>) = match kind {
+            "album" => {
+                let (who, album) = rest.split_once(SEP).unwrap_or(("", rest));
+                (format!("t.album = ?1 AND {WHO} = ?2"), in_album.into(), vec![album.into(), who.into()])
+            }
+            "artist" | "artist_all" => (format!("{WHO} = ?1"), format!("t.year, t.album, {in_album}"), vec![rest.into()]),
+            "genre" => ("t.genre = ?1".into(), format!("{WHO}, t.album, {in_album}"), vec![rest.into()]),
+            "folder" => ("t.folder = ?1".into(), "t.path".into(), vec![rest.into()]),
+            "recent" => (active_rotation, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
+            "shuffle" => (active_rotation, format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![]),
+            "all" => (
+                season_only,
+                format!("t.title = '', t.title COLLATE NOCASE, {WHO} COLLATE NOCASE, t.album COLLATE NOCASE, {in_album}"),
+                vec![],
+            ),
+            "keepers" => (
+                format!("COALESCE(s.likes, 0) > 0 AND {active_rotation}"),
+                format!("s.likes DESC, COALESCE(s.plays, 0) DESC, {WHO} COLLATE NOCASE, t.title COLLATE NOCASE"),
+                vec![],
+            ),
+            "quiet" => (
+                format!("COALESCE(s.plays, 0) > 0 AND COALESCE(s.dislikes, 0) = 0 AND {active_rotation}"),
+                format!(
+                    "(COALESCE(s.likes,0)*3.0 + (CAST(COALESCE(s.plays,0) AS REAL)/MAX(1, COALESCE(s.started,1)))*2.0 - COALESCE(s.early_skips,0)/3) DESC, COALESCE(s.plays,0) DESC, {WHO} COLLATE NOCASE LIMIT 200"
+                ),
+                vec![],
+            ),
+            "season" => (
+                format!("({is_hol_expr}) = 1 AND COALESCE(s.review, 0) = 0"),
+                format!("{WHO} COLLATE NOCASE, t.album, {in_album}"),
+                vec![],
+            ),
+            "review" => ("COALESCE(s.review, 0) != 0".into(), format!("s.last_dislike DESC, {WHO} COLLATE NOCASE, t.title COLLATE NOCASE"), vec![]),
+            "playlist" => return self.resolve_playlist_tracks(Path::new(rest)),
+            "search" => {
+                // every word somewhere in title, artist or album: "adele skyfall" finds Skyfall by Adele
+                let words: Vec<String> = rest.split_whitespace().map(|w| format!("%{w}%")).collect();
+                if words.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let f = (1..=words.len())
+                    .map(|i| format!("(t.title || ' ' || t.artist || ' ' || t.album || ' ' || t.album_artist) LIKE ?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                (f, format!("{WHO} COLLATE NOCASE, t.album, {in_album} LIMIT 200"), words)
+            }
+            _ => return Ok(Vec::new()),
+        };
+        let sql = format!("SELECT t.path, t.title, t.artist FROM tracks t LEFT JOIN stats s ON s.path = t.path WHERE {filter} ORDER BY {order}");
+        let mut q = self.db.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = q.query_map(rusqlite::params_from_iter(args.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// What playing an item means: a track plays its node's list from that track; `shuffle` shuffles everything;
+    /// a browsable node (Android Auto's play button on an album) plays it from the top.
+    pub fn play(&self, id: &str) -> Result<Option<Play>, String> {
+        self.play_at(id, now_unix())
+    }
+
+    pub fn play_at(&self, id: &str, now: i64) -> Result<Option<Play>, String> {
+        let (node, path) = id.split_once(TRACK).unwrap_or((id, ""));
+        let mut paths: Vec<PathBuf> = self.tracks_at(node, now)?.into_iter().map(|t| PathBuf::from(t.0)).collect();
+        if paths.is_empty() && node == "shuffle" {
+            // Fallback: if every track is currently on temporary cooldown, still play from `"all"` rather than failing silently.
+            paths = self.tracks_at("all", now)?.into_iter().map(|t| PathBuf::from(t.0)).collect();
+        }
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let index = paths.iter().position(|p| p.as_os_str() == path).unwrap_or(0);
+        Ok(Some(Play { paths, index, shuffle: node == "shuffle", album: node.starts_with("album") }))
+    }
+
+    pub fn count(&self) -> Result<i64, String> {
+        self.db.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0)).map_err(|e| e.to_string())
+    }
+
+    fn resolve_playlist_tracks(&self, playlist_path: &Path) -> Result<Vec<(String, String, String)>, String> {
+        let mut by_fname: HashMap<String, String> = HashMap::new();
+        let mut by_path: HashMap<String, (String, String)> = HashMap::new();
+        {
+            let mut q = self.db.prepare("SELECT path, title, artist FROM tracks").map_err(|e| e.to_string())?;
+            let rows = q
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                if let Some(fname) = Path::new(&row.0).file_name().and_then(|n| n.to_str()) {
+                    by_fname.entry(fname.to_ascii_lowercase()).or_insert_with(|| row.0.clone());
+                }
+                by_path.insert(row.0, (row.1, row.2));
+            }
+        }
+        let resolved = crate::playlist::parse_playlist(playlist_path, &by_fname);
+        let mut out = Vec::with_capacity(resolved.len());
+        for p in resolved {
+            let ps = p.to_string_lossy().into_owned();
+            if let Some((t, a)) = by_path.get(&ps) {
+                out.push((ps, t.clone(), a.clone()));
+            } else {
+                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| ps.clone());
+                out.push((ps, stem, String::new()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Summary counts `(total_tracks, liked_keepers, in_season_tracks, cooling_down, review_count)`.
+    pub fn summary_counts(&self) -> (i64, i64, i64, i64, i64) {
+        let now = now_unix();
+        let total = self.count().unwrap_or(0);
+        let keepers = self.db.query_row("SELECT COUNT(*) FROM stats WHERE likes > 0 AND review = 0", [], |r| r.get(0)).unwrap_or(0);
+        let seasonal = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM tracks t LEFT JOIN stats s ON s.path = t.path
+                 WHERE CASE WHEN COALESCE(s.holiday_override,0)=1 THEN 1 WHEN COALESCE(s.holiday_override,0)=-1 THEN 0 ELSE t.auto_holiday END = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let cooling = self
+            .db
+            .query_row("SELECT COUNT(*) FROM stats WHERE cooldown_until > ?1 AND review = 0", [now], |r| r.get(0))
+            .unwrap_or(0);
+        let review = self.db.query_row("SELECT COUNT(*) FROM stats WHERE review != 0", [], |r| r.get(0)).unwrap_or(0);
+        (total, keepers, seasonal, cooling, review)
+    }
+}
+
+fn or_unknown(s: &str, what: &str) -> String {
+    if s.is_empty() { format!("Unknown {what}") } else { s.to_string() }
+}
+
+/// Minimal RFC-4180 CSV line splitter (handles quoted fields containing commas).
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' {
+            in_quotes = true;
+        } else if c == ',' {
+            out.push(std::mem::take(&mut cur));
+        } else if c != '\r' {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Length of the directory prefix all of `paths` share.
+fn common_prefix<'a>(mut paths: impl Iterator<Item = &'a str>) -> usize {
+    let Some(first) = paths.next() else { return 0 };
+    let n = paths.fold(first.len(), |n, p| first.bytes().zip(p.bytes()).take(n).take_while(|(a, b)| a == b).count());
+    // back to a separator, so a folder's own name is never cut
+    first[..n].rfind(['/', '\\']).unwrap_or(0)
+}

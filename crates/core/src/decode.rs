@@ -1,0 +1,666 @@
+//! One file decoded to interleaved stereo `f32`:
+//! - **Symphonia** for MP3 (with LAME gapless), FLAC (with MD5 verify), Ogg Vorbis, AAC, ISO-MP4/M4A/M4B
+//!   (AAC-LC & ALAC, plus `iTunSMPB` gapless lead/tail trimming), PCM/float WAV, AIFF, and PCM/ALAC CAF.
+//! - **`opus-pure`** for Ogg Opus (`.opus` & Opus-in-`.ogg`, mono/stereo + 5.1/7.1 multistream) and Apple CAF Opus (`.caf`).
+//! - **`crate::codecs`** pure-Rust decoders for Sony DSF (`.dsf`), Philips DSDIFF (`.dff`), 64-bit RF64/BWF (`.rf64`, `.bwf`),
+//!   G.711 A-law / µ-law / IMA-ADPCM `.wav`, and True Audio lossless (`TTA1`, `.tta`).
+
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+
+use base64::Engine as _;
+use opus_pure::{CafOpusReader, MAX_PACKET_SAMPLES, OggOpusReader, OpusDecoder, OpusMSDecoder, Trim};
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::errors::Error;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey};
+use symphonia::core::probe::{Hint, ProbeResult};
+use symphonia::core::units::{Time, TimeBase};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: u32,
+    pub track: u32,
+    pub disc: u32,
+    /// ReplayGain in dB, and peaks (linear), when tagged.
+    pub rg_track: Option<f32>,
+    pub rg_album: Option<f32>,
+    pub rg_track_peak: Option<f32>,
+    pub rg_album_peak: Option<f32>,
+    /// `iTunSMPB` MP4/M4A gapless encoder delay (samples) and valid sample count, when tagged.
+    pub gapless_lead: u32,
+    pub gapless_valid: Option<u64>,
+}
+
+impl Tags {
+    /// One tag by its lower-case Vorbis comment name (other formats' tags are mapped onto these). First one wins.
+    pub(crate) fn put(&mut self, key: &str, v: &str) {
+        let v = v.trim();
+        let num = || v.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+        // "-6.54 dB", "0.988"
+        let db = || v.trim_end_matches(|c: char| c.is_alphabetic() || c == ' ').parse::<f32>().ok();
+        // Opus R128 gains: Q7.8 dB relative to -23 LUFS; ReplayGain's reference level is 5 dB louder
+        let r128 = || v.parse::<i32>().ok().map(|q| q as f32 / 256.0 + 5.0);
+        let s = |f: &mut String| {
+            if f.is_empty() {
+                *f = v.to_string();
+            }
+        };
+        let o = |f: &mut Option<f32>, x: Option<f32>| {
+            if f.is_none() {
+                *f = x;
+            }
+        };
+        match key {
+            "title" => s(&mut self.title),
+            "artist" => s(&mut self.artist),
+            "album" => s(&mut self.album),
+            "albumartist" | "album artist" | "album_artist" => s(&mut self.album_artist),
+            "genre" => s(&mut self.genre),
+            "date" | "year" if self.year == 0 => self.year = num(),
+            "tracknumber" | "track" if self.track == 0 => self.track = num(),
+            "discnumber" | "disc" if self.disc == 0 => self.disc = num(),
+            "replaygain_track_gain" => o(&mut self.rg_track, db()),
+            "replaygain_album_gain" => o(&mut self.rg_album, db()),
+            "replaygain_track_peak" => o(&mut self.rg_track_peak, db()),
+            "replaygain_album_peak" => o(&mut self.rg_album_peak, db()),
+            "r128_track_gain" => o(&mut self.rg_track, r128()),
+            "r128_album_gain" => o(&mut self.rg_album, r128()),
+            "itunsmpb" if self.gapless_valid.is_none() => {
+                if let Some((lead, valid)) = parse_itunsmpb(v) {
+                    self.gapless_lead = lead;
+                    self.gapless_valid = Some(valid);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_symphonia(&mut self, r: &MetadataRevision) {
+        for tag in r.tags() {
+            let key = match tag.std_key {
+                Some(StandardTagKey::TrackTitle) => "title",
+                Some(StandardTagKey::Artist) => "artist",
+                Some(StandardTagKey::Album) => "album",
+                Some(StandardTagKey::AlbumArtist) => "albumartist",
+                Some(StandardTagKey::Genre) => "genre",
+                Some(StandardTagKey::Date) => "date",
+                Some(StandardTagKey::TrackNumber) => "tracknumber",
+                Some(StandardTagKey::DiscNumber) => "discnumber",
+                Some(StandardTagKey::ReplayGainTrackGain) => "replaygain_track_gain",
+                Some(StandardTagKey::ReplayGainAlbumGain) => "replaygain_album_gain",
+                Some(StandardTagKey::ReplayGainTrackPeak) => "replaygain_track_peak",
+                Some(StandardTagKey::ReplayGainAlbumPeak) => "replaygain_album_peak",
+                _ => {
+                    // ID3 "TXXX:REPLAYGAIN_TRACK_GAIN", MP4 "----:com.apple.iTunes:iTunSMPB"
+                    let k = tag.key.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+                    self.put(&k, &tag.value.to_string());
+                    continue;
+                }
+            };
+            self.put(key, &tag.value.to_string());
+        }
+    }
+}
+
+/// Parses Apple `iTunSMPB` hex fields: `00000000 <lead_delay> <end_pad> <valid_samples_64>`.
+fn parse_itunsmpb(v: &str) -> Option<(u32, u64)> {
+    let mut parts = v.split_whitespace();
+    let _zero = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let lead = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let _pad = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let valid = u64::from_str_radix(parts.next()?, 16).ok()?;
+    (valid > 0).then_some((lead, valid))
+}
+
+/// ITU-R BS.775 surround-to-stereo downmix (mono duplicated, stereo unchanged, 3..=8+ channels unity-sum normalized so peaks <= 1.0).
+pub fn downmix_to_stereo(samples: &[f32], ch: usize) -> Vec<f32> {
+    const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    match ch {
+        0 => Vec::new(),
+        1 => samples.iter().flat_map(|&x| [x, x]).collect(),
+        2 => samples.to_vec(),
+        3 => {
+            // 1 / (1 + 1/sqrt(2)) = 0.5857864
+            const K3: f32 = 0.585_786_4;
+            samples
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|f| {
+                    let c = f[2] * C;
+                    [(f[0] + c) * K3, (f[1] + c) * K3]
+                })
+                .collect()
+        }
+        4 => {
+            const K4: f32 = 0.585_786_4;
+            samples
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|f| [(f[0] + f[2] * C) * K4, (f[1] + f[3] * C) * K4])
+                .collect()
+        }
+        5 => {
+            // 1 / (1 + 2/sqrt(2)) = 0.41421357
+            const K5: f32 = 0.414_213_57;
+            samples
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .flat_map(|f| {
+                    let c = f[2] * C;
+                    [(f[0] + c + f[3] * C) * K5, (f[1] + c + f[4] * C) * K5]
+                })
+                .collect()
+        }
+        6 => {
+            // Standard 5.1 (FL, FR, FC, LFE at -10 dB, SL, SR): 1 / (1 + 2/sqrt(2) + 0.3162) = 0.3662
+            const K6: f32 = 0.366_2;
+            samples
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .flat_map(|f| {
+                    let mid = f[2] * C + f[3] * 0.316_2;
+                    [(f[0] + mid + f[4] * C) * K6, (f[1] + mid + f[5] * C) * K6]
+                })
+                .collect()
+        }
+        _ => samples
+            .chunks_exact(ch)
+            .flat_map(|f| {
+                let mut l = f[0] + f[2] * C + f[3] * 0.316_2;
+                let mut r = f[1] + f[2] * C + f[3] * 0.316_2;
+                for (idx, &s) in f[4..].iter().enumerate() {
+                    if idx % 2 == 0 {
+                        l += s * C;
+                    } else {
+                        r += s * C;
+                    }
+                }
+                [(l * 0.31).clamp(-1.0, 1.0), (r * 0.31).clamp(-1.0, 1.0)]
+            })
+            .collect(),
+    }
+}
+
+enum OpusCodec {
+    MonoStereo(Box<OpusDecoder>),
+    Surround(OpusMSDecoder),
+}
+
+impl OpusCodec {
+    fn decode(&mut self, pkt: &[u8], block: &mut [f32]) -> Result<usize, opus_pure::Error> {
+        match self {
+            Self::MonoStereo(d) => d.decode(pkt, MAX_PACKET_SAMPLES, block),
+            Self::Surround(d) => d.decode(pkt, MAX_PACKET_SAMPLES, block),
+        }
+    }
+
+    fn reset(&mut self) -> Result<(), opus_pure::Error> {
+        match self {
+            Self::MonoStereo(d) => d.reset_state(),
+            Self::Surround(d) => d.reset_state(),
+        }
+    }
+}
+
+struct OpusState {
+    r: OggOpusReader<BufReader<File>>,
+    dec: OpusCodec,
+    trim: Trim,
+    ch: usize,
+    block: Vec<f32>,
+}
+
+struct CafOpusState {
+    r: CafOpusReader<BufReader<File>>,
+    dec: OpusDecoder,
+    trim: Trim,
+    ch: usize,
+    block: Vec<f32>,
+}
+
+enum Inner {
+    Sym {
+        fmt: Box<dyn FormatReader>,
+        dec: Box<dyn symphonia::core::codecs::Decoder>,
+        track: u32,
+        tb: Option<TimeBase>,
+        buf: Option<SampleBuffer<f32>>,
+        gapless_lead: usize,
+    },
+    Opus(Box<OpusState>),
+    CafOpus(Box<CafOpusState>),
+    Custom(Box<dyn crate::codecs::FormatDecoder>),
+}
+
+pub struct Decoder {
+    inner: Inner,
+    pub rate: u32,
+    /// Length in frames, when the container says (gapless-trimmed for MP3 LAME, M4A `iTunSMPB`, and Ogg/CAF Opus).
+    pub frames: Option<u64>,
+    pub tags: Tags,
+    /// Frames still to drop after a seek (or initial `iTunSMPB` encoder delay).
+    skip: usize,
+    /// Remaining valid frames before `iTunSMPB` end-padding begins (`None` when not capped by `iTunSMPB`).
+    remaining_valid: Option<u64>,
+}
+
+/// Ogg and CAF Opus always decode at 48 kHz, whatever rate they were made from (RFC 7845).
+const OPUS_RATE: i32 = 48_000;
+
+fn is_opus(path: &Path) -> bool {
+    let mut head = [0u8; 64];
+    File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .is_ok_and(|n| head[..n].starts_with(b"OggS") && head[..n].windows(8).any(|w| w == b"OpusHead"))
+}
+
+fn is_caf(path: &Path) -> bool {
+    let mut head = [0u8; 8];
+    File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .is_ok_and(|n| n >= 4 && &head[..4] == b"caff")
+}
+
+/// Scans the tail of an Ogg Opus file (up to 64 KiB) for the last `OggS` page header and extracts its 64-bit granule position.
+fn probe_ogg_opus_final_granule(path: &Path) -> Option<u64> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let read_len = len.min(65_536) as usize;
+    f.seek(SeekFrom::Start(len - read_len as u64)).ok()?;
+    let mut tail = vec![0u8; read_len];
+    f.read_exact(&mut tail).ok()?;
+
+    // Walk backwards to find the last valid `OggS` v0 header with a non-negative granulepos.
+    for i in (0..tail.len().saturating_sub(27)).rev() {
+        if &tail[i..i + 4] == b"OggS" && tail[i + 4] == 0 {
+            let gp = i64::from_le_bytes(tail[i + 6..i + 14].try_into().unwrap());
+            if gp > 0 {
+                return Some(gp as u64);
+            }
+        }
+    }
+    None
+}
+
+fn probe(path: &Path) -> Result<ProbeResult, String> {
+    let src = MediaSourceStream::new(Box::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?), Default::default());
+    let mut hint = Hint::new();
+    if let Some(e) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(e);
+    }
+    // enable_gapless: trims MP3 encoder delay/padding (LAME tag) and Ogg Vorbis end-trim
+    let fo = FormatOptions { enable_gapless: true, ..Default::default() };
+    symphonia::default::get_probe().format(&hint, src, &fo, &MetadataOptions::default()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+impl Decoder {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with(path, false)
+    }
+
+    /// `verify`: have the decoder check the file's own checksum (FLAC's MD5), read back by [`Decoder::verify`].
+    pub fn open_with(path: &Path, verify: bool) -> Result<Self, String> {
+        let mut d = if let Some(custom) = crate::codecs::try_open_custom(path) {
+            let c = custom?;
+            Decoder {
+                inner: Inner::Custom(c.dec),
+                rate: c.rate,
+                frames: c.frames,
+                tags: c.tags,
+                skip: 0,
+                remaining_valid: None,
+            }
+        } else if is_opus(path) {
+            Self::open_opus(path)?
+        } else if is_caf(path) {
+            match Self::open_caf_opus(path) {
+                Ok(dec) => dec,
+                Err(_) => Self::open_sym(path, verify)?,
+            }
+        } else {
+            Self::open_sym(path, verify)?
+        };
+
+        if d.tags.title.is_empty() {
+            d.tags.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        }
+        Ok(d)
+    }
+
+    fn open_sym(path: &Path, verify: bool) -> Result<Self, String> {
+        let mut p = probe(path)?;
+        let t = p.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| format!("{}: no audio track", path.display()))?;
+        let (track, cp) = (t.id, t.codec_params.clone());
+        let rate = cp.sample_rate.ok_or_else(|| format!("{}: no sample rate", path.display()))?;
+        let dec = symphonia::default::get_codecs().make(&cp, &DecoderOptions { verify }).map_err(|e| format!("{}: {e}", path.display()))?;
+        // container tags (Vorbis comments, MP4 atoms) first, then any ID3v2 found ahead of the stream
+        let mut tags = Tags::default();
+        if let Some(r) = p.format.metadata().current() {
+            tags.add_symphonia(r);
+        }
+        if let Some(r) = p.metadata.get().as_ref().and_then(|m| m.current()) {
+            tags.add_symphonia(r);
+        }
+
+        let gapless_lead = tags.gapless_lead as usize;
+        let mut frames = tags.gapless_valid.or(cp.n_frames);
+        // Symphonia 0.5.5's AIFF reader omits `NAME`/`AUTH`/`ANNO`/`ID3 ` metadata and counts SSND's 8-byte
+        // `offset`+`blockSize` header toward `n_frames`; fix both from the AIFF chunk headers directly.
+        patch_aiff_info(path, &mut frames, &mut tags);
+        let remaining_valid = tags.gapless_valid;
+        let inner = Inner::Sym {
+            fmt: p.format,
+            dec,
+            track,
+            tb: cp.time_base,
+            buf: None,
+            gapless_lead,
+        };
+        Ok(Decoder { inner, rate, frames, tags, skip: gapless_lead, remaining_valid })
+    }
+
+    fn open_opus(path: &Path) -> Result<Self, String> {
+        let err = |e: opus_pure::Error| format!("{}: {e}", path.display());
+        let r = OggOpusReader::new(BufReader::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)).map_err(err)?;
+        let head = r.head();
+        let ch = head.channel_count as usize;
+        if !(1..=8).contains(&ch) {
+            return Err(format!("{}: {ch}-channel Opus is not supported", path.display()));
+        }
+        let mut tags = Tags::default();
+        for c in &r.tags().comments {
+            if let Some((k, v)) = c.split_once('=') {
+                tags.put(&k.to_ascii_lowercase(), v);
+            }
+        }
+        let dec = if head.mapping_family == 0 {
+            OpusCodec::MonoStereo(Box::new(head.decoder(OPUS_RATE).map_err(err)?))
+        } else {
+            let mut ms = OpusMSDecoder::new(OPUS_RATE, ch, head.mapping_family).map_err(err)?;
+            for s in ms.streams_mut() {
+                s.gain_q8 = i32::from(head.output_gain_q8);
+            }
+            OpusCodec::Surround(ms)
+        };
+        let pre_skip = u64::from(head.pre_skip);
+        let trim = Trim::new(head, OPUS_RATE, ch).map_err(err)?;
+        let frames = probe_ogg_opus_final_granule(path).map(|gp| gp.saturating_sub(pre_skip));
+        let inner = Inner::Opus(Box::new(OpusState { r, dec, trim, ch, block: vec![0.0; MAX_PACKET_SAMPLES * ch] }));
+        Ok(Decoder { inner, rate: OPUS_RATE as u32, frames, tags, skip: 0, remaining_valid: None })
+    }
+
+    fn open_caf_opus(path: &Path) -> Result<Self, String> {
+        let err = |e: opus_pure::Error| format!("{}: {e}", path.display());
+        let r = CafOpusReader::new(BufReader::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)).map_err(err)?;
+        let ch = r.head().channel_count as usize;
+        let dec = r.head().decoder(OPUS_RATE).map_err(err)?;
+        let trim = Trim::new(r.head(), OPUS_RATE, ch).map_err(err)?;
+        let frames = {
+            let n = r.audio_samples_48k();
+            (n > 0).then_some(n)
+        };
+        let inner = Inner::CafOpus(Box::new(CafOpusState {
+            r,
+            dec,
+            trim,
+            ch,
+            block: vec![0.0; MAX_PACKET_SAMPLES * ch],
+        }));
+        Ok(Decoder {
+            inner,
+            rate: OPUS_RATE as u32,
+            frames,
+            tags: Tags::default(),
+            skip: 0,
+            remaining_valid: None,
+        })
+    }
+
+    /// The next block of interleaved stereo samples; `None` at the end of the file or on an unrecoverable error.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<Vec<f32>> {
+        if let Inner::Custom(c) = &mut self.inner {
+            return c.next_stereo();
+        }
+        if self.remaining_valid == Some(0) {
+            return None;
+        }
+        loop {
+            let (x, ch): (&[f32], usize) = match &mut self.inner {
+                Inner::Sym { fmt, dec, track, buf, .. } => {
+                    let pkt = fmt.next_packet().ok()?;
+                    if pkt.track_id() != *track {
+                        continue;
+                    }
+                    let a = match dec.decode(&pkt) {
+                        Ok(a) => a,
+                        // a corrupt packet: skip it, as every player does
+                        Err(Error::DecodeError(_)) => continue,
+                        Err(_) => return None,
+                    };
+                    if a.frames() == 0 {
+                        continue;
+                    }
+                    let spec = *a.spec();
+                    let ch = spec.channels.count();
+                    if buf.as_ref().is_none_or(|b| b.capacity() < a.capacity() * ch) {
+                        *buf = Some(SampleBuffer::new(a.capacity() as u64, spec));
+                    }
+                    let b = buf.as_mut().unwrap();
+                    b.copy_interleaved_ref(a);
+                    (b.samples(), ch)
+                }
+                Inner::Opus(st) => {
+                    let OpusState { r, dec, trim, ch, block } = &mut **st;
+                    let pkt = r.read_packet().ok()??;
+                    let Ok(n) = dec.decode(&pkt.data, block) else { continue };
+                    let k = &block[trim.keep_range(&pkt, n * *ch)];
+                    (k, *ch)
+                }
+                Inner::CafOpus(st) => {
+                    let CafOpusState { r, dec, trim, ch, block } = &mut **st;
+                    let pkt = r.read_packet().ok()??;
+                    let Ok(n) = dec.decode(&pkt.data, MAX_PACKET_SAMPLES, block) else { continue };
+                    let k = &block[trim.keep_range(&pkt, n * *ch)];
+                    (k, *ch)
+                }
+                Inner::Custom(_) => unreachable!(),
+            };
+            let frames = x.len() / ch;
+            let drop = self.skip.min(frames);
+            self.skip -= drop;
+            if drop == frames {
+                continue;
+            }
+            let mut x = &x[drop * ch..];
+            if let Some(rem) = &mut self.remaining_valid {
+                let avail = (x.len() / ch) as u64;
+                let keep = avail.min(*rem);
+                *rem -= keep;
+                x = &x[..(keep as usize) * ch];
+                if x.is_empty() {
+                    return None;
+                }
+            }
+            return Some(downmix_to_stereo(x, ch));
+        }
+    }
+
+    /// Jumps to `ms` from the start.
+    pub fn seek(&mut self, ms: u64) -> Result<(), String> {
+        match &mut self.inner {
+            Inner::Sym { fmt, dec, track, tb, gapless_lead, .. } => {
+                let lead_ms = (*gapless_lead as u64 * 1000) / self.rate.max(1) as u64;
+                let adj_ms = ms + lead_ms;
+                let time = Time::new(adj_ms / 1000, (adj_ms % 1000) as f64 / 1000.0);
+                let s = fmt.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(*track) }).map_err(|e| e.to_string())?;
+                dec.reset();
+                let d = s.required_ts.saturating_sub(s.actual_ts);
+                self.skip = tb.map_or(d, |tb| d * tb.numer as u64 * self.rate as u64 / tb.denom as u64) as usize;
+                if let Some(total_valid) = self.tags.gapless_valid {
+                    let target_frames = (ms * self.rate as u64) / 1000;
+                    self.remaining_valid = Some(total_valid.saturating_sub(target_frames));
+                }
+            }
+            Inner::Opus(st) => {
+                let OpusState { r, dec, trim, ch, .. } = &mut **st;
+                r.rewind().map_err(|e| e.to_string())?;
+                dec.reset().map_err(|e| e.to_string())?;
+                *trim = Trim::new(r.head(), OPUS_RATE, *ch).map_err(|e| e.to_string())?;
+                self.skip = (ms * self.rate as u64 / 1000) as usize;
+            }
+            Inner::CafOpus(st) => {
+                let CafOpusState { r, dec, trim, ch, .. } = &mut **st;
+                r.rewind().map_err(|e| e.to_string())?;
+                dec.reset_state().map_err(|e| e.to_string())?;
+                *trim = Trim::new(r.head(), OPUS_RATE, *ch).map_err(|e| e.to_string())?;
+                self.skip = (ms * self.rate as u64 / 1000) as usize;
+            }
+            Inner::Custom(c) => {
+                c.seek_ms(ms)?;
+                self.skip = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// After decoding to the end of a file opened with `verify`: whether its checksum matched (`None`: the format has none).
+    pub fn verify(&mut self) -> Option<bool> {
+        match &mut self.inner {
+            Inner::Sym { dec, .. } => dec.finalize().verify_ok,
+            Inner::Opus(_) | Inner::CafOpus(_) | Inner::Custom(_) => None,
+        }
+    }
+
+    /// The ReplayGain multiplier for this track (album gain if `album` and tagged, else track gain), lowered so the
+    /// tagged peak does not clip. 1.0 for untagged files.
+    pub fn gain(&self, album: bool) -> f32 {
+        let t = &self.tags;
+        let (g, peak) = if album && t.rg_album.is_some() { (t.rg_album, t.rg_album_peak) } else { (t.rg_track, t.rg_track_peak) };
+        let Some(g) = g else { return 1.0 };
+        let lin = 10f32.powf(g / 20.0);
+        peak.filter(|p| *p > 0.0).map_or(lin, |p| lin.min(1.0 / p))
+    }
+}
+
+/// Reads `COMM.numSampleFrames` and `NAME`/`AUTH`/`ANNO`/`ID3 ` chunks from `FORM/AIFF` & `AIFC` files.
+fn patch_aiff_info(path: &Path, frames: &mut Option<u64>, tags: &mut Tags) {
+    let Ok(mut f) = File::open(path) else { return };
+    let mut hdr = [0u8; 12];
+    if f.read_exact(&mut hdr).is_err() || &hdr[..4] != b"FORM" || !matches!(&hdr[8..12], b"AIFF" | b"AIFC") {
+        return;
+    }
+    let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    while let Ok(pos) = f.stream_position() {
+        if pos + 8 > file_len {
+            break;
+        }
+        let mut ch = [0u8; 8];
+        if f.read_exact(&mut ch).is_err() {
+            break;
+        }
+        let id = &ch[..4];
+        let sz = u32::from_be_bytes(ch[4..8].try_into().unwrap()) as u64;
+        let body = pos + 8;
+        if id == b"COMM" && sz >= 8 {
+            let mut comm = [0u8; 8];
+            if f.read_exact(&mut comm).is_ok() {
+                *frames = Some(u32::from_be_bytes(comm[2..6].try_into().unwrap()) as u64);
+            }
+        } else if matches!(id, b"NAME" | b"AUTH" | b"ANNO") && sz <= 4096 {
+            let mut b = vec![0u8; sz as usize];
+            if f.read_exact(&mut b).is_ok() {
+                let txt = String::from_utf8_lossy(&b).trim_matches('\0').trim().to_string();
+                match id {
+                    b"NAME" if tags.title.is_empty() => tags.title = txt,
+                    b"AUTH" if tags.artist.is_empty() => tags.artist = txt,
+                    b"ANNO" if tags.album.is_empty() => tags.album = txt,
+                    _ => {}
+                }
+            }
+        } else if (id == b"ID3 " || id == b"id3 ") && sz <= 256 * 1024 {
+            let mut b = vec![0u8; sz as usize];
+            if f.read_exact(&mut b).is_ok() {
+                crate::codecs::parse_id3v2_text(&mut b, tags);
+            }
+        }
+        let next = body.saturating_add(sz).saturating_add(sz & 1);
+        if next <= body || f.seek(SeekFrom::Start(next)).is_err() {
+            break;
+        }
+    }
+}
+
+/// Decodes a FLAC/Vorbis `METADATA_BLOCK_PICTURE` base64 string into raw JPEG/PNG bytes.
+fn decode_metadata_block_picture(b64: &str) -> Option<Vec<u8>> {
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+    if raw.len() < 32 {
+        return None;
+    }
+    let mime_len = u32::from_be_bytes(raw[4..8].try_into().ok()?) as usize;
+    let desc_off = 8usize.checked_add(mime_len)?;
+    if desc_off + 4 > raw.len() {
+        return None;
+    }
+    let desc_len = u32::from_be_bytes(raw[desc_off..desc_off + 4].try_into().ok()?) as usize;
+    let data_len_off = desc_off.checked_add(4)?.checked_add(desc_len)?.checked_add(16)?;
+    if data_len_off + 4 > raw.len() {
+        return None;
+    }
+    let data_len = u32::from_be_bytes(raw[data_len_off..data_len_off + 4].try_into().ok()?) as usize;
+    let img_off = data_len_off + 4;
+    if img_off.checked_add(data_len)? > raw.len() || data_len == 0 {
+        return None;
+    }
+    Some(raw[img_off..img_off + data_len].to_vec())
+}
+
+/// The track's picture as encoded bytes (JPEG/PNG): embedded art (ID3/MP4/FLAC/Vorbis/Opus), else an image in its folder.
+pub fn art(path: &Path) -> Option<Vec<u8>> {
+    if is_opus(path) {
+        if let Ok(f) = File::open(path)
+            && let Ok(r) = OggOpusReader::new(BufReader::new(f))
+            && let Some(pic) = r.tags().get("METADATA_BLOCK_PICTURE").and_then(decode_metadata_block_picture)
+        {
+            return Some(pic);
+        }
+    } else if let Ok(mut p) = probe(path) {
+        let first = |r: &MetadataRevision| {
+            r.visuals().first().map(|v| v.data.to_vec()).or_else(|| {
+                r.tags()
+                    .iter()
+                    .find(|t| t.key.eq_ignore_ascii_case("METADATA_BLOCK_PICTURE"))
+                    .and_then(|t| decode_metadata_block_picture(&t.value.to_string()))
+            })
+        };
+        let embedded = p.format.metadata().current().and_then(first).or_else(|| p.metadata.get().as_ref().and_then(|m| m.current()).and_then(first));
+        if embedded.is_some() {
+            return embedded;
+        }
+    }
+    let mut imgs: Vec<_> = std::fs::read_dir(path.parent()?)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png")))
+        .collect();
+    let rank = |p: &std::path::PathBuf| {
+        let n = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        ["cover", "folder", "front", "album"].iter().position(|k| n.contains(k)).unwrap_or(9)
+    };
+    imgs.sort_by_key(rank);
+    std::fs::read(imgs.first()?).ok()
+}

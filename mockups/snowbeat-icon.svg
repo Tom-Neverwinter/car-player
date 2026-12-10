@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="65%">
+      <stop offset="0%" stop-color="#131C2C"/>
+      <stop offset="100%" stop-color="#090D14"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#9BC4F8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#9BC4F8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)" stroke="#B8D8FC" stroke-opacity="0.28" stroke-width="4"/>
+  <circle cx="256" cy="256" r="196" fill="url(#aura)"/>
+  <!-- Outer Translucent Glacier Crystal -->
+  <polygon points="256,104 371.5,192.2 371.5,319.8 256,408 140.5,319.8 140.5,192.2"
+           fill="#80B8F8" fill-opacity="0.18" stroke="#C6E2FF" stroke-opacity="0.48" stroke-width="3"/>
+  <!-- Upper-Left Specular White Facet -->
+  <polygon points="256,104 219.5,198.2 140.5,192.2" fill="#F6FCFF" fill-opacity="0.62"/>
+  <!-- Upper-Right Ice Facet -->
+  <polygon points="256,104 371.5,192.2 307.7,256 219.5,198.2" fill="#B0D8FF" fill-opacity="0.38"/>
+  <!-- Lower-Right Deep Glacier Facet -->
+  <polygon points="307.7,256 371.5,192.2 371.5,319.8 256,408 219.5,313.8" fill="#6CA8EE" fill-opacity="0.28"/>
+  <!-- Lower-Left Mid Frost Facet -->
+  <polygon points="140.5,192.2 219.5,198.2 219.5,313.8 140.5,319.8" fill="#D0E8FF" fill-opacity="0.30"/>
+  <!-- Center Pure-White Illuminated Prism Core -->
+  <polygon points="219.5,198.2 307.7,256 219.5,313.8" fill="#FFFFFF" fill-opacity="0.94"/>
+</svg>

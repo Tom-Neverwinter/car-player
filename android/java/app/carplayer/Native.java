@@ -1,0 +1,32 @@
+package app.carplayer;
+
+/** The Rust side (crates/android): the engine, SQLite library browse tree, ratings, and cover art. */
+final class Native {
+    static { System.loadLibrary("player_android"); }
+
+    static final int PLAY = 0, PAUSE = 1, STOP = 2, NEXT = 3, PREV = 4, SEEK = 5, JUMP = 6;
+
+    /** Once per process, before anything plays. */
+    static native void init(String filesDir, String musicDir);
+    /** Kicks off a non-blocking incremental SQLite scan of the music folder. */
+    static native void rescan();
+    /** SQLite browse children under {@code parent} ("root" for root); lines of id\ttitle\tsubtitle\tplayable(1|0). */
+    static native String browse(String parent);
+    /** Active queue slice around the current track for MediaSession queue; lines of index\ttitle\tartist. */
+    static native String queueItems();
+    /** Plays a browse node, track id, "shuffle", or "search\u001f<query>". */
+    static native boolean playItem(String id);
+    /** One of the constants above; {@code arg} is the SEEK position in ms. */
+    static native void cmd(int c, long arg);
+    /** Blocks up to a second for a change past {@code seq}. Tab-separated:
+     *  seq state(0 stopped, 1 playing, 2 paused) index posMs durMs path title artist album error liked(1|0) uiPlay(1|0). */
+    static native String waitStatus(long seq);
+    /** +1 likes the playing track (Car Keepers); -1 dislikes it (cooldown / Review list) and skips. */
+    static native void rate(int v);
+    /** Embedded or folder cover art bytes (JPEG/PNG) for {@code path}, or null if none. */
+    static native byte[] art(String path);
+    /** Reports live visible Android system bar / cutout / IME insets in physical pixels to the Rust UI. */
+    static native void setSystemInsets(int topPx, int bottomPx);
+    /** Whether the user enabled auto-hiding the bottom Android navigation bar (immersive transient swipe). */
+    static native boolean isAutoHideNav();
+}

@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/ui", "crates/android"]
+
+[profile.release]
+lto = true
+codegen-units = 1

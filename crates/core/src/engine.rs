@@ -1,0 +1,1319 @@
+//! The play engine. One thread owns the decoder and the output stream and takes [`Cmd`]s over a channel; the cpal/AAudio
+//! callback drains a shared buffer that the thread keeps about a second ahead. Tracks at the same sample rate share
+//! one stream, so an album plays gaplessly; a rate change reopens the stream at the new rate, so AAudio does the
+//! resampling (it does it better than we would) and bit-perfect paths stay possible.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use crate::decode::{Decoder, Tags};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::All => "All",
+            Self::One => "One",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReplayGainMode {
+    Off,
+    #[default]
+    Auto,
+    Track,
+    Album,
+}
+
+impl ReplayGainMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::Track => "track",
+            Self::Album => "album",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "0" | "off" => Self::Off,
+            "track" => Self::Track,
+            "album" => Self::Album,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Auto => "Auto",
+            Self::Track => "Track",
+            Self::Album => "Album",
+        }
+    }
+}
+
+/// Emitted whenever a track finishes or is skipped so the library can record play counts / mood cooldowns.
+#[derive(Clone, Debug)]
+pub struct TrackOutcome {
+    pub path: String,
+    pub played_ms: u64,
+    pub dur_ms: u64,
+    pub manual_skip: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    /// Bumped on every change of track, queue, settings or state (not on position, which [`Engine::status`] computes fresh).
+    pub seq: u64,
+    /// Bumped ONLY when the queue track list or order changes (so UI & Android Auto avoid reloading 3,000+ rows on Play/Pause).
+    pub queue_seq: u64,
+    pub state: State,
+    pub index: usize,
+    pub queue_len: usize,
+    pub pos_ms: u64,
+    pub dur_ms: u64,
+    pub path: String,
+    pub tags: Tags,
+    pub repeat: Repeat,
+    pub replay_gain: bool,
+    pub rg_mode: ReplayGainMode,
+    pub prevent_clipping: bool,
+    pub preamp_db: f32,
+    pub gapless: bool,
+    pub smooth_fade: bool,
+    /// Cross-track crossfade duration in milliseconds (`0` = Off, `500 ..= 12_000` = active overlap).
+    pub crossfade_ms: u32,
+    pub album_gain: bool,
+    pub applied_gain_db: f32,
+    /// Live 12-band audio level envelope (0.0 ..= 1.0) for the Now Playing spectrum visualizer.
+    pub bars: [f32; 12],
+    /// The last file or output that failed, for the UI.
+    pub error: String,
+    start: u64,
+    base_ms: u64,
+    pub rate: u32,
+}
+
+pub enum Cmd {
+    /// Replace the queue and play from this index (track ReplayGain by default).
+    Queue(Vec<PathBuf>, usize),
+    /// Replace the queue with explicit album-gain flag.
+    QueueMode {
+        paths: Vec<PathBuf>,
+        index: usize,
+        album: bool,
+    },
+    /// Jump to an index inside the existing queue.
+    JumpTo(usize),
+    /// Remove an item from the existing queue.
+    RemoveAt(usize),
+    /// Add a track either right after the current track (`play_next = true`) or at the end of the queue.
+    Enqueue {
+        path: PathBuf,
+        play_next: bool,
+    },
+    /// Shuffle the remaining items in the queue while keeping the currently playing track at index 0.
+    Reshuffle,
+    SetRepeat(Repeat),
+    SetReplayGain(bool),
+    SetReplayGainMode(ReplayGainMode),
+    SetPreventClipping(bool),
+    SetPreampDb(f32),
+    SetGapless(bool),
+    SetSmoothFade(bool),
+    SetCrossfadeMs(u32),
+    /// Load a saved queue and position without auto-starting audio playback (`Paused` / ready state).
+    RestoreSession {
+        paths: Vec<PathBuf>,
+        index: usize,
+        pos_ms: u64,
+    },
+    Play,
+    Pause,
+    Stop,
+    Next,
+    /// Restart the track, or go to the one before if it is in its first 3 s.
+    Prev,
+    Seek(u64),
+}
+
+struct Shared {
+    buf: Mutex<VecDeque<f32>>,
+    /// Frames the output has taken from `buf`; only changed with `buf` locked.
+    played: AtomicU64,
+    /// Set by the output's error callback: the device went away (a route change), reopen the stream.
+    lost: AtomicBool,
+    status: Mutex<Status>,
+    queue_mirror: Mutex<Vec<PathBuf>>,
+    outcomes: Mutex<Vec<TrackOutcome>>,
+    bars_bits: [AtomicU32; 12],
+    cv: Condvar,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Shared {
+            buf: Mutex::new(VecDeque::new()),
+            played: AtomicU64::new(0),
+            lost: AtomicBool::new(false),
+            status: Mutex::new(Status {
+                replay_gain: true,
+                rg_mode: ReplayGainMode::Auto,
+                prevent_clipping: true,
+                preamp_db: 0.0,
+                gapless: true,
+                smooth_fade: true,
+                ..Status::default()
+            }),
+            queue_mirror: Mutex::new(Vec::new()),
+            outcomes: Mutex::new(Vec::new()),
+            bars_bits: std::array::from_fn(|_| AtomicU32::new(0)),
+            cv: Condvar::new(),
+        }
+    }
+}
+
+static LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Where the engine reports what it does (logcat on Android); nothing is logged until set.
+pub fn set_log(f: fn(&str)) {
+    let _ = LOG.set(f);
+}
+
+fn log(m: &str) {
+    if let Some(f) = LOG.get() {
+        f(m);
+    }
+}
+
+pub struct Engine {
+    tx: Sender<Cmd>,
+    sh: Arc<Shared>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        let sh = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::channel();
+        let s = sh.clone();
+        std::thread::Builder::new().name("engine".into()).spawn(move || Run::new(s).run(rx)).expect("spawn engine thread");
+        Engine { tx, sh }
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+
+    pub fn status(&self) -> Status {
+        snapshot(&self.sh)
+    }
+
+    /// Snapshot of the current play queue paths.
+    pub fn queue(&self) -> Vec<PathBuf> {
+        self.sh.queue_mirror.lock().unwrap().clone()
+    }
+
+    /// Drains any completed/skipped track outcomes recorded since the last poll.
+    pub fn drain_outcomes(&self) -> Vec<TrackOutcome> {
+        std::mem::take(&mut *self.sh.outcomes.lock().unwrap())
+    }
+
+    /// Waits up to `timeout` for the status to move past `seq`, then returns it.
+    pub fn wait(&self, seq: u64, timeout: Duration) -> Status {
+        let g = self.sh.status.lock().unwrap();
+        drop(self.sh.cv.wait_timeout_while(g, timeout, |s| s.seq == seq).unwrap());
+        self.status()
+    }
+}
+
+fn snapshot(sh: &Shared) -> Status {
+    let mut s = sh.status.lock().unwrap().clone();
+    if s.state != State::Stopped && s.rate > 0 {
+        s.pos_ms = s.base_ms + sh.played.load(Relaxed).saturating_sub(s.start) * 1000 / s.rate as u64;
+    }
+    if s.state == State::Playing {
+        for (i, b) in sh.bars_bits.iter().enumerate() {
+            s.bars[i] = f32::from_bits(b.load(Relaxed));
+        }
+    } else {
+        s.bars = [0.0; 12];
+    }
+    s
+}
+
+struct Track {
+    index: usize,
+    /// The frame count of `played` at which this track starts.
+    start: u64,
+    path: String,
+    tags: Tags,
+    dur_ms: u64,
+    gain_lin: f32,
+}
+
+impl Track {
+    fn new(index: usize, path: &std::path::Path, d: &Decoder, start: u64, gain_lin: f32) -> Self {
+        let dur_ms = d.frames.map_or(0, |f| f * 1000 / d.rate.max(1) as u64);
+        Track {
+            index,
+            start,
+            path: path.to_string_lossy().into_owned(),
+            tags: d.tags.clone(),
+            dur_ms,
+            gain_lin,
+        }
+    }
+}
+
+fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_clipping: bool, preamp_db: f32) -> f32 {
+    let preamp_lin = 10f32.powf(preamp_db.clamp(-18.0, 12.0) / 20.0);
+    let use_album = match rg_mode {
+        ReplayGainMode::Off => return preamp_lin,
+        ReplayGainMode::Auto => album_ctx,
+        ReplayGainMode::Track => false,
+        ReplayGainMode::Album => true,
+    };
+    let t = &d.tags;
+    let (g, peak) = if use_album && t.rg_album.is_some() {
+        (t.rg_album, t.rg_album_peak)
+    } else {
+        (t.rg_track.or(t.rg_album), t.rg_track_peak.or(t.rg_album_peak))
+    };
+    let lin = g.map_or(1.0, |db| 10f32.powf(db / 20.0)) * preamp_lin;
+    if prevent_clipping {
+        peak.filter(|&p| p > 0.0).map_or(lin, |p| lin.min(1.0 / p))
+    } else {
+        lin
+    }
+}
+
+/// Streaming fractional-phase stereo linear resampler used when crossfading between tracks of different sample rates
+/// so the hardware AAudio/cpal output stream never needs to tear down mid-crossfade.
+pub struct StereoResampler {
+    src_rate: u32,
+    dst_rate: u32,
+    pos: f64,
+    prev: [f32; 2],
+    has_prev: bool,
+}
+
+impl StereoResampler {
+    pub fn new(src_rate: u32, dst_rate: u32) -> Self {
+        Self {
+            src_rate: src_rate.max(1),
+            dst_rate: dst_rate.max(1),
+            pos: 0.0,
+            prev: [0.0; 2],
+            has_prev: false,
+        }
+    }
+
+    pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
+        if self.src_rate == self.dst_rate || input.len() < 2 {
+            return input.to_vec();
+        }
+        let in_frames = input.len() / 2;
+        let step = self.src_rate as f64 / self.dst_rate as f64;
+        let est = ((in_frames as f64 / step).ceil() as usize + 2) * 2;
+        let mut out = Vec::with_capacity(est);
+
+        while self.pos < (in_frames - 1) as f64 {
+            if self.pos < 0.0 {
+                let frac = (self.pos + 1.0).clamp(0.0, 1.0) as f32;
+                let (p0, p1) = if self.has_prev {
+                    (self.prev[0], self.prev[1])
+                } else {
+                    (input[0], input[1])
+                };
+                out.push(p0 + (input[0] - p0) * frac);
+                out.push(p1 + (input[1] - p1) * frac);
+            } else {
+                let idx = self.pos as usize;
+                let frac = (self.pos - idx as f64) as f32;
+                let i0 = idx * 2;
+                let i1 = i0 + 2;
+                out.push(input[i0] + (input[i1] - input[i0]) * frac);
+                out.push(input[i0 + 1] + (input[i1 + 1] - input[i0 + 1]) * frac);
+            }
+            self.pos += step;
+        }
+        // Handle exact boundary if `pos` landed inside `[in_frames - 1, in_frames)` and no lookahead yet:
+        // defer interpolation across the boundary into the next chunk using `self.prev`.
+        let last = (in_frames - 1) * 2;
+        self.prev = [input[last], input[last + 1]];
+        self.has_prev = true;
+        self.pos -= in_frames as f64;
+        out
+    }
+}
+
+/// Equal-power cosine cross-track mix: blends the outgoing tail `tail` (`1.0 -> 0.0`) with `incoming` (`0.0 -> 1.0`)
+/// in-place in `tail`, returning any unmixed trailing samples from `incoming` if `incoming.len() > tail.len()`.
+pub fn mix_crossfade_tail<'a>(tail: &mut [f32], incoming: &'a [f32]) -> &'a [f32] {
+    let tail_frames = tail.len() / 2;
+    let in_frames = incoming.len() / 2;
+    let mix_frames = tail_frames.min(in_frames);
+    if mix_frames > 0 {
+        let inv = 1.0 / mix_frames as f32;
+        for k in 0..mix_frames {
+            let phase = (k as f32 + 0.5) * inv * std::f32::consts::FRAC_PI_2;
+            let (w_in, w_out) = phase.sin_cos();
+            let base = k * 2;
+            tail[base] = (tail[base] * w_out + incoming[base] * w_in).clamp(-1.0, 1.0);
+            tail[base + 1] = (tail[base + 1] * w_out + incoming[base + 1] * w_in).clamp(-1.0, 1.0);
+        }
+    }
+    // If incoming was shorter than tail, gently fade the remaining tail frames down to silence.
+    if in_frames < tail_frames {
+        let rem = tail_frames - in_frames;
+        for j in 0..rem {
+            let w = 1.0 - (j as f32 + 0.5) / rem as f32;
+            let base = (in_frames + j) * 2;
+            tail[base] *= w;
+            tail[base + 1] *= w;
+        }
+        &[]
+    } else {
+        &incoming[mix_frames * 2..]
+    }
+}
+
+struct Run {
+    sh: Arc<Shared>,
+    queue: Vec<PathBuf>,
+    queue_seq: u64,
+    state: State,
+    repeat: Repeat,
+    rg_mode: ReplayGainMode,
+    prevent_clipping: bool,
+    preamp_db: f32,
+    gapless: bool,
+    smooth_fade: bool,
+    crossfade_ms: u32,
+    album_gain: bool,
+    cur_gain: f32,
+    fade_in_rem: usize,
+    fade_in_total: usize,
+    out: Option<Out>,
+    dec: Option<Decoder>,
+    resamp: Option<StereoResampler>,
+    /// Lookahead staging tail (up to `crossfade_ms` of stereo output samples) held before `sh.buf` so track EOF
+    /// can mix seamlessly with the incoming track without relying on header duration estimates.
+    hold: VecDeque<f32>,
+    /// The queue index `dec` is decoding (ahead of `index` across a gapless boundary).
+    dec_index: usize,
+    /// The queue index being heard.
+    index: usize,
+    /// Frames pushed into `buf` (in `played`'s count).
+    pushed: u64,
+    /// Tracks decoded behind the current one on the same stream, not yet reached by the output.
+    next: VecDeque<Track>,
+}
+
+impl Run {
+    fn new(sh: Arc<Shared>) -> Self {
+        Run {
+            sh,
+            queue: Vec::new(),
+            queue_seq: 0,
+            state: State::Stopped,
+            repeat: Repeat::Off,
+            rg_mode: ReplayGainMode::Auto,
+            prevent_clipping: true,
+            preamp_db: 0.0,
+            gapless: true,
+            smooth_fade: true,
+            crossfade_ms: 0,
+            album_gain: false,
+            cur_gain: 1.0,
+            fade_in_rem: 0,
+            fade_in_total: 0,
+            out: None,
+            dec: None,
+            resamp: None,
+            hold: VecDeque::new(),
+            dec_index: 0,
+            index: 0,
+            pushed: 0,
+            next: VecDeque::new(),
+        }
+    }
+
+    fn refresh_cur_gain(&mut self) {
+        if let Some(d) = &self.dec {
+            self.cur_gain = compute_gain(d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+        } else {
+            self.cur_gain = 10f32.powf(self.preamp_db.clamp(-18.0, 12.0) / 20.0);
+        }
+    }
+
+    fn sync_settings_status(&self) {
+        let mut s = self.sh.status.lock().unwrap();
+        s.queue_len = self.queue.len();
+        s.queue_seq = self.queue_seq;
+        s.index = self.index;
+        s.repeat = self.repeat;
+        s.replay_gain = self.rg_mode != ReplayGainMode::Off;
+        s.rg_mode = self.rg_mode;
+        s.prevent_clipping = self.prevent_clipping;
+        s.preamp_db = self.preamp_db;
+        s.gapless = self.gapless;
+        s.smooth_fade = self.smooth_fade;
+        s.crossfade_ms = self.crossfade_ms;
+        s.album_gain = self.album_gain;
+        s.applied_gain_db = if self.cur_gain > 0.0 { 20.0 * self.cur_gain.log10() } else { 0.0 };
+        s.seq += 1;
+        self.sh.cv.notify_all();
+    }
+
+    fn sync_queue_mirror(&mut self) {
+        self.queue_seq = self.queue_seq.wrapping_add(1);
+        *self.sh.queue_mirror.lock().unwrap() = self.queue.clone();
+        self.sync_settings_status();
+    }
+
+    fn emit_outcome(&self, manual_skip: bool) {
+        if self.state == State::Stopped {
+            return;
+        }
+        let cur = snapshot(&self.sh);
+        if !cur.path.is_empty() && cur.pos_ms > 0 {
+            self.sh.outcomes.lock().unwrap().push(TrackOutcome {
+                path: cur.path,
+                played_ms: cur.pos_ms,
+                dur_ms: cur.dur_ms,
+                manual_skip,
+            });
+        }
+    }
+
+    fn run(mut self, rx: Receiver<Cmd>) {
+        loop {
+            let c = if self.state == State::Playing {
+                // top the buffer (and any active crossfade lookahead window) up as fast as it drains; once full, look again in 200 ms
+                let wait = if self.dec.is_some() && (self.buffered() < self.ahead() || self.hold.len() < self.xfade_samples()) {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(200)
+                };
+                match rx.recv_timeout(wait) {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(c) => Some(c),
+                    Err(_) => return,
+                }
+            };
+            if let Some(c) = c {
+                self.handle(c);
+            }
+            if self.state == State::Playing {
+                self.pump();
+            }
+        }
+    }
+
+    fn buffered(&self) -> usize {
+        self.sh.buf.lock().unwrap().len()
+    }
+
+    /// About a second of audio, in samples.
+    fn ahead(&self) -> usize {
+        self.out.as_ref().map_or(0, |o| o.rate as usize * 2)
+    }
+
+    /// Number of stereo `f32` samples held in lookahead for cross-track crossfade (`0` when crossfade is Off).
+    fn xfade_samples(&self) -> usize {
+        if self.crossfade_ms == 0 {
+            0
+        } else {
+            self.out
+                .as_ref()
+                .map_or(0, |o| ((o.rate as u64 * self.crossfade_ms as u64) / 1000) as usize * 2)
+        }
+    }
+
+    fn handle(&mut self, c: Cmd) {
+        match c {
+            Cmd::Queue(q, i) => {
+                self.emit_outcome(true);
+                self.queue = q;
+                self.album_gain = false;
+                self.sync_queue_mirror();
+                self.start(i);
+            }
+            Cmd::QueueMode { paths, index, album } => {
+                self.emit_outcome(true);
+                self.queue = paths;
+                self.album_gain = album;
+                self.sync_queue_mirror();
+                self.start(index);
+            }
+            Cmd::JumpTo(i) => {
+                if i < self.queue.len() {
+                    self.emit_outcome(true);
+                    self.start(i);
+                }
+            }
+            Cmd::RemoveAt(i) => {
+                if i < self.queue.len() {
+                    self.queue.remove(i);
+                    self.next.clear();
+                    if self.queue.is_empty() {
+                        self.sync_queue_mirror();
+                        self.stop(String::new());
+                    } else if i < self.index {
+                        self.index -= 1;
+                        self.dec_index = self.dec_index.saturating_sub(1);
+                        self.sync_queue_mirror();
+                    } else if i == self.index {
+                        let next_i = self.index.min(self.queue.len() - 1);
+                        self.sync_queue_mirror();
+                        if self.state != State::Stopped {
+                            self.start(next_i);
+                        }
+                    } else {
+                        self.sync_queue_mirror();
+                    }
+                }
+            }
+            Cmd::Enqueue { path, play_next } => {
+                let was_empty = self.queue.is_empty();
+                if play_next && !was_empty {
+                    let pos = (self.index + 1).min(self.queue.len());
+                    self.queue.insert(pos, path);
+                    self.next.clear();
+                } else {
+                    self.queue.push(path);
+                }
+                self.sync_queue_mirror();
+                if was_empty {
+                    self.start(0);
+                }
+            }
+            Cmd::Reshuffle => {
+                if !self.queue.is_empty() {
+                    if self.queue.len() > 1 {
+                        if self.state != State::Stopped && self.index < self.queue.len() {
+                            self.queue.swap(0, self.index);
+                            crate::shuffle(&mut self.queue[1..]);
+                            self.index = 0;
+                            self.dec_index = 0;
+                            self.next.clear();
+                        } else {
+                            crate::shuffle(&mut self.queue);
+                            self.index = 0;
+                            self.dec_index = 0;
+                        }
+                    }
+                    self.sync_queue_mirror();
+                    if self.state == State::Stopped {
+                        self.start(0);
+                    }
+                }
+            }
+            Cmd::SetRepeat(r) => {
+                self.repeat = r;
+                self.next.clear();
+                self.sync_settings_status();
+            }
+            Cmd::SetReplayGain(on) => {
+                self.rg_mode = if on { ReplayGainMode::Auto } else { ReplayGainMode::Off };
+                self.refresh_cur_gain();
+                self.sync_settings_status();
+            }
+            Cmd::SetReplayGainMode(m) => {
+                self.rg_mode = m;
+                self.refresh_cur_gain();
+                self.sync_settings_status();
+            }
+            Cmd::SetPreventClipping(on) => {
+                self.prevent_clipping = on;
+                self.refresh_cur_gain();
+                self.sync_settings_status();
+            }
+            Cmd::SetPreampDb(db) => {
+                self.preamp_db = db.clamp(-12.0, 6.0);
+                self.refresh_cur_gain();
+                self.sync_settings_status();
+            }
+            Cmd::SetGapless(on) => {
+                self.gapless = on;
+                if !on {
+                    self.next.clear();
+                }
+                self.sync_settings_status();
+            }
+            Cmd::SetSmoothFade(on) => {
+                self.smooth_fade = on;
+                self.sync_settings_status();
+            }
+            Cmd::SetCrossfadeMs(ms) => {
+                self.crossfade_ms = if ms < 500 { 0 } else { ms.min(12_000) };
+                self.sync_settings_status();
+            }
+            Cmd::RestoreSession { paths, index, pos_ms } => {
+                if !paths.is_empty() {
+                    self.queue = paths;
+                    self.album_gain = false;
+                    let idx = index.min(self.queue.len() - 1);
+                    self.index = idx;
+                    self.dec_index = idx;
+                    self.queue_seq = self.queue_seq.wrapping_add(1);
+                    *self.sh.queue_mirror.lock().unwrap() = self.queue.clone();
+                    if let Ok(mut d) = Decoder::open(&self.queue[idx]) {
+                        let clamped_ms = d.frames.map_or(pos_ms, |f| pos_ms.min(f * 1000 / d.rate.max(1) as u64));
+                        let _ = d.seek(clamped_ms);
+                        let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+                        let t = Track::new(idx, &self.queue[idx], &d, self.pushed, gain);
+                        self.cur_gain = t.gain_lin;
+                        self.dec = Some(d);
+                        self.state = State::Stopped;
+                        let mut s = self.sh.status.lock().unwrap();
+                        s.index = idx;
+                        s.queue_len = self.queue.len();
+                        s.queue_seq = self.queue_seq;
+                        s.path = t.path;
+                        s.tags = t.tags;
+                        s.dur_ms = t.dur_ms;
+                        s.base_ms = clamped_ms;
+                        s.pos_ms = clamped_ms;
+                        s.state = State::Stopped;
+                        s.seq += 1;
+                        self.sh.cv.notify_all();
+                    }
+                }
+            }
+            Cmd::Play => match self.state {
+                State::Paused => {
+                    if self.smooth_fade {
+                        let frames = (self.out.as_ref().map_or(48_000, |o| o.rate) as usize) / 60; // ~16 ms ramp
+                        self.fade_in_total = frames.max(64);
+                        self.fade_in_rem = self.fade_in_total;
+                    }
+                    if let Some(o) = &self.out {
+                        let _ = o.play();
+                    }
+                    self.set_state(State::Playing);
+                }
+                State::Stopped if !self.queue.is_empty() => {
+                    let resume_ms = self.sh.status.lock().unwrap().base_ms;
+                    self.start(self.index);
+                    if resume_ms > 0 {
+                        self.seek(resume_ms);
+                    }
+                }
+                _ => {}
+            },
+            Cmd::Pause => self.pause(),
+            Cmd::Stop => {
+                self.emit_outcome(false);
+                self.stop(String::new());
+            }
+            Cmd::Next => {
+                self.emit_outcome(true);
+                let next_i = if self.index + 1 >= self.queue.len() && self.repeat == Repeat::All && !self.queue.is_empty() {
+                    0
+                } else {
+                    self.index + 1
+                };
+                self.start(next_i);
+            }
+            Cmd::Prev => {
+                if snapshot(&self.sh).pos_ms > 3000 {
+                    self.seek(0);
+                } else {
+                    self.emit_outcome(true);
+                    let prev_i = if self.index == 0 && self.repeat == Repeat::All && !self.queue.is_empty() {
+                        self.queue.len() - 1
+                    } else {
+                        self.index.saturating_sub(1)
+                    };
+                    self.start(prev_i);
+                }
+            }
+            Cmd::Seek(ms) => self.seek(ms),
+        }
+    }
+
+    fn next_auto_index(&self, after: usize) -> Option<usize> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        match self.repeat {
+            Repeat::One => Some(after.min(self.queue.len() - 1)),
+            Repeat::All => Some((after + 1) % self.queue.len()),
+            Repeat::Off => (after + 1 < self.queue.len()).then_some(after + 1),
+        }
+    }
+
+    /// Plays queue entry `i`, skipping forward past files that will not open; stops past the end.
+    fn start(&mut self, mut i: usize) {
+        self.dec = None;
+        self.resamp = None;
+        self.hold.clear();
+        self.next.clear();
+        let mut err = String::new();
+        let d = loop {
+            let Some(p) = self.queue.get(i) else {
+                self.index = self.queue.len().saturating_sub(1).min(i);
+                return self.stop(err);
+            };
+            match Decoder::open(p) {
+                Ok(d) => break d,
+                Err(e) => {
+                    log(&e);
+                    err = e;
+                    i += 1;
+                }
+            }
+        };
+        if self.out.as_ref().is_none_or(|o| o.rate != d.rate) {
+            self.out = None;
+            log(&format!("output at {} Hz", d.rate));
+            match open_out(&self.sh, d.rate) {
+                Ok(o) => self.out = Some(o),
+                Err(e) => return self.stop(e),
+            }
+        } else if let Some(o) = &self.out {
+            let _ = o.play();
+        }
+        {
+            let mut b = self.sh.buf.lock().unwrap();
+            b.clear();
+            self.pushed = self.sh.played.load(Relaxed);
+        }
+        if self.smooth_fade {
+            let frames = (d.rate as usize) / 60; // ~16 ms anti-click micro-fade on track start
+            self.fade_in_total = frames.max(64);
+            self.fade_in_rem = self.fade_in_total;
+        } else {
+            self.fade_in_rem = 0;
+        }
+        let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+        let t = Track::new(i, &self.queue[i], &d, self.pushed, gain);
+        self.cur_gain = t.gain_lin;
+        (self.index, self.dec_index, self.dec, self.state) = (i, i, Some(d), State::Playing);
+        self.publish(t, err);
+    }
+
+    fn pump(&mut self) {
+        if self.sh.lost.swap(false, Relaxed)
+            && let Some(rate) = self.out.as_ref().map(|o| o.rate)
+        {
+            // the route changed (Android Auto, Bluetooth, headphones): a new stream on whatever is now the default
+            log("output lost; reopening");
+            self.out = None;
+            match open_out(&self.sh, rate) {
+                Ok(o) => self.out = Some(o),
+                Err(e) => return self.stop(e),
+            }
+        }
+        // the output passed a gapless boundary: the next track is now the one heard
+        let played = self.sh.played.load(Relaxed);
+        while self.next.front().is_some_and(|t| t.start <= played) {
+            self.emit_outcome(false);
+            let t = self.next.pop_front().unwrap();
+            self.index = t.index;
+            self.publish(t, String::new());
+        }
+        let (mut buffered, ahead) = (self.buffered(), self.ahead());
+        let xfade_cap = self.xfade_samples();
+
+        // Drain any lookahead frames older than the crossfade tail window into the live output buffer.
+        if self.hold.len() > xfade_cap && buffered < ahead {
+            let release = ((self.hold.len() - xfade_cap).min(ahead - buffered)) & !1;
+            if release > 0 {
+                self.sh.buf.lock().unwrap().extend(self.hold.drain(..release));
+                self.pushed += (release / 2) as u64;
+                buffered += release;
+            }
+        }
+
+        if self.dec.is_some() {
+            if buffered >= ahead && self.hold.len() >= xfade_cap {
+                return;
+            }
+            match self.decode_next_scaled() {
+                Some(pcm) => {
+                    if xfade_cap == 0 {
+                        self.pushed += (pcm.len() / 2) as u64;
+                        self.sh.buf.lock().unwrap().extend(pcm);
+                    } else {
+                        self.hold.extend(pcm);
+                        if self.hold.len() > xfade_cap && buffered < ahead {
+                            let release = ((self.hold.len() - xfade_cap).min(ahead - buffered)) & !1;
+                            if release > 0 {
+                                self.sh.buf.lock().unwrap().extend(self.hold.drain(..release));
+                                self.pushed += (release / 2) as u64;
+                            }
+                        }
+                    }
+                }
+                None => {
+                    self.dec = None;
+                    self.resamp = None;
+                    if xfade_cap > 0 && !self.hold.is_empty() {
+                        self.crossfade_into_next();
+                    } else {
+                        if !self.hold.is_empty() {
+                            let n = self.hold.len() & !1;
+                            self.sh.buf.lock().unwrap().extend(self.hold.drain(..n));
+                            self.pushed += (n / 2) as u64;
+                            self.hold.clear();
+                        }
+                        if self.gapless {
+                            self.chain();
+                        }
+                    }
+                }
+            }
+        } else if !self.hold.is_empty() && buffered < ahead {
+            let n = (self.hold.len().min(ahead - buffered)) & !1;
+            if n > 0 {
+                self.sh.buf.lock().unwrap().extend(self.hold.drain(..n));
+                self.pushed += (n / 2) as u64;
+            }
+        } else if buffered == 0 && self.hold.is_empty() && self.next.is_empty() {
+            self.emit_outcome(false);
+            if let Some(next_i) = self.next_auto_index(self.dec_index) {
+                self.start(next_i);
+            } else {
+                self.stop(String::new());
+            }
+        }
+    }
+
+    /// Decodes one chunk from `self.dec`, resamples to `out.rate` if needed, and applies ReplayGain + micro-fade.
+    fn decode_next_scaled(&mut self) -> Option<Vec<f32>> {
+        let raw = self.dec.as_mut()?.next()?;
+        let mut pcm = if let Some(rs) = &mut self.resamp {
+            rs.process(&raw)
+        } else {
+            raw
+        };
+        let g = self.cur_gain;
+        if self.fade_in_rem > 0 && self.fade_in_total > 0 {
+            let total = self.fade_in_total as f32;
+            for frame in pcm.as_chunks_mut::<2>().0 {
+                let ramp = if self.fade_in_rem > 0 {
+                    let step = 1.0 - (self.fade_in_rem as f32 / total);
+                    self.fade_in_rem -= 1;
+                    step
+                } else {
+                    1.0
+                };
+                let fg = g * ramp;
+                frame[0] = (frame[0] * fg).clamp(-1.0, 1.0);
+                frame[1] = (frame[1] * fg).clamp(-1.0, 1.0);
+            }
+        } else if (g - 1.0).abs() > 1e-4 {
+            for s in &mut pcm {
+                *s = (*s * g).clamp(-1.0, 1.0);
+            }
+        }
+        Some(pcm)
+    }
+
+    /// Mixes the held outgoing tail (`self.hold`) with the opening seconds of the next playable track using an
+    /// equal-power cosine curve, resampling seamlessly if sample rates differ.
+    fn crossfade_into_next(&mut self) {
+        let Some(out_rate) = self.out.as_ref().map(|o| o.rate) else {
+            self.hold.clear();
+            return;
+        };
+        // Locate the next openable track in the queue (respecting Repeat mode and skipping broken files).
+        let mut probe = self.dec_index;
+        let mut opened: Option<(usize, Decoder)> = None;
+        for _ in 0..self.queue.len().max(1) {
+            let Some(cand) = self.next_auto_index(probe) else {
+                break;
+            };
+            let Some(p) = self.queue.get(cand) else {
+                break;
+            };
+            match Decoder::open(p) {
+                Ok(d) => {
+                    opened = Some((cand, d));
+                    break;
+                }
+                Err(e) => {
+                    log(&e);
+                    if self.repeat == Repeat::One {
+                        break;
+                    }
+                    probe = cand;
+                }
+            }
+        }
+
+        let tail_len = self.hold.len() & !1;
+        let mut tail: Vec<f32> = self.hold.drain(..tail_len).collect();
+        self.hold.clear();
+
+        let Some((next_i, mut next_d)) = opened else {
+            // End of queue (`Repeat::Off`): flush the final track's natural tail untouched.
+            self.pushed += (tail.len() / 2) as u64;
+            self.sh.buf.lock().unwrap().extend(tail);
+            return;
+        };
+
+        let mut next_rs = (next_d.rate != out_rate).then(|| StereoResampler::new(next_d.rate, out_rate));
+        let next_gain = compute_gain(&next_d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+
+        let mut incoming = Vec::with_capacity(tail.len() + 4096);
+        while incoming.len() < tail.len() {
+            let Some(raw) = next_d.next() else { break };
+            let mut chunk = if let Some(rs) = &mut next_rs {
+                rs.process(&raw)
+            } else {
+                raw
+            };
+            if (next_gain - 1.0).abs() > 1e-4 {
+                for s in &mut chunk {
+                    *s = (*s * next_gain).clamp(-1.0, 1.0);
+                }
+            }
+            incoming.extend(chunk);
+        }
+
+        let leftover = mix_crossfade_tail(&mut tail, &incoming).to_vec();
+        let next_start = self.pushed;
+        let t = Track::new(next_i, &self.queue[next_i], &next_d, next_start, next_gain);
+        self.next.push_back(t);
+
+        self.pushed += (tail.len() / 2) as u64;
+        self.sh.buf.lock().unwrap().extend(tail);
+
+        // Put any leftover decoded incoming samples right into `self.hold` for the new track's own stream!
+        if !leftover.is_empty() {
+            self.hold.extend(leftover);
+        }
+        self.cur_gain = next_gain;
+        self.fade_in_rem = 0;
+        self.dec_index = next_i;
+        self.dec = Some(next_d);
+        self.resamp = next_rs;
+    }
+
+    /// The decoder reached the end: when the following track has the same rate, decode it straight on (gapless).
+    /// Otherwise leave it to `pump` once the output has drained.
+    fn chain(&mut self) {
+        let Some(i) = self.next_auto_index(self.dec_index) else { return };
+        let Some(p) = self.queue.get(i) else { return };
+        if let Ok(d) = Decoder::open(p)
+            && self.out.as_ref().is_some_and(|o| o.rate == d.rate)
+        {
+            let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db);
+            let t = Track::new(i, p, &d, self.pushed, gain);
+            self.cur_gain = t.gain_lin;
+            self.next.push_back(t);
+            (self.dec_index, self.dec) = (i, Some(d));
+        }
+    }
+
+    fn seek(&mut self, ms: u64) {
+        if self.queue.is_empty() || self.index >= self.queue.len() {
+            return;
+        }
+        // In-place fast seek when we already hold the active track's decoder (avoids reopening file or flashing 0:00).
+        let can_reuse = self.dec.is_some() && self.dec_index == self.index && self.next.is_empty();
+        if !can_reuse {
+            let Ok(d) = Decoder::open(&self.queue[self.index]) else {
+                return;
+            };
+            if self.out.as_ref().is_none_or(|o| o.rate != d.rate)
+                && self.state != State::Stopped
+            {
+                self.out = None;
+                match open_out(&self.sh, d.rate) {
+                    Ok(o) => self.out = Some(o),
+                    Err(e) => return self.stop(e),
+                }
+            }
+            self.dec_index = self.index;
+            self.dec = Some(d);
+        }
+        self.next.clear();
+        self.hold.clear();
+        if let Some(d) = &mut self.dec
+            && d.seek(ms).is_ok()
+        {
+            self.resamp = self
+                .out
+                .as_ref()
+                .filter(|o| o.rate != d.rate)
+                .map(|o| StereoResampler::new(d.rate, o.rate));
+            let played_now = {
+                let mut b = self.sh.buf.lock().unwrap();
+                b.clear();
+                let p = self.sh.played.load(Relaxed);
+                self.pushed = p;
+                p
+            };
+            if self.smooth_fade {
+                let frames = (d.rate as usize) / 80;
+                self.fade_in_total = frames.max(64);
+                self.fade_in_rem = self.fade_in_total;
+            }
+            let mut s = self.sh.status.lock().unwrap();
+            s.start = played_now;
+            s.base_ms = ms;
+            s.pos_ms = ms;
+            s.seq += 1;
+            self.sh.cv.notify_all();
+        }
+    }
+
+    fn pause(&mut self) {
+        if self.state == State::Playing {
+            if let Some(o) = &self.out {
+                let _ = o.pause();
+            }
+            self.set_state(State::Paused);
+        }
+    }
+
+    /// Releases the output (nothing holds the audio device while stopped); the queue and index stay for Play.
+    fn stop(&mut self, err: String) {
+        log(&format!("stop {err}"));
+        (self.out, self.dec, self.resamp) = (None, None, None);
+        self.hold.clear();
+        self.next.clear();
+        self.sh.buf.lock().unwrap().clear();
+        for b in &self.sh.bars_bits {
+            b.store(0, Relaxed);
+        }
+        self.state = State::Stopped;
+        let mut s = self.sh.status.lock().unwrap();
+        s.state = State::Stopped;
+        s.index = self.index;
+        s.queue_len = self.queue.len();
+        if !err.is_empty() {
+            s.error = err;
+        }
+        s.seq += 1;
+        self.sh.cv.notify_all();
+    }
+
+    fn set_state(&mut self, st: State) {
+        self.state = st;
+        let mut s = self.sh.status.lock().unwrap();
+        s.state = st;
+        s.seq += 1;
+        self.sh.cv.notify_all();
+    }
+
+    fn publish(&self, t: Track, err: String) {
+        log(&format!("track {} {}", t.index, t.path));
+        let mut s = self.sh.status.lock().unwrap();
+        let gain_db = if t.gain_lin > 0.0 { 20.0 * t.gain_lin.log10() } else { 0.0 };
+        (s.index, s.path, s.tags, s.dur_ms, s.start, s.base_ms, s.state) = (t.index, t.path, t.tags, t.dur_ms, t.start, 0, self.state);
+        s.queue_len = self.queue.len();
+        s.queue_seq = self.queue_seq;
+        s.repeat = self.repeat;
+        s.replay_gain = self.rg_mode != ReplayGainMode::Off;
+        s.rg_mode = self.rg_mode;
+        s.prevent_clipping = self.prevent_clipping;
+        s.preamp_db = self.preamp_db;
+        s.gapless = self.gapless;
+        s.smooth_fade = self.smooth_fade;
+        s.crossfade_ms = self.crossfade_ms;
+        s.album_gain = self.album_gain;
+        s.applied_gain_db = gain_db;
+        s.rate = self.out.as_ref().map_or(0, |o| o.rate);
+        if !err.is_empty() {
+            s.error = err;
+        }
+        s.seq += 1;
+        self.sh.cv.notify_all();
+    }
+}
+
+/// The output stream, at the current track's rate.
+struct Out {
+    rate: u32,
+    #[cfg(target_os = "android")]
+    s: ndk::audio::AudioStream,
+    #[cfg(not(target_os = "android"))]
+    s: cpal::Stream,
+}
+
+/// The output's callback: hands it what is buffered, silence for the rest, and updates the 12-band level envelope.
+fn fill(sh: &Shared, o: &mut [f32]) {
+    let n = {
+        // shortcut: a mutex in the audio callback (as in dsd-rst); swap for a lock-free ring if it ever glitches
+        let mut b = sh.buf.lock().unwrap();
+        let n = o.len().min(b.len());
+        for (x, y) in o.iter_mut().zip(b.drain(..n)) {
+            *x = y;
+        }
+        o[n..].fill(0.0);
+        sh.played.fetch_add((n / 2) as u64, Relaxed);
+        n
+    };
+    // Lightweight multi-band envelope estimator outside the buffer lock: splits the callback slice into 12 time/frequency
+    // buckets using zero-crossing + difference-filter energy so bass/mid/treble movement feels lively with zero FFT cost.
+    if n >= 24 {
+        let frames = (n / 2).min(1024);
+        let mut low = 0.0f32;
+        let mut mid = 0.0f32;
+        let mut high = 0.0f32;
+        let mut lp = 0.0f32;
+        let mut prev = 0.0f32;
+        for f in 0..frames {
+            let mono = (o[f * 2] + o[f * 2 + 1]) * 0.5;
+            lp += 0.12 * (mono - lp);
+            let hp = mono - prev;
+            let bp = mono - lp - hp * 0.35;
+            prev = mono;
+            low += lp * lp;
+            mid += bp * bp;
+            high += hp * hp;
+        }
+        let inv = 1.0 / frames as f32;
+        let e_low = (low * inv).sqrt() * 3.4;
+        let e_mid = (mid * inv).sqrt() * 4.2;
+        let e_high = (high * inv).sqrt() * 5.0;
+        let chunk = (frames / 12).max(1);
+        for band in 0..12 {
+            let start = (band * chunk).min(frames - 1) * 2;
+            let end = ((band + 1) * chunk).min(frames) * 2;
+            let mut peak = 0.0f32;
+            for &s in &o[start..end] {
+                peak = peak.max(s.abs());
+            }
+            let spectral = match band {
+                0..=3 => e_low * (1.1 - band as f32 * 0.06),
+                4..=7 => e_mid * (0.95 + (band as f32 - 5.5).abs() * 0.05),
+                _ => e_high * (0.85 + (11 - band) as f32 * 0.06),
+            };
+            let target = ((spectral * 0.65 + peak * 0.75).sqrt()).clamp(0.0, 1.0);
+            let old = f32::from_bits(sh.bars_bits[band].load(Relaxed));
+            let smoothed = if target > old { old * 0.35 + target * 0.65 } else { old * 0.80 + target * 0.20 };
+            sh.bars_bits[band].store(smoothed.to_bits(), Relaxed);
+        }
+    }
+}
+
+/// AAudio directly rather than through cpal, which cannot ask for power-saving mode: that mode puts the stream on
+/// the phone's deep-buffer output (90 ms buffers on the Pixel 9), so the CPU sleeps between refills.
+#[cfg(target_os = "android")]
+fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
+    use ndk::audio::*;
+    let try_open = |perf: AudioPerformanceMode| -> Result<AudioStream, String> {
+        let (s, l) = (sh.clone(), sh.clone());
+        let st = AudioStreamBuilder::new()
+            .map_err(|e| e.to_string())?
+            .direction(AudioDirection::Output)
+            .channel_count(2)
+            .format(AudioFormat::PCM_Float)
+            .sample_rate(rate as i32)
+            .performance_mode(perf)
+            .usage(AudioUsage::Media)
+            .content_type(AudioContentType::Music)
+            .data_callback(Box::new(move |_, data, frames| {
+                fill(&s, unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames.max(0) as usize * 2) });
+                AudioCallbackResult::Continue
+            }))
+            .error_callback(Box::new(move |_, _| l.lost.store(true, Relaxed)))
+            .open_stream()
+            .map_err(|e| e.to_string())?;
+        st.request_start().map_err(|e| e.to_string())?;
+        Ok(st)
+    };
+    let st = match try_open(AudioPerformanceMode::PowerSaving) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&format!("AAudio PowerSaving failed at {rate} Hz ({e}); retrying standard mixer"));
+            try_open(AudioPerformanceMode::None)?
+        }
+    };
+    Ok(Out { rate, s: st })
+}
+
+#[cfg(target_os = "android")]
+impl Out {
+    fn play(&self) -> Result<(), ndk::audio::AudioError> {
+        self.s.request_start()
+    }
+
+    fn pause(&self) -> Result<(), ndk::audio::AudioError> {
+        self.s.request_pause()
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl Out {
+    fn play(&self) -> Result<(), cpal::Error> {
+        cpal::traits::StreamTrait::play(&self.s)
+    }
+
+    fn pause(&self) -> Result<(), cpal::Error> {
+        cpal::traits::StreamTrait::pause(&self.s)
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let d = cpal::default_host().default_output_device().ok_or("no audio output device")?;
+    let cfg = cpal::StreamConfig { channels: 2, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
+    let (s, l) = (sh.clone(), sh.clone());
+    let st = d
+        .build_output_stream(
+            cfg,
+            move |o: &mut [f32], _: &cpal::OutputCallbackInfo| fill(&s, o),
+            move |e: cpal::Error| {
+                // cpal reports underruns as errors; the stream carries on through those
+                if e.kind() != cpal::ErrorKind::Xrun {
+                    l.lost.store(true, Relaxed);
+                }
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    st.play().map_err(|e| e.to_string())?;
+    Ok(Out { rate, s: st })
+}

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Faceted white & subtle glacier-blue crystalline prism launcher icon -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer translucent glacier crystal -->
+    <path
+        android:fillColor="#3888BCF8"
+        android:strokeColor="#70C3E2FF"
+        android:strokeWidth="0.9"
+        android:pathData="M54,24 L76.8,41.4 L76.8,66.6 L54,84 L31.2,66.6 L31.2,41.4 Z" />
+    <!-- Upper-left specular white facet -->
+    <path
+        android:fillColor="#9EF6FCFF"
+        android:pathData="M54,24 L46.8,42.6 L31.2,41.4 Z" />
+    <!-- Upper-right cool ice facet -->
+    <path
+        android:fillColor="#68B4DAFF"
+        android:pathData="M54,24 L76.8,41.4 L64.2,54 L46.8,42.6 Z" />
+    <!-- Lower-right deep glacier facet -->
+    <path
+        android:fillColor="#5472AAEE"
+        android:pathData="M64.2,54 L76.8,41.4 L76.8,66.6 L54,84 L46.8,65.4 Z" />
+    <!-- Lower-left mid frost facet -->
+    <path
+        android:fillColor="#5CD0E8FF"
+        android:pathData="M31.2,41.4 L46.8,42.6 L46.8,65.4 L31.2,66.6 Z" />
+    <!-- Center pure-white illuminated prism core -->
+    <path
+        android:fillColor="#F2FFFFFF"
+        android:pathData="M46.8,42.6 L64.2,54 L46.8,65.4 Z" />
+</vector>

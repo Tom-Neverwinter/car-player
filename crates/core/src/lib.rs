@@ -1,0 +1,110 @@
+//! The player core: everything that is not Android glue, so it builds and tests on the desktop too.
+
+pub mod codecs;
+pub mod decode;
+pub mod encode;
+pub mod engine;
+pub mod library;
+pub mod playlist;
+
+use std::path::{Path, PathBuf};
+
+/// Extensions `decode` plays (Symphonia + pure-Rust Ogg/CAF Opus + DSF/DSDIFF/RF64/BWF/ADPCM/G.711/TTA).
+pub const EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
+    "dff", "tta",
+];
+
+/// Every playable audio file under `root`, sorted by path; hidden folders (`.thumbnails` and the like)
+/// and folders marked with `.nomedia` are skipped.
+pub fn scan(root: &Path) -> Vec<PathBuf> {
+    scan_by_ext(root, EXTENSIONS)
+}
+
+/// Result of a single-pass directory walk: `(path, mtime_secs, size_bytes)` for audio tracks and `(path, mtime_secs)` for playlists.
+pub struct ScannedFiles {
+    pub audio: Vec<(PathBuf, i64, i64)>,
+    pub playlists: Vec<(PathBuf, i64)>,
+}
+
+/// Single-pass directory walk collecting audio files and playlist files in one FUSE sweep without holding any database lock.
+pub fn scan_all(root: &Path) -> ScannedFiles {
+    let mut audio = Vec::new();
+    let mut playlists = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        if d != root && d.join(".nomedia").exists() {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            let p = e.path();
+            if ft.is_dir() {
+                dirs.push(p);
+            } else if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
+                let low = ext.to_ascii_lowercase();
+                let is_aud = EXTENSIONS.contains(&low.as_str());
+                let is_pl = !is_aud && playlist::PLAYLIST_EXTENSIONS.contains(&low.as_str());
+                if is_aud || is_pl {
+                    let Ok(m) = e.metadata() else { continue };
+                    let mtime = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs() as i64);
+                    if is_aud {
+                        audio.push((p, mtime, m.len() as i64));
+                    } else {
+                        playlists.push((p, mtime));
+                    }
+                }
+            }
+        }
+    }
+    audio.sort_by(|a, b| a.0.cmp(&b.0));
+    playlists.sort_by(|a, b| a.0.cmp(&b.0));
+    ScannedFiles { audio, playlists }
+}
+
+fn scan_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        if d != root && d.join(".nomedia").exists() {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(p);
+            } else if p
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| exts.contains(&x.to_ascii_lowercase().as_str()))
+            {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Fisher-Yates with a xorshift seeded from the clock: shuffle needs to be varied, not cryptographic.
+pub fn shuffle<T>(v: &mut [T]) {
+    let mut s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+    for i in (1..v.len()).rev() {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        v.swap(i, (s % (i as u64 + 1)) as usize);
+    }
+}

@@ -1,0 +1,12 @@
+target/
+targets/
+android/out/
+.env
+# not ours to publish: vendor APKs, third-party spec copies
+reference_apks/
+docs/specs/*/files/
+# personal data
+lastfm_export/
+Screenshot_*.png
+docs/specs/pixel9proxl/*
+!docs/specs/pixel9proxl/README.md
