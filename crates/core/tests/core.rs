@@ -1598,3 +1598,33 @@ fn per_song_volume_is_stored_and_loaded() {
     drop(lib);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn loudness_scan_measures_untagged_songs_once() {
+    use player_core::decode::{Decoder, Tags};
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-loud-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    // 3 s of a 1 kHz tone at -23 dBFS: -23 LUFS, so +5 dB to reach -18
+    let a = 10f32.powf(-23.0 / 20.0);
+    let pcm: Vec<f32> = (0..3 * 44_100).flat_map(|i| {
+        let v = a * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 44_100.0).sin();
+        [v, v]
+    }).collect();
+    let song = m.join("tone.flac");
+    encode_pcm(&pcm, 44_100, &Tags { title: "Tone".into(), ..Tags::default() }, &song, EncodeFormat::Flac).unwrap();
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let todo = lib.loudness_todo();
+    assert_eq!(todo.len(), 1);
+    let g = player_core::loudness::gain_if_untagged(Path::new(&todo[0])).expect("measured");
+    assert!((g - 5.0).abs() < 0.2, "{g}");
+    lib.save_scanned_gain(&todo[0], Some(g)).unwrap();
+    assert!(lib.loudness_todo().is_empty(), "once per song");
+    assert_eq!(Decoder::open(&song).unwrap().gain_note.scanned_db, Some(g), "the player uses it");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

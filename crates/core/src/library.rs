@@ -305,6 +305,7 @@ impl Library {
                     pos_ms INTEGER NOT NULL,
                     created INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS lyrics_edit(path TEXT PRIMARY KEY, text TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS loudness_checked(path TEXT PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS saved_queues(name TEXT PRIMARY KEY, paths TEXT NOT NULL, idx INTEGER NOT NULL,
                     pos_ms INTEGER NOT NULL, at INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS scrobbles(
@@ -1759,6 +1760,26 @@ impl Library {
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
+    }
+
+    /// Songs the loudness scan hasn't looked at yet.
+    pub fn loudness_todo(&self) -> Vec<String> {
+        let Ok(mut q) = self.db.prepare("SELECT path FROM tracks WHERE path NOT IN (SELECT path FROM loudness_checked) ORDER BY path") else {
+            return Vec::new();
+        };
+        q.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Records the loudness scan's result for a song: its gain, or `None` (tagged already, or unreadable).
+    pub fn save_scanned_gain(&self, path: &str, db: Option<f32>) -> Result<(), String> {
+        let e = |e: rusqlite::Error| e.to_string();
+        self.db.execute("INSERT OR IGNORE INTO loudness_checked(path) VALUES(?1)", [path]).map_err(e)?;
+        if let Some(db) = db {
+            self.ensure_stats(path)?;
+            self.db.execute("UPDATE stats SET scanned_db = ?2 WHERE path = ?1", params![path, db as f64]).map_err(e)?;
+            crate::decode::GAIN_NOTES.lock().unwrap().entry(PathBuf::from(path)).or_default().scanned_db = Some(db);
+        }
+        Ok(())
     }
 
     /// Sets "volume for this song" in dB (0 = as is), and updates the in-memory notes the player reads.

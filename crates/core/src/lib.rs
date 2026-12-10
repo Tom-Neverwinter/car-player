@@ -6,6 +6,7 @@ pub mod encode;
 pub mod dsp;
 pub mod engine;
 pub mod library;
+pub mod loudness;
 pub mod lyrics;
 pub mod playlist;
 pub mod voice;

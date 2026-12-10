@@ -542,6 +542,30 @@ impl CoreContext {
             .ok();
     }
 
+    /// Measures the loudness of every song without ReplayGain tags, in the background (once per song).
+    pub fn trigger_loudness_scan(self: &Arc<Self>) {
+        if self.scanning.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("loudness".into()).spawn(move || {
+            let mut done = 0;
+            if let Ok(lib) = Library::open(&me.db_path) {
+                let todo = lib.loudness_todo();
+                for (i, p) in todo.iter().enumerate() {
+                    *me.scan_msg.lock().unwrap() = format!("Measuring loudness {}/{}", i + 1, todo.len());
+                    me.repaint();
+                    let g = player_core::loudness::gain_if_untagged(Path::new(p));
+                    done += usize::from(g.is_some());
+                    let _ = lib.save_scanned_gain(p, g);
+                }
+            }
+            *me.scan_msg.lock().unwrap() = format!("Loudness measured for {done} songs without ReplayGain tags");
+            me.scanning.store(false, Ordering::SeqCst);
+            me.notify(format!("Loudness scan done: {done} songs measured"));
+        });
+    }
+
     pub fn trigger_convert(self: &Arc<Self>, src: PathBuf, fmt: EncodeFormat) {
         if self.converting.swap(true, Ordering::SeqCst) {
             return;
@@ -3993,6 +4017,14 @@ impl PlayerApp {
                             new_untagged = Some(db);
                         }
                     });
+                    let busy = self.core.scanning.load(Ordering::Relaxed);
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Measure their loudness"))
+                        .on_hover_text("Decodes each untagged song once (slow; best while charging) and uses its measured gain instead")
+                        .clicked()
+                    {
+                        self.core.trigger_loudness_scan();
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Preamp:").size(13.0).color(p.text_secondary));
