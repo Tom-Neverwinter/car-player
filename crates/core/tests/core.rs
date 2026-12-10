@@ -64,7 +64,7 @@ fn bad_files_are_errors_not_panics() {
 fn scan_finds_audio_only_sorted_and_skips_hidden() {
     let root = std::env::temp_dir().join(format!("player-core-scan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    for f in ["b/2.FLAC", "b/1.mp3", "a.ogg", "notes.txt", ".thumbnails/x.mp3", "c/d/e.m4a"] {
+    for f in ["b/2.FLAC", "b/1.mp3", "a.ogg", "notes.txt", ".thumbnails/x.mp3", "c/d/e.m4a", "Ringtones/r.mp3", "WhatsApp Audio/w.opus", "v.mp4"] {
         let p = root.join(f);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, b"").unwrap();
@@ -117,6 +117,15 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert_eq!(voice.paths[0].to_str().unwrap(), path_c);
     assert_eq!(voice.paths.len(), 3);
     assert!(lib.play_at(&format!("voice{SEP}{SEP}{SEP}{SEP}{SEP}{SEP}no such song"), jul_15_2026).unwrap().is_none());
+
+    // Queue length for the queue header: three 1 s fixtures
+    let all_paths: Vec<std::path::PathBuf> = lib.tracks("all").unwrap().into_iter().map(|t| t.0.into()).collect();
+    assert!((2900..3300).contains(&lib.total_ms(&all_paths)), "{}", lib.total_ms(&all_paths));
+    // Hide short tracks: the 1 s fixtures vanish from lists at a 30 s minimum, and come back
+    lib.set_setting("min_track_secs", "30").unwrap();
+    assert!(lib.tracks("all").unwrap().is_empty());
+    lib.set_setting("min_track_secs", "0").unwrap();
+    assert_eq!(lib.tracks("all").unwrap().len(), 3);
 
     // Search lists matching artists and albums before the tracks
     let hits = lib.children(&format!("search{SEP}fixture")).unwrap();
@@ -261,6 +270,25 @@ fn engine_manual_skip_blends_into_the_next_track() {
     e.send(Cmd::Stop);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(e.status().state, State::Stopped);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_sleep_timer_end_of_track_stops_there() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac")], 0));
+    e.send(Cmd::StopAfterCurrent(true));
+    let mut seq = 0;
+    let s = loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled");
+        seq = s.seq;
+        assert_eq!(s.index, 0, "never moves on to the next track");
+        if s.state == State::Stopped && s.dur_ms > 0 {
+            break s;
+        }
+    };
+    assert!(!s.stop_after_current, "used up by the stop");
 }
 
 /// 0.5 s silence, 0.5 s tone, 0.5 s silence: with skip silence on only the tone plays.

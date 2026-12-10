@@ -113,6 +113,8 @@ pub struct Status {
     pub preamp_db: f32,
     pub gapless: bool,
     pub skip_silence: bool,
+    /// Sleep timer "end of track": stop when the current track ends.
+    pub stop_after_current: bool,
     pub smooth_fade: bool,
     /// Cross-track crossfade duration in milliseconds (`0` = Off, `500 ..= 12_000` = active overlap).
     pub crossfade_ms: u32,
@@ -155,6 +157,8 @@ pub enum Cmd {
     SetGapless(bool),
     /// Drop silence at the start and end of tracks.
     SetSkipSilence(bool),
+    /// Stop when the current track ends (sleep timer); cleared by the stop.
+    StopAfterCurrent(bool),
     SetSmoothFade(bool),
     SetCrossfadeMs(u32),
     /// Load a saved queue and position without auto-starting audio playback (`Paused` / ready state).
@@ -198,6 +202,7 @@ impl Default for Shared {
                 preamp_db: 0.0,
                 gapless: true,
                 skip_silence: false,
+                stop_after_current: false,
                 smooth_fade: true,
                 ..Status::default()
             }),
@@ -433,6 +438,7 @@ struct Run {
     preamp_db: f32,
     gapless: bool,
     skip_silence: bool,
+    stop_after_current: bool,
     /// The decoder is still at its track's opening (skip-silence trims it).
     lead_trim: bool,
     /// Silent audio held back until sound resumes; dropped at the end of a track (skip silence).
@@ -478,6 +484,7 @@ impl Run {
             preamp_db: 0.0,
             gapless: true,
             skip_silence: false,
+            stop_after_current: false,
             lead_trim: false,
             quiet: Vec::new(),
             smooth_fade: true,
@@ -518,6 +525,7 @@ impl Run {
         s.preamp_db = self.preamp_db;
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
+        s.stop_after_current = self.stop_after_current;
         s.smooth_fade = self.smooth_fade;
         s.crossfade_ms = self.crossfade_ms;
         s.album_gain = self.album_gain;
@@ -712,6 +720,10 @@ impl Run {
                 self.refresh_cur_gain();
                 self.sync_settings_status();
             }
+            Cmd::StopAfterCurrent(on) => {
+                self.stop_after_current = on;
+                self.sync_settings_status();
+            }
             Cmd::SetSkipSilence(on) => {
                 self.skip_silence = on;
                 self.sync_settings_status();
@@ -823,7 +835,7 @@ impl Run {
     }
 
     fn next_auto_index(&self, after: usize) -> Option<usize> {
-        if self.queue.is_empty() {
+        if self.queue.is_empty() || self.stop_after_current {
             return None;
         }
         match self.repeat {
@@ -1280,6 +1292,7 @@ impl Run {
     fn stop(&mut self, err: String) {
         log(&format!("stop {err}"));
         self.resume_at = None;
+        self.stop_after_current = false; // the sleep timer's "end of track" is used up
         (self.out, self.dec, self.resamp) = (None, None, None);
         self.hold.clear();
         self.next.clear();
@@ -1290,6 +1303,7 @@ impl Run {
         self.state = State::Stopped;
         let mut s = self.sh.status.lock().unwrap();
         s.state = State::Stopped;
+        s.stop_after_current = false;
         s.index = self.index;
         s.queue_len = self.queue.len();
         if !err.is_empty() {
@@ -1321,6 +1335,7 @@ impl Run {
         s.preamp_db = self.preamp_db;
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
+        s.stop_after_current = self.stop_after_current;
         s.smooth_fade = self.smooth_fade;
         s.crossfade_ms = self.crossfade_ms;
         s.album_gain = self.album_gain;

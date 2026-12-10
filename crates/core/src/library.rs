@@ -386,6 +386,14 @@ impl Library {
         out
     }
 
+    /// The summed length of these files (ones not in the library count as 0).
+    pub fn total_ms(&self, paths: &[PathBuf]) -> u64 {
+        let Ok(mut q) = self.db.prepare("SELECT path, dur_ms FROM tracks") else { return 0 };
+        let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) else { return 0 };
+        let dur: HashMap<String, i64> = rows.flatten().collect();
+        paths.iter().filter_map(|p| dur.get(p.to_string_lossy().as_ref())).map(|&d| d.max(0) as u64).sum()
+    }
+
     pub fn skip_cooldown_hours(&self) -> i64 {
         self.get_setting("skip_cooldown_hours")
             .and_then(|s| s.parse::<i64>().ok())
@@ -1027,6 +1035,9 @@ impl Library {
             }
             _ => return Ok(Vec::new()),
         };
+        // "Hide short tracks" (jingles, intros, voice memos)
+        let min_ms = self.get_setting("min_track_secs").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).max(0) * 1000;
+        let filter = if min_ms > 0 { format!("({filter}) AND t.dur_ms >= {min_ms}") } else { filter };
         let sql = format!("SELECT t.path, t.title, t.artist FROM tracks t LEFT JOIN stats s ON s.path = t.path WHERE {filter} ORDER BY {order}");
         let mut q = self.db.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = q.query_map(rusqlite::params_from_iter(args.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(|e| e.to_string())?;

@@ -49,6 +49,9 @@ pub struct CoreContext {
     pub ui_can_back: AtomicBool,
     pub back_pending: AtomicBool,
     ui_ctx: Mutex<Option<egui::Context>>,
+    /// Sleep timer: when to pause; a newer timer bumps the generation so older ones do nothing.
+    sleep_at: Mutex<Option<Instant>>,
+    sleep_gen: AtomicU64,
     on_play_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -124,6 +127,8 @@ impl CoreContext {
             ui_can_back: AtomicBool::new(false),
             back_pending: AtomicBool::new(false),
             ui_ctx: Mutex::new(None),
+            sleep_at: Mutex::new(None),
+            sleep_gen: AtomicU64::new(0),
             on_play_hook: Mutex::new(None),
         });
 
@@ -172,6 +177,29 @@ impl CoreContext {
             let _ = lib.set_setting("last_track_path", &st.path);
             let _ = lib.set_setting("last_pos_ms", &st.pos_ms.to_string());
         }
+    }
+
+    /// Pauses playback after `d` (None cancels). Replaces any running timer.
+    pub fn set_sleep_timer(self: &Arc<Self>, d: Option<Duration>) {
+        let generation = self.sleep_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.sleep_at.lock().unwrap() = d.map(|d| Instant::now() + d);
+        if let Some(d) = d {
+            let me = Arc::clone(self);
+            std::thread::Builder::new()
+                .name("sleep-timer".into())
+                .spawn(move || {
+                    std::thread::sleep(d);
+                    if me.sleep_gen.load(Ordering::SeqCst) == generation {
+                        *me.sleep_at.lock().unwrap() = None;
+                        me.engine.send(Cmd::Pause);
+                    }
+                })
+                .ok();
+        }
+    }
+
+    pub fn sleep_remaining(&self) -> Option<Duration> {
+        self.sleep_at.lock().unwrap().map(|t| t.saturating_duration_since(Instant::now()))
     }
 
     fn queue_file(&self) -> PathBuf {
@@ -536,6 +564,7 @@ pub struct PlayerApp {
     // Queue cache
     cached_queue_seq: u64,
     cached_queue_rows: Vec<(PathBuf, String, String)>,
+    cached_queue_ms: u64,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -657,6 +686,7 @@ impl PlayerApp {
             cached_summary: (0, 0, 0, 0, 0),
             cached_queue_seq: u64::MAX,
             cached_queue_rows: Vec::new(),
+            cached_queue_ms: 0,
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -935,6 +965,7 @@ impl PlayerApp {
         if status.queue_seq != self.cached_queue_seq {
             self.cached_queue_seq = status.queue_seq;
             let paths = self.core.engine.queue();
+            self.cached_queue_ms = self.ensure_lib().map_or(0, |l| l.total_ms(&paths));
             let titles_map = self.ensure_lib().map(|l| l.all_titles_map()).unwrap_or_default();
             let mut rows = Vec::with_capacity(paths.len());
             for p in paths {
@@ -2165,7 +2196,9 @@ impl PlayerApp {
                 RichText::new(if status.queue_len == 0 {
                     "Empty".to_string()
                 } else {
-                    format!("{} / {}", status.index + 1, status.queue_len)
+                    let min = self.cached_queue_ms / 60_000;
+                    let total = if min >= 60 { format!("{} h {} min", min / 60, min % 60) } else { format!("{min} min") };
+                    format!("{} / {} · {total}", status.index + 1, status.queue_len)
                 })
                 .size(13.5)
                 .color(p.text_secondary),
@@ -2482,6 +2515,33 @@ impl PlayerApp {
 
             settings_section(ui, &p, card_cr, "Audio & Playback", |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Sleep timer:").size(13.0).color(p.text_secondary));
+                    let left = self.core.sleep_remaining();
+                    let end_of_track = status.stop_after_current;
+                    if ui.selectable_label(left.is_none() && !end_of_track, "Off").clicked() {
+                        self.core.set_sleep_timer(None);
+                        self.core.engine.send(Cmd::StopAfterCurrent(false));
+                    }
+                    for min in [15u64, 30, 45, 60] {
+                        if ui.button(format!("{min}m")).clicked() {
+                            self.core.engine.send(Cmd::StopAfterCurrent(false));
+                            self.core.set_sleep_timer(Some(Duration::from_secs(min * 60)));
+                        }
+                    }
+                    if ui.selectable_label(end_of_track, "End of track").clicked() {
+                        self.core.set_sleep_timer(None);
+                        self.core.engine.send(Cmd::StopAfterCurrent(true));
+                    }
+                    if let Some(left) = left {
+                        if ui.button("+5m").clicked() {
+                            self.core.set_sleep_timer(Some(left + Duration::from_secs(300)));
+                        }
+                        let s = left.as_secs();
+                        ui.label(RichText::new(format!("{}:{:02} left", s / 60, s % 60)).size(13.0).color(p.primary));
+                        ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Crossfade:").size(13.0).color(p.text_secondary));
                     for &(ms, lbl) in &[
                         (0u32, "Off"),
@@ -2782,6 +2842,16 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Hide tracks shorter than:").size(13.0).color(p.text_secondary));
+                    let cur = self.ensure_lib().and_then(|l| l.get_setting("min_track_secs")).unwrap_or_default();
+                    for (secs, lbl) in [("0", "Off"), ("30", "30 s"), ("60", "1 min"), ("90", "90 s")] {
+                        if ui.selectable_label(cur == secs || (cur.is_empty() && secs == "0"), lbl).clicked() {
+                            self.save_setting("min_track_secs", secs);
+                            self.core.bump_rev(); // lists reload
+                        }
+                    }
+                });
                 ui.add_space(4.0);
                 ui.add_sized([ui.available_width(), 30.0], TextEdit::singleline(&mut self.music_dir_edit));
                 ui.add_space(6.0);

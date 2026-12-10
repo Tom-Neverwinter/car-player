@@ -23,6 +23,12 @@ pub fn scan(root: &Path) -> Vec<PathBuf> {
     scan_by_ext(root, EXTENSIONS)
 }
 
+/// Phone sound folders that aren't music, when the music folder is set to the whole storage.
+fn is_system_sound_dir(d: &Path) -> bool {
+    const SKIP: &[&str] = &["ringtones", "notifications", "alarms", "recordings", "call", "whatsapp audio", "whatsapp voice notes"];
+    d.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP.contains(&n.to_lowercase().as_str()))
+}
+
 /// Result of a single-pass directory walk: `(path, mtime_secs, size_bytes)` for audio tracks and `(path, mtime_secs)` for playlists.
 pub struct ScannedFiles {
     pub audio: Vec<(PathBuf, i64, i64)>,
@@ -35,7 +41,7 @@ pub fn scan_all(root: &Path) -> ScannedFiles {
     let mut playlists = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        if d != root && d.join(".nomedia").exists() {
+        if d != root && (d.join(".nomedia").exists() || is_system_sound_dir(&d)) {
             continue;
         }
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -76,7 +82,7 @@ fn scan_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        if d != root && d.join(".nomedia").exists() {
+        if d != root && (d.join(".nomedia").exists() || is_system_sound_dir(&d)) {
             continue;
         }
         let Ok(rd) = std::fs::read_dir(&d) else { continue };

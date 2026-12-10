@@ -91,8 +91,8 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Library database** with tags (fixes the 15 s scan at every start)
 - [ ] **Choose music folders** to scan *(PA, BP)*
 - [ ] **Folder blacklist** and **track blacklist** *(BP)*
-- [ ] **Skip hidden, `.nomedia`, ringtone and WhatsApp folders** *(BP)*
-- [ ] **Hide short tracks** (under N seconds) *(BP)*
+- [x] ✅ **Skip hidden, `.nomedia`, ringtone and WhatsApp folders** *(BP)*
+- [x] ✅ **Hide short tracks** (under N seconds) *(BP)*
 - [ ] **Auto-rescan** when files change, when charging, on SD card mount *(PA, BP, Plan)*
 - [x] ✅ **Full rescan / reload tags** by hand *(PA, BP)*
 - [x] ✅ **Remove deleted files automatically** *(BP)*
@@ -208,7 +208,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **"Now playing" broadcast** for other apps (e.g. Tasker) *(PA, BP)*
 
 ## 14. Tools and housekeeping
-- [ ] **Sleep timer**: minutes, "finish the current track", +5 min *(BP)*
+- [x] ✅ **Sleep timer**: minutes, "finish the current track", +5 min *(BP)*
 - [ ] **Backup/restore settings, playlists and stats** (automatic) *(PA, BP)*
 - [ ] **Delete a track or folder** from the app *(PA, BP)*
 - [ ] **Share a track** *(BP)*
