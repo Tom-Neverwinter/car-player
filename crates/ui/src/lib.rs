@@ -247,6 +247,9 @@ impl CoreContext {
             let new_track = st.path != path;
             (path, state, saved_at) = (st.path.clone(), st.state, Instant::now());
             let Ok(lib) = self.open_lib() else { continue };
+            if new_track && !self.car_profile_active.load(Ordering::Relaxed) {
+                self.apply_eq_for(&lib, &st.path);
+            }
             // saved start and end markers: begin past the intro, hand the outro point to the engine
             if new_track {
                 let (start, end) = lib.markers(&st.path);
@@ -453,6 +456,25 @@ impl CoreContext {
         self.notify(msg);
     }
 
+    /// Switches to the song's (or folder's) EQ preset, or back to your own EQ when it has none.
+    fn apply_eq_for(&self, lib: &Library, path: &str) {
+        let want = lib.eq_settings_for(path);
+        if self.engine.eq() != want {
+            self.engine.set_eq(want);
+        }
+    }
+
+    /// The sound moved to another output ("bt", "wired", "speaker"): re-picks the EQ if that output has a preset.
+    pub fn set_output(&self, kind: &str) {
+        *player_core::library::OUTPUT.lock().unwrap() = kind.to_string();
+        let path = self.engine.status().path;
+        if !path.is_empty() && !self.car_profile_active.load(Ordering::Relaxed)
+            && let Ok(lib) = self.open_lib()
+        {
+            self.apply_eq_for(&lib, &path);
+        }
+    }
+
     /// Android's car mode (Android Auto) came on or off: the car profile, if enabled, swaps in the road EQ, compression
     /// and driving mode, and puts the usual sound back after.
     pub fn set_car_mode(&self, on: bool) {
@@ -465,7 +487,7 @@ impl CoreContext {
             self.engine.set_eq(player_core::dsp::ROAD_EQ);
             self.engine.set_compress(true);
         } else {
-            self.engine.set_eq(player_core::dsp::EqSettings::parse(&setting("eq")));
+            self.engine.set_eq(lib.eq_settings_for(&self.engine.status().path));
             self.engine.set_compress(setting("compress") == "1");
         }
         self.repaint();
@@ -1683,6 +1705,28 @@ impl PlayerApp {
             }
             return;
         }
+        if let Some((key, name)) = node_id.strip_prefix("eqfor\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
+            let path = self.core.engine.status().path;
+            let in_car = self.core.car_profile_active.load(Ordering::Relaxed);
+            if let Some(lib) = self.ensure_lib()
+                && lib.set_eq_for(key, (!name.is_empty()).then_some(name)).is_ok()
+            {
+                let want = (!path.is_empty() && !in_car).then(|| lib.eq_settings_for(&path));
+                if let Some(want) = want {
+                    self.core.engine.set_eq(want);
+                }
+                self.cur_stats_rev = self.cur_stats_rev.wrapping_add(1); // reload the menu's links
+                let whose = match key.split_once(':') {
+                    Some(("song", _)) => "this song".to_string(),
+                    Some(("folder", _)) => "this folder".to_string(),
+                    Some((_, kind)) => player_core::library::output_label(kind).to_lowercase().replacen("on ", "", 1),
+                    None => String::new(),
+                };
+                let msg = if name.is_empty() { format!("{whose} uses your usual EQ") } else { format!("EQ for {whose}: {name}") };
+                self.show_toast(msg, None);
+            }
+            return;
+        }
         if let Some((speed, path)) = node_id.strip_prefix("speed\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
             let speed: f32 = speed.parse().unwrap_or(0.0);
             if let Some(lib) = self.ensure_lib()
@@ -1866,6 +1910,31 @@ impl PlayerApp {
                             }
                         }
                     });
+                });
+                ui.menu_button("EQ for this song or folder", |ui| {
+                    let (cur, names) = (&links.eq_for, &links.eq_presets);
+                    let folder = Path::new(path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                    let device = player_core::library::OUTPUT.lock().unwrap().clone();
+                    let mut rows = vec![("This song", format!("song:{path}")), ("This folder", format!("folder:{folder}"))];
+                    if !device.is_empty() {
+                        rows.push((player_core::library::output_label(&device), format!("device:{device}")));
+                    }
+                    for (label, key) in rows {
+                        ui.label(RichText::new(label).strong());
+                        ui.horizontal_wrapped(|ui| {
+                            let mine = cur.as_ref().filter(|c| c.0 == key).map(|c| c.1.as_str());
+                            if ui.selectable_label(mine.is_none(), "Usual").clicked() {
+                                *jump_out = Some((format!("eqfor\u{1f}{key}\u{1f}"), String::new()));
+                                ui.close();
+                            }
+                            for n in names {
+                                if ui.selectable_label(mine == Some(n.as_str()), n).clicked() {
+                                    *jump_out = Some((format!("eqfor\u{1f}{key}\u{1f}{n}"), String::new()));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                 });
                 ui.menu_button("Speed for this song", |ui| {
                     let notes = player_core::decode::GAIN_NOTES.lock().unwrap().get(Path::new(path)).copied().unwrap_or_default();

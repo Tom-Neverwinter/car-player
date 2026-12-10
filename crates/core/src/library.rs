@@ -190,6 +190,10 @@ pub struct TrackLinks {
     pub add_to: Vec<(String, String)>,
     /// The song's star rating, 0 = none.
     pub stars: u8,
+    /// The EQ preset picked for this song or its folder: (key, preset name).
+    pub eq_for: Option<(String, String)>,
+    /// Every EQ preset name (built-in, then yours), for picking one.
+    pub eq_presets: Vec<String>,
 }
 
 impl TrackLinks {
@@ -201,6 +205,19 @@ impl TrackLinks {
 
 /// The car profile is on (Android Auto): driving mode applies whatever its own setting says.
 pub static IN_CAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where the sound goes now ("bt", "wired" or "speaker"; empty if not known), for per-device EQ presets.
+pub static OUTPUT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// "On Bluetooth" etc. for an [`OUTPUT`] kind.
+pub fn output_label(kind: &str) -> &'static str {
+    match kind {
+        "bt" => "On Bluetooth",
+        "wired" => "On wired headphones",
+        "speaker" => "On the phone speaker",
+        _ => "On this output",
+    }
+}
 
 pub struct Library {
     db: Connection,
@@ -1180,6 +1197,12 @@ impl Library {
                 .chain([(format!("newpl{SEP}{path}"), "New playlist…".into())])
                 .collect(),
             stars: self.stars(path),
+            eq_for: self.eq_for(path),
+            eq_presets: crate::dsp::PRESETS
+                .iter()
+                .map(|p| p.0.to_string())
+                .chain(crate::dsp::parse_presets(&self.get_setting("eq_presets").unwrap_or_default()).into_iter().map(|p| p.0))
+                .collect(),
         })
     }
 
@@ -1861,6 +1884,40 @@ impl Library {
         self.db.execute("UPDATE stats SET speed = ?2 WHERE path = ?1", params![path, speed as f64]).map_err(|e| e.to_string())?;
         crate::decode::GAIN_NOTES.lock().unwrap().entry(PathBuf::from(path)).or_default().speed = speed;
         Ok(())
+    }
+
+    /// The EQ preset picked for this song, else its folder, else the output in use: `(key, preset name)`, from the
+    /// "eq_for" setting (one `song:<path>`, `folder:<dir>` or `device:<kind>`, a tab, and the preset's name per line).
+    pub fn eq_for(&self, path: &str) -> Option<(String, String)> {
+        let map = self.get_setting("eq_for").unwrap_or_default();
+        let folder = Path::new(path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let find = |key: &str| map.lines().find_map(|l| l.split_once('\t').filter(|(k, _)| *k == key).map(|(_, v)| (key.to_string(), v.to_string())));
+        let device = OUTPUT.lock().unwrap().clone();
+        find(&format!("song:{path}"))
+            .or_else(|| find(&format!("folder:{folder}")))
+            .or_else(|| (!device.is_empty()).then(|| find(&format!("device:{device}"))).flatten())
+    }
+
+    /// Picks (or with `None` clears) the EQ preset for a key ("song:<path>" or "folder:<dir>").
+    pub fn set_eq_for(&self, key: &str, preset: Option<&str>) -> Result<(), String> {
+        let map = self.get_setting("eq_for").unwrap_or_default();
+        let mut lines: Vec<&str> = map.lines().filter(|l| l.split_once('\t').is_none_or(|(k, _)| k != key)).collect();
+        let new = preset.map(|p| format!("{key}\t{p}"));
+        lines.extend(new.as_deref());
+        self.set_setting("eq_for", &lines.join("\n"))
+    }
+
+    /// The EQ for a song: its (or its folder's) preset's bands on top of your own EQ, or your own EQ.
+    pub fn eq_settings_for(&self, path: &str) -> crate::dsp::EqSettings {
+        let mine = crate::dsp::EqSettings::parse(&self.get_setting("eq").unwrap_or_default());
+        let gains = self.eq_for(path).and_then(|(_, name)| {
+            let user = crate::dsp::parse_presets(&self.get_setting("eq_presets").unwrap_or_default());
+            user.into_iter().find(|p| p.0 == name).map(|p| p.1).or_else(|| crate::dsp::PRESETS.iter().find(|p| p.0 == name).map(|p| p.1))
+        });
+        match gains {
+            Some(gains) => crate::dsp::EqSettings { on: true, gains, ..mine },
+            None => mine,
+        }
     }
 
     /// Every song with stars: path and stars.

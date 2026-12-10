@@ -355,6 +355,10 @@ impl Engine {
         self.sh.dsp.lock().unwrap().reverb()
     }
 
+    pub fn eq(&self) -> crate::dsp::EqSettings {
+        self.sh.dsp.lock().unwrap().settings()
+    }
+
     /// Compression for noisy places; takes effect at once.
     pub fn set_compress(&self, on: bool) {
         self.sh.dsp.lock().unwrap().set_compress(on);

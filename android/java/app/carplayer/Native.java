@@ -61,6 +61,9 @@ final class Native {
     /** Android's car mode (Android Auto) on or off, for the car profile. */
     static native void setCarMode(boolean on);
 
+    /** Where the sound goes now: "bt", "wired" or "speaker" (for per-device EQ presets). */
+    static native void setOutput(String kind);
+
     /** A text file the user picked: kind says what for ("peq": an AutoEQ ParametricEQ.txt). */
     static native void textPicked(String kind, String name, String text);
 

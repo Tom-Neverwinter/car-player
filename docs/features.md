@@ -66,7 +66,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Balance (left/right)** *(BP "Sound balance")*
 - [x] ✅ **Amplifier / preamp** *(BP)*
 - [x] ✅ **EQ presets**: save, rename, import/export *(PA, BP)*
-- [ ] **Per-folder / per-album / per-device presets** (e.g. one for the car, one for headphones) *(PA "Folder Presets")*
+- [x] ✅ **Per-folder / per-album / per-device presets** (e.g. one for the car, one for headphones) *(PA "Folder Presets")*
 - [x] ✅ **EQ spectrum display** *(PA)*
 - [x] ✅ **Loudness scan** (EBU R128) to make ReplayGain values for untagged files *(Plan)*
 - [x] ✅ **Mono downmix** (one earbud) *(New)*
@@ -261,7 +261,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI — enhanced LRC done; TTML and SYLT not yet
 - [ ] **Waveform seekbar** *(Research)* · UI
 - [x] ✅ **Crossfeed** for headphones *(Research)*
-- [ ] **Per-track volume/speed/EQ offsets** *(Research)* — volume and speed done; EQ not yet
+- [x] ✅ **Per-track volume/speed/EQ offsets** *(Research)*
 - [x] ✅ **Repeat a track N times**, sleep timer by track count *(Research)*
 - [x] ✅ **Pause at zero volume** *(Research)*
 - [x] ✅ **Duplicate track detection** *(Research)*

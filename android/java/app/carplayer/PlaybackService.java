@@ -91,7 +91,13 @@ public class PlaybackService extends MediaBrowserService {
     private long btWatchFrom;
     private final android.media.AudioDeviceCallback btAudio = new android.media.AudioDeviceCallback() {
         @Override
+        public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) {
+            reportOutput();
+        }
+
+        @Override
         public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) {
+            reportOutput();
             if (SystemClock.elapsedRealtime() < btWatchFrom) return; // the initial report of what's connected now
             for (android.media.AudioDeviceInfo d : added) {
                 if (d.isSink() && (d.getType() == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
@@ -105,6 +111,22 @@ public class PlaybackService extends MediaBrowserService {
             }
         }
     };
+
+    /** Tells the app where the sound goes now (media follows Bluetooth, then wired/USB headphones, then the speaker). */
+    private void reportOutput() {
+        String kind = "speaker";
+        for (android.media.AudioDeviceInfo d : audio.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+            int t = d.getType();
+            if (t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                    || t == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+                kind = "bt";
+                break;
+            }
+            if (t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    || t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) kind = "wired";
+        }
+        Native.setOutput(kind);
+    }
 
     /** Car mode (Android Auto connected) on and off, for the car profile. */
     private final BroadcastReceiver carMode = new BroadcastReceiver() {

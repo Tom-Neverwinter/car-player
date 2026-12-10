@@ -1810,3 +1810,32 @@ fn engine_song_with_its_own_speed_plays_at_it() {
     GAIN_NOTES.lock().unwrap().remove(&song);
     let _ = std::fs::remove_file(&song);
 }
+
+#[test]
+fn eq_preset_for_a_song_beats_its_folders_and_falls_back_to_yours() {
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-eqfor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.set_setting("eq", "0;1,1,1,1,1,1,1,1,1,1;2.0;0.0").unwrap();
+    lib.set_setting("eq_presets", &player_core::dsp::format_presets(&[("Mine".into(), [3.0; 10])])).unwrap();
+    let (a, b) = ("/m/live/a.flac", "/m/live/b.flac");
+    assert_eq!(lib.eq_for(a), None);
+    assert!(!lib.eq_settings_for(a).on, "your own EQ (off) when nothing is picked");
+    lib.set_eq_for("folder:/m/live", Some("Bass")).unwrap();
+    lib.set_eq_for(&format!("song:{b}"), Some("Mine")).unwrap();
+    assert_eq!(lib.eq_for(a).unwrap().1, "Bass");
+    assert_eq!(lib.eq_for(b).unwrap().1, "Mine");
+    let eq = lib.eq_settings_for(b);
+    assert_eq!((eq.on, eq.gains, eq.bass), (true, [3.0; 10], 2.0), "the preset's bands, your bass");
+    lib.set_eq_for(&format!("song:{b}"), None).unwrap();
+    assert_eq!(lib.eq_for(b).unwrap().1, "Bass", "back to the folder's");
+    lib.set_eq_for("device:wired", Some("Treble")).unwrap();
+    *player_core::library::OUTPUT.lock().unwrap() = "wired".into();
+    assert_eq!(lib.eq_for("/m/other/c.flac").unwrap().1, "Treble", "the output's when the song and folder have none");
+    assert_eq!(lib.eq_for(a).unwrap().1, "Bass", "a folder's beats the output's");
+    player_core::library::OUTPUT.lock().unwrap().clear();
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
