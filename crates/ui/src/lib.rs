@@ -1084,6 +1084,12 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
+                    id: "inbox".into(),
+                    title: "Inbox".into(),
+                    subtitle: "Added in the last 60 days, not played yet".into(),
+                    playable: false,
+                },
+                Item {
                     id: "duplicates".into(),
                     title: "Duplicates".into(),
                     subtitle: "Same title and artist, same length".into(),
@@ -2563,7 +2569,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "bookmarks" | "duplicates" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "shuffle_albums" | "recent" | "recent_albums" | "played" | "most" | "most_month" | "never" | "years" | "composers" | "bookmarks" | "duplicates" | "inbox" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {

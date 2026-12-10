@@ -1402,6 +1402,12 @@ impl Library {
                 "t.path".into(),
                 vec![rest.into()],
             ),
+            // songs added in the last 60 days that haven't been played yet; playing one files it away
+            "inbox" => (
+                format!("t.mtime >= {} AND COALESCE(s.plays, 0) = 0 AND COALESCE(s.started, 0) = 0", now - 60 * 86_400),
+                "t.mtime DESC, t.album, t.path".into(),
+                vec![],
+            ),
             // newly added songs show even while they're cooling down after a skip
             "recent" => (season_only, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
             "shuffle" => (active_rotation, format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![]),

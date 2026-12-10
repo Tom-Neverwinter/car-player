@@ -265,7 +265,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Repeat a track N times**, sleep timer by track count *(Research)*
 - [ ] **Pause at zero volume** *(Research)*
 - [x] ✅ **Duplicate track detection** *(Research)*
-- [ ] **Inbox for newly added files** (MusicBee style) *(Research)*
+- [x] ✅ **Inbox for newly added files** (MusicBee style) *(Research)*
 - [ ] **Typo-tolerant search and search inside lyrics** *(Research)*
 - [ ] **Embedded chapters** (M4B/MP3 CHAP) *(Research)*
 - [ ] **Yearly listening recap** *(Research)* · UI

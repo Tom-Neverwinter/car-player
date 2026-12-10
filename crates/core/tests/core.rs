@@ -230,6 +230,12 @@ fn playlists_create_edit_rename_delete() {
     }
     let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
     lib.update(&m).unwrap();
+    // inbox: new songs until played
+    let inbox = |lib: &Library| lib.tracks("inbox").unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(inbox(&lib).len(), 3);
+    lib.record_outcome(&songs[0].to_string_lossy(), 2000, 2000, false).unwrap();
+    assert!(!inbox(&lib).contains(&"One".to_string()), "played: filed away");
+    assert_eq!(inbox(&lib).len(), 2);
     let titles = |lib: &Library, pl: &std::path::Path| {
         lib.children(&format!("playlist\u{1f}{}", pl.display())).unwrap().into_iter().map(|i| i.title).collect::<Vec<_>>()
     };
