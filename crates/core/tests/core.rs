@@ -548,6 +548,45 @@ fn engine_restores_the_previous_queue() {
 
 #[test]
 #[ignore = "needs an audio output device; run with --ignored"]
+fn engine_repeat_n_times_then_moves_on() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac")], 0));
+    e.send(Cmd::RepeatTimes(1));
+    let t0 = std::time::Instant::now();
+    let mut seq = 0;
+    let at_b = loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled");
+        seq = s.seq;
+        if s.index == 1 {
+            break t0.elapsed();
+        }
+    };
+    assert!(at_b > Duration::from_millis(1800), "song A played twice before B: {at_b:?}");
+    assert_eq!(e.status().repeat_left, 0);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_ab_loop_keeps_playing_between_a_and_b() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac")], 0)); // 1 s: it would end well inside the wait below
+    let mut seq = 0;
+    while e.wait(seq, Duration::from_secs(5)).state != State::Playing {
+        seq = e.status().seq;
+    }
+    e.send(Cmd::SetAbLoop(Some((200, 600))));
+    std::thread::sleep(Duration::from_millis(1500));
+    let s = e.status();
+    assert_eq!(s.state, State::Playing, "still looping");
+    assert!((150..700).contains(&s.pos_ms), "inside the loop: {}", s.pos_ms);
+    e.send(Cmd::SetAbLoop(None));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(e.status().state, State::Stopped, "loop off: plays to the end");
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
 fn engine_sleep_timer_end_of_track_stops_there() {
     let e = Engine::new();
     e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac")], 0));

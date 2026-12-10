@@ -630,6 +630,8 @@ pub struct PlayerApp {
     /// List orders ("title" is the default): songs and albums.
     sort_songs: String,
     sort_albums: String,
+    /// A–B loop: A picked, waiting for B (ms).
+    ab_a: Option<u64>,
 
     // Current track metadata, group links & non-blocking async cover art
     cur_stats_path: String,
@@ -765,6 +767,7 @@ impl PlayerApp {
             eq_name: String::new(),
             sort_songs: cfg.get("sort_songs").cloned().unwrap_or_else(|| "title".into()),
             sort_albums: cfg.get("sort_albums").cloned().unwrap_or_else(|| "title".into()),
+            ab_a: None,
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -1868,10 +1871,49 @@ impl PlayerApp {
                     Repeat::All => (Icon::Repeat, ice),
                     Repeat::One => (Icon::RepeatOne, p.primary),
                 };
-                if icon_button(ui, rep_ic, 42.0, Color32::TRANSPARENT, rep_col, 21.0)
-                    .on_hover_text(format!("Repeat: {}", status.repeat.label()))
-                    .clicked()
-                {
+                let rep_col = if status.repeat_left > 0 || status.ab_loop.is_some() { ice } else { rep_col };
+                let rep_resp = icon_button(ui, rep_ic, 42.0, Color32::TRANSPARENT, rep_col, 21.0)
+                    .on_hover_text(format!("Repeat: {} (long-press for more)", status.repeat.label()));
+                // long-press: repeat this song N more times, and the A–B loop
+                rep_resp.context_menu(|ui| {
+                    ui.label(RichText::new("Play this song again").size(12.5).color(p.text_muted));
+                    ui.horizontal(|ui| {
+                        for n in [1u32, 2, 3, 5] {
+                            if ui.selectable_label(status.repeat_left == n, format!("{n}×")).clicked() {
+                                self.core.engine.send(Cmd::RepeatTimes(n));
+                                ui.close();
+                            }
+                        }
+                        if status.repeat_left > 0 && ui.button("Cancel").clicked() {
+                            self.core.engine.send(Cmd::RepeatTimes(0));
+                            ui.close();
+                        }
+                    });
+                    ui.separator();
+                    let fmt = |ms: u64| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
+                    if let Some((a, b)) = status.ab_loop {
+                        ui.label(RichText::new(format!("Looping {} – {}", fmt(a), fmt(b))).size(12.5).color(ice));
+                        if ui.button("End A–B loop").clicked() {
+                            self.core.engine.send(Cmd::SetAbLoop(None));
+                            self.ab_a = None;
+                            ui.close();
+                        }
+                    } else if let Some(a) = self.ab_a {
+                        if ui.button(format!("Set B here (A is {})", fmt(a))).clicked() {
+                            self.core.engine.send(Cmd::SetAbLoop(Some((a, status.pos_ms))));
+                            self.ab_a = None;
+                            ui.close();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.ab_a = None;
+                            ui.close();
+                        }
+                    } else if status.dur_ms > 0 && ui.button("Set A–B loop: A here").clicked() {
+                        self.ab_a = Some(status.pos_ms);
+                        ui.close();
+                    }
+                });
+                if rep_resp.clicked() {
                     let next_r = status.repeat.cycle();
                     self.core.engine.send(Cmd::SetRepeat(next_r));
                     let s = match next_r {
@@ -1882,6 +1924,16 @@ impl PlayerApp {
                     self.save_setting("repeat", s);
                 }
             });
+            let fmt = |ms: u64| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
+            let note = match (status.ab_loop, self.ab_a, status.repeat_left) {
+                (Some((a, b)), _, _) => Some(format!("A–B loop {} – {}", fmt(a), fmt(b))),
+                (None, Some(a), _) => Some(format!("A set at {}: long-press repeat to set B", fmt(a))),
+                (None, None, n) if n > 0 => Some(format!("This song plays {n} more time{}", if n == 1 { "" } else { "s" })),
+                _ => None,
+            };
+            if let Some(note) = note {
+                ui.vertical_centered(|ui| ui.label(RichText::new(note).size(12.0).color(ice)));
+            }
 
             ui.add_space(14.0);
 

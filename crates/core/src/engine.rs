@@ -119,6 +119,10 @@ pub struct Status {
     pub queue_ended: u64,
     /// A queue replaced by a new one can be brought back (RestorePrevious).
     pub has_previous: bool,
+    /// Times the current song will still play again before the queue moves on.
+    pub repeat_left: u32,
+    /// A–B loop on the current song, ms.
+    pub ab_loop: Option<(u64, u64)>,
     pub gapless: bool,
     pub skip_silence: bool,
     /// Sleep timer "end of track": stop when the current track ends.
@@ -150,6 +154,10 @@ pub enum Cmd {
     JumpTo(usize),
     /// Remove an item from the existing queue.
     RemoveAt(usize),
+    /// Play the current song this many more times, then carry on (0 cancels). Any skip cancels it.
+    RepeatTimes(u32),
+    /// Loop the current song between A and B (ms); None ends the loop. A track change ends it too.
+    SetAbLoop(Option<(u64, u64)>),
     /// Swap back to the queue the last Queue/QueueMode replaced, at the song and place it was left.
     RestorePrevious,
     /// Move a queue entry (drag to reorder); what's playing keeps playing.
@@ -226,6 +234,8 @@ impl Default for Shared {
                 gap_ms: 0,
                 queue_ended: 0,
                 has_previous: false,
+                repeat_left: 0,
+                ab_loop: None,
                 gapless: true,
                 skip_silence: false,
                 stop_after_current: false,
@@ -483,6 +493,9 @@ struct Run {
     gap_ms: u32,
     /// The queue before the last replace: paths, index, position, album gain.
     previous: Option<(Vec<PathBuf>, usize, u64, bool)>,
+    repeat_left: u32,
+    /// A–B loop: the song it was set on, A and B in ms.
+    ab: Option<(String, u64, u64)>,
     gapless: bool,
     skip_silence: bool,
     stop_after_current: bool,
@@ -532,6 +545,8 @@ impl Run {
             untagged_db: 0.0,
             gap_ms: 0,
             previous: None,
+            repeat_left: 0,
+            ab: None,
             gapless: true,
             skip_silence: false,
             stop_after_current: false,
@@ -576,6 +591,8 @@ impl Run {
         s.untagged_db = self.untagged_db;
         s.gap_ms = self.gap_ms;
         s.has_previous = self.previous.is_some();
+        s.repeat_left = self.repeat_left;
+        s.ab_loop = self.ab.as_ref().map(|a| (a.1, a.2));
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;
@@ -628,6 +645,7 @@ impl Run {
                 } else {
                     Duration::from_millis(200)
                 };
+                let wait = self.check_ab().map_or(wait, |until_b| wait.min(until_b));
                 match rx.recv_timeout(wait) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -669,6 +687,9 @@ impl Run {
     }
 
     fn handle(&mut self, c: Cmd) {
+        if matches!(c, Cmd::Queue(..) | Cmd::QueueMode { .. } | Cmd::JumpTo(_) | Cmd::Next | Cmd::Prev | Cmd::Stop | Cmd::RestorePrevious) {
+            self.repeat_left = 0; // a skip or a new queue ends "repeat this song N times"
+        }
         match c {
             Cmd::Queue(q, i) => {
                 self.emit_outcome(true);
@@ -688,6 +709,17 @@ impl Run {
                 self.album_gain = album;
                 self.sync_queue_mirror();
                 self.start_with(index, tail);
+            }
+            Cmd::RepeatTimes(n) => {
+                // shortcut: asked in the last second or so, the gapless chain has already queued the next song, so the
+                // repeats start after it; re-chaining would need the buffered audio unpicked
+                self.repeat_left = n;
+                self.sync_settings_status();
+            }
+            Cmd::SetAbLoop(ab) => {
+                let path = snapshot(&self.sh).path;
+                self.ab = ab.filter(|(a, b)| b > a && !path.is_empty()).map(|(a, b)| (path, a, b));
+                self.sync_settings_status();
             }
             Cmd::RestorePrevious => {
                 if let Some((paths, index, pos, album)) = self.previous.take() {
@@ -961,11 +993,41 @@ impl Run {
         if self.queue.is_empty() || self.stop_after_current {
             return None;
         }
+        if self.repeat_left > 0 {
+            return Some(after.min(self.queue.len() - 1));
+        }
         match self.repeat {
             Repeat::One => Some(after.min(self.queue.len() - 1)),
             Repeat::All => Some((after + 1) % self.queue.len()),
             Repeat::Off => (after + 1 < self.queue.len()).then_some(after + 1),
         }
+    }
+
+    /// The engine committed to `i` as the next song: if that's a "repeat N times" replay, one is used up.
+    fn used_repeat(&mut self, i: usize) {
+        if self.repeat_left > 0 && i == self.dec_index {
+            self.repeat_left -= 1;
+            self.sync_settings_status();
+        }
+    }
+
+    /// Loops A–B: seeks back to A once playback reaches B. Returns how long until B, for the loop's wait.
+    fn check_ab(&mut self) -> Option<Duration> {
+        let (path, a, b) = self.ab.clone()?;
+        let s = snapshot(&self.sh);
+        if s.path != path {
+            self.ab = None; // another song now: the loop was for the last one
+            self.sync_settings_status();
+            return None;
+        }
+        if s.state != State::Playing {
+            return None;
+        }
+        if s.pos_ms + 5 >= b {
+            self.seek(a);
+            return Some(Duration::from_millis(b - a));
+        }
+        Some(Duration::from_millis(b - s.pos_ms))
     }
 
     /// Plays queue entry `i`, skipping forward past files that will not open; stops past the end.
@@ -1178,6 +1240,7 @@ impl Run {
         } else if buffered == 0 && self.hold.is_empty() && self.next.is_empty() {
             self.emit_outcome(false);
             if let Some(next_i) = self.next_auto_index(self.dec_index) {
+                self.used_repeat(next_i);
                 self.start(next_i);
             } else {
                 let ran_out = !self.stop_after_current;
@@ -1278,6 +1341,7 @@ impl Run {
             };
             match Decoder::open(p) {
                 Ok(d) => {
+                    self.used_repeat(cand);
                     opened = Some((cand, d));
                     break;
                 }
@@ -1352,6 +1416,7 @@ impl Run {
             let t = Track::new(i, p, &d, self.pushed, gain);
             self.cur_gain = t.gain_lin;
             self.next.push_back(t);
+            self.used_repeat(i);
             (self.dec_index, self.dec, self.lead_trim) = (i, Some(d), true);
         }
     }
@@ -1471,6 +1536,8 @@ impl Run {
         s.untagged_db = self.untagged_db;
         s.gap_ms = self.gap_ms;
         s.has_previous = self.previous.is_some();
+        s.repeat_left = self.repeat_left;
+        s.ab_loop = self.ab.as_ref().map(|a| (a.1, a.2));
         s.gapless = self.gapless;
         s.skip_silence = self.skip_silence;
         s.stop_after_current = self.stop_after_current;
