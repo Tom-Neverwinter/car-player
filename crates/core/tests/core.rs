@@ -275,6 +275,14 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert!(lib.play_at(&format!("mix{SEP}/not/in/library.mp3"), jul_15_2026).unwrap().is_none());
     assert!(lib.links_for_path(&path_c).unwrap().mix.unwrap().0.starts_with("mix"));
 
+    // Start and end markers
+    assert_eq!(lib.markers(&path_c), (0, 0));
+    lib.set_markers(&path_c, 1500, 0).unwrap();
+    lib.set_markers(&path_c, 1500, 90_000).unwrap();
+    assert_eq!(lib.markers(&path_c), (1500, 90_000));
+    lib.set_markers(&path_c, 0, 0).unwrap();
+    assert_eq!(lib.markers(&path_c), (0, 0));
+
     // Per-track resume positions
     assert_eq!(lib.resume_pos(&path_c), None);
     lib.set_resume_pos(&path_c, Some(1_234_000)).unwrap();
@@ -587,6 +595,28 @@ fn engine_sleep_timer_after_two_songs() {
     }
     assert_eq!(seen, [0, 1], "stopped after two songs");
     assert_eq!(e.status().stop_after_songs, 0);
+}
+
+#[test]
+#[ignore = "needs an audio output device; run with --ignored"]
+fn engine_end_marker_moves_on_early() {
+    let e = Engine::new();
+    e.send(Cmd::Queue(vec![fx("a-44k.flac"), fx("b-44k.flac")], 0));
+    let mut seq = 0;
+    while e.wait(seq, Duration::from_secs(5)).state != State::Playing {
+        seq = e.status().seq;
+    }
+    let t0 = std::time::Instant::now();
+    e.send(Cmd::SetEndMark(Some(400)));
+    let at_b = loop {
+        let s = e.wait(seq, Duration::from_secs(5));
+        assert!(s.seq != seq, "engine stalled");
+        seq = s.seq;
+        if s.index == 1 {
+            break t0.elapsed();
+        }
+    };
+    assert!(at_b < Duration::from_millis(800), "B started at the 400 ms marker, not A's 1 s end: {at_b:?}");
 }
 
 #[test]

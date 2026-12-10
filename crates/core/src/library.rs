@@ -249,6 +249,10 @@ impl Library {
                     at INTEGER NOT NULL,
                     ms INTEGER NOT NULL);
                  CREATE INDEX IF NOT EXISTS plays_log_at ON plays_log(at);
+                 CREATE TABLE IF NOT EXISTS markers(
+                    path TEXT PRIMARY KEY,
+                    start_ms INTEGER NOT NULL,
+                    end_ms INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS resume(
                     path TEXT PRIMARY KEY,
                     pos_ms INTEGER NOT NULL);",
@@ -413,6 +417,24 @@ impl Library {
             }
         }
         out
+    }
+
+    /// A song's saved start and end markers, ms (0 = none for that end).
+    pub fn markers(&self, path: &str) -> (u64, u64) {
+        self.db
+            .query_row("SELECT start_ms, end_ms FROM markers WHERE path = ?1", [path], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .map_or((0, 0), |(a, b)| (a.max(0) as u64, b.max(0) as u64))
+    }
+
+    /// Saves a song's start and end markers; (0, 0) removes them.
+    pub fn set_markers(&self, path: &str, start_ms: u64, end_ms: u64) -> Result<(), String> {
+        if start_ms == 0 && end_ms == 0 {
+            self.db.execute("DELETE FROM markers WHERE path = ?1", [path])
+        } else {
+            self.db.execute("INSERT OR REPLACE INTO markers(path, start_ms, end_ms) VALUES(?1, ?2, ?3)", params![path, start_ms as i64, end_ms as i64])
+        }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
     /// Where a long track (audiobook, mix) was left, if it was.

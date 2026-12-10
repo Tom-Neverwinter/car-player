@@ -160,6 +160,8 @@ pub enum Cmd {
     RepeatTimes(u32),
     /// Loop the current song between A and B (ms); None ends the loop. A track change ends it too.
     SetAbLoop(Option<(u64, u64)>),
+    /// The current song's end marker (ms): it ends there as if the file did. For this song only.
+    SetEndMark(Option<u64>),
     /// Swap back to the queue the last Queue/QueueMode replaced, at the song and place it was left.
     RestorePrevious,
     /// Move a queue entry (drag to reorder); what's playing keeps playing.
@@ -502,6 +504,8 @@ struct Run {
     stop_after_songs: u32,
     /// A–B loop: the song it was set on, A and B in ms.
     ab: Option<(String, u64, u64)>,
+    /// A song's saved end marker: the song it's for, and where it ends, ms.
+    end_mark: Option<(String, u64)>,
     gapless: bool,
     skip_silence: bool,
     stop_after_current: bool,
@@ -554,6 +558,7 @@ impl Run {
             repeat_left: 0,
             stop_after_songs: 0,
             ab: None,
+            end_mark: None,
             gapless: true,
             skip_silence: false,
             stop_after_current: false,
@@ -723,6 +728,10 @@ impl Run {
                 // repeats start after it; re-chaining would need the buffered audio unpicked
                 self.repeat_left = n;
                 self.sync_settings_status();
+            }
+            Cmd::SetEndMark(at) => {
+                let path = snapshot(&self.sh).path;
+                self.end_mark = at.filter(|_| !path.is_empty()).map(|at| (path, at));
             }
             Cmd::SetAbLoop(ab) => {
                 let path = snapshot(&self.sh).path;
@@ -1036,7 +1045,8 @@ impl Run {
 
     /// Loops A–B: seeks back to A once playback reaches B. Returns how long until B, for the loop's wait.
     fn check_ab(&mut self) -> Option<Duration> {
-        let (path, a, b) = self.ab.clone()?;
+        let until_end = self.check_end_mark();
+        let Some((path, a, b)) = self.ab.clone() else { return until_end };
         let s = snapshot(&self.sh);
         if s.path != path {
             self.ab = None; // another song now: the loop was for the last one
@@ -1051,6 +1061,33 @@ impl Run {
             return Some(Duration::from_millis(b - a));
         }
         Some(Duration::from_millis(b - s.pos_ms))
+    }
+
+    /// A song with an end marker moves on there, counted as played. Returns how long until the marker.
+    fn check_end_mark(&mut self) -> Option<Duration> {
+        let (path, at) = self.end_mark.clone()?;
+        let s = snapshot(&self.sh);
+        if s.path != path {
+            self.end_mark = None;
+            return None;
+        }
+        if s.state != State::Playing || self.ab.is_some() {
+            return None; // an A–B loop inside the song wins
+        }
+        if s.pos_ms + 5 < at {
+            return Some(Duration::from_millis(at - s.pos_ms));
+        }
+        self.end_mark = None;
+        self.emit_outcome(false);
+        match self.next_auto_index(self.index) {
+            Some(n) => {
+                self.used_repeat(n);
+                self.skip_to(n);
+                self.song_started();
+            }
+            None => self.stop(String::new()),
+        }
+        None
     }
 
     /// Plays queue entry `i`, skipping forward past files that will not open; stops past the end.

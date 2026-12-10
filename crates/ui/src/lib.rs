@@ -192,6 +192,16 @@ impl CoreContext {
             let new_track = st.path != path;
             (path, state, saved_at) = (st.path.clone(), st.state, Instant::now());
             let Ok(lib) = self.open_lib() else { continue };
+            // saved start and end markers: begin past the intro, hand the outro point to the engine
+            if new_track {
+                let (start, end) = lib.markers(&st.path);
+                if start > 0 && st.pos_ms < 3_000 {
+                    self.engine.send(Cmd::Seek(start));
+                }
+                if end > start {
+                    self.engine.send(Cmd::SetEndMark(Some(end)));
+                }
+            }
             // per-track resume for long tracks: pick up where it was left, forget it once (nearly) finished.
             // shortcut: saved every 10 s while playing, so a skip away loses up to 10 s; save on skip if that matters
             const LONG_MS: u64 = 20 * 60_000;
@@ -1910,6 +1920,31 @@ impl PlayerApp {
                         }
                     } else if status.dur_ms > 0 && ui.button("Set A–B loop: A here").clicked() {
                         self.ab_a = Some(status.pos_ms);
+                        ui.close();
+                    }
+                    // markers saved with the song: it always starts and ends here
+                    ui.separator();
+                    let (start, end) = self.ensure_lib().map_or((0, 0), |l| l.markers(&status.path));
+                    if start > 0 || end > 0 {
+                        let e = if end > 0 { fmt(end) } else { "the end".into() };
+                        ui.label(RichText::new(format!("This song plays {} – {e}", fmt(start))).size(12.5).color(ice));
+                    }
+                    let mut marks: Option<(u64, u64)> = None;
+                    if ui.button("Always start this song here").clicked() {
+                        let pos = status.pos_ms;
+                        marks = Some((pos, if end > pos { end } else { 0 }));
+                    }
+                    if status.pos_ms > start && ui.button("Always end this song here").clicked() {
+                        marks = Some((start, status.pos_ms));
+                    }
+                    if (start > 0 || end > 0) && ui.button("Clear start/end markers").clicked() {
+                        marks = Some((0, 0));
+                    }
+                    if let Some((a, b)) = marks {
+                        if let Some(lib) = self.ensure_lib() {
+                            let _ = lib.set_markers(&status.path, a, b);
+                        }
+                        self.core.engine.send(Cmd::SetEndMark((b > 0).then_some(b)));
                         ui.close();
                     }
                 });
