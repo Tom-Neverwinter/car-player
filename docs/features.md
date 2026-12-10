@@ -34,7 +34,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Audio focus**: pause for calls and navigation, resume afterwards ✅ *(PA, BP)*
 - [x] **Pause when headphones or Bluetooth disconnect** ✅ *(PA)*
 - [ ] **Gapless across a sample-rate change** (one 44.1 kHz and one 48 kHz track) *(PA "Prefer No Gap")*
-- [ ] **Crossfade**: length, style, and a separate short crossfade for manual skips *(PA, BP)*
+- [x] ✅ **Crossfade**: length, style, and a separate short crossfade for manual skips *(PA, BP)*
 - [x] ✅ **Fade on play/pause/stop** and on seek, with lengths *(PA, BP)*
 - [x] ✅ **Silence between tracks** (adjustable) *(PA)*
 - [x] ✅ **Resume position**: remember the queue and position after a restart *(PA, BP)*

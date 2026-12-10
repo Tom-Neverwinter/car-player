@@ -1313,6 +1313,14 @@ fn crossfade_mixer_and_streaming_resampler_are_smooth() {
     assert!(tail[1000].abs() < 0.01, "mid {}", tail[1000]);
     assert!(tail[1998] < -0.59, "end {}", tail[1998]);
 
+    // 1b. "Out, then in": silent in the middle, the old song gone by half-way
+    player_core::engine::CROSSFADE_STYLE.store(2, std::sync::atomic::Ordering::Relaxed);
+    let mut tail = vec![0.6f32; 2000];
+    mix_crossfade_tail(&mut tail, &[0.6f32; 2000]);
+    player_core::engine::CROSSFADE_STYLE.store(0, std::sync::atomic::Ordering::Relaxed);
+    assert!(tail[1000].abs() < 0.01, "dip mid {}", tail[1000]);
+    assert!((tail[500] - 0.3).abs() < 0.01 && (tail[1500] - 0.3).abs() < 0.01, "{} {}", tail[500], tail[1500]);
+
     // 2. Multi-chunk 44.1 kHz -> 48 kHz streaming stereo resampling preserves frame count & continuity
     let mut rs = StereoResampler::new(44_100, 48_000);
     let mut total_out_frames = 0usize;

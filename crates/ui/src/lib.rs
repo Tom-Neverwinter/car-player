@@ -149,6 +149,9 @@ impl CoreContext {
         if let Some(ms) = settings.get("pause_fade_ms").and_then(|s| s.parse::<u32>().ok()) {
             engine.send(Cmd::SetPauseFadeMs(ms));
         }
+        if let Some(style) = settings.get("crossfade_style").and_then(|s| s.parse::<u8>().ok()) {
+            player_core::engine::CROSSFADE_STYLE.store(style.min(2), Ordering::Relaxed);
+        }
         if let Some(xfade) = settings.get("crossfade_ms").and_then(|s| s.parse::<u32>().ok()) {
             engine.send(Cmd::SetCrossfadeMs(xfade));
         }
@@ -4370,6 +4373,18 @@ impl PlayerApp {
                         }
                     }
                 });
+                if status.crossfade_ms >= 500 {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Crossfade style:").size(13.0).color(p.text_secondary));
+                        let cur = player_core::engine::CROSSFADE_STYLE.load(Ordering::Relaxed);
+                        for (i, lbl) in player_core::engine::CROSSFADE_STYLES.iter().enumerate() {
+                            if ui.selectable_label(cur as usize == i, *lbl).clicked() {
+                                player_core::engine::CROSSFADE_STYLE.store(i as u8, Ordering::Relaxed);
+                                self.save_setting("crossfade_style", &i.to_string());
+                            }
+                        }
+                    });
+                }
                 let mut xfade_s = if status.crossfade_ms < 500 {
                     0.0f32
                 } else {

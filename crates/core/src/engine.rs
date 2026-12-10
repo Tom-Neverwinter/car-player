@@ -513,7 +513,21 @@ impl StereoResampler {
     }
 }
 
-/// Equal-power cosine cross-track mix: blends the outgoing tail `tail` (`1.0 -> 0.0`) with `incoming` (`0.0 -> 1.0`)
+/// Crossfade curve: 0 equal power (steady loudness), 1 linear (a slight dip in the middle), 2 dip (the old song
+/// fades out over the first half, then the new one fades in).
+pub static CROSSFADE_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub const CROSSFADE_STYLES: [&str; 3] = ["Smooth", "Linear", "Out, then in"];
+
+/// (incoming, outgoing) weights at `t` (0..1) through a crossfade.
+fn crossfade_weights(t: f32) -> (f32, f32) {
+    match CROSSFADE_STYLE.load(Relaxed) {
+        1 => (t, 1.0 - t),
+        2 => ((t * 2.0 - 1.0).clamp(0.0, 1.0), (1.0 - t * 2.0).clamp(0.0, 1.0)),
+        _ => (t * std::f32::consts::FRAC_PI_2).sin_cos(),
+    }
+}
+
+/// Cross-track mix through the [`CROSSFADE_STYLE`] curve: blends the outgoing tail `tail` (`1.0 -> 0.0`) with `incoming` (`0.0 -> 1.0`)
 /// in-place in `tail`, returning any unmixed trailing samples from `incoming` if `incoming.len() > tail.len()`.
 pub fn mix_crossfade_tail<'a>(tail: &mut [f32], incoming: &'a [f32]) -> &'a [f32] {
     let tail_frames = tail.len() / 2;
@@ -522,8 +536,7 @@ pub fn mix_crossfade_tail<'a>(tail: &mut [f32], incoming: &'a [f32]) -> &'a [f32
     if mix_frames > 0 {
         let inv = 1.0 / mix_frames as f32;
         for k in 0..mix_frames {
-            let phase = (k as f32 + 0.5) * inv * std::f32::consts::FRAC_PI_2;
-            let (w_in, w_out) = phase.sin_cos();
+            let (w_in, w_out) = crossfade_weights((k as f32 + 0.5) * inv);
             let base = k * 2;
             tail[base] = (tail[base] * w_out + incoming[base] * w_in).clamp(-1.0, 1.0);
             tail[base + 1] = (tail[base + 1] * w_out + incoming[base + 1] * w_in).clamp(-1.0, 1.0);
