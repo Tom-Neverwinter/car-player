@@ -2045,3 +2045,40 @@ fn cue_sheet_album_shows_and_plays_as_its_tracks() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn lastfm_outbox_queues_counted_plays_and_loves() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-lfm-outbox-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let mk = |n: &str, secs: usize| {
+        let pcm: Vec<f32> = (0..secs * 8_000).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+        let tags = Tags { title: n.into(), artist: "Band".into(), album: "LP".into(), ..Tags::default() };
+        encode_pcm(&pcm, 8_000, &tags, &m.join(format!("{n}.flac")), EncodeFormat::Flac).unwrap();
+    };
+    mk("long", 40);
+    mk("jingle", 10);
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let p = |n: &str| m.join(format!("{n}.flac")).to_string_lossy().into_owned();
+    lib.record_outcome_at(&p("long"), 40_000, 40_000, false, 1_000_000).unwrap();
+    assert!(lib.lastfm_outbox(10).is_empty(), "off until switched on");
+    lib.set_setting("lastfm_scrobble", "1").unwrap();
+    lib.set_setting("lastfm_love", "1").unwrap();
+    lib.record_outcome_at(&p("long"), 40_000, 40_000, false, 2_000_000).unwrap();
+    lib.record_outcome_at(&p("jingle"), 10_000, 10_000, false, 2_000_100).unwrap();
+    lib.queue_love(&p("long"), true).unwrap();
+    lib.queue_love(&p("long"), false).unwrap(); // unlove is off
+    let out = lib.lastfm_outbox(10);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!((out[0].kind.as_str(), out[0].artist.as_str(), out[0].title.as_str(), out[0].at, out[0].dur_s), ("scrobble", "Band", "long", 2_000_000 - 40, 40));
+    assert_eq!(out[1].kind, "love");
+    lib.lastfm_sent(&[out[0].id]).unwrap();
+    assert_eq!(lib.lastfm_outbox(10).len(), 1);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

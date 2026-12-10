@@ -418,6 +418,8 @@ impl Library {
                  CREATE TABLE IF NOT EXISTS lyrics_edit(path TEXT PRIMARY KEY, text TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS loudness_checked(path TEXT PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS art_override(folder TEXT PRIMARY KEY, image TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS lastfm_outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, artist TEXT NOT NULL,
+                    title TEXT NOT NULL, album TEXT NOT NULL, at INTEGER NOT NULL, dur INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS saved_queues(name TEXT PRIMARY KEY, paths TEXT NOT NULL, idx INTEGER NOT NULL,
                     pos_ms INTEGER NOT NULL, at INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS scrobbles(
@@ -1025,6 +1027,19 @@ impl Library {
             self.db
                 .execute("INSERT INTO plays_log(path, at, ms) VALUES(?1, ?2, ?3)", params![path, now, played_ms as i64])
                 .map_err(|e| e.to_string())?;
+            // Last.fm takes songs over 30 s, stamped with when they started
+            if self.get_setting("lastfm_scrobble").as_deref() == Some("1") {
+                self.db
+                    .execute(
+                        &format!(
+                            "INSERT INTO lastfm_outbox(kind, artist, title, album, at, dur)
+                             SELECT 'scrobble', {WHO}, t.title, t.album, ?2, t.dur_ms / 1000 FROM tracks t
+                             WHERE t.path = ?1 AND t.dur_ms > 30000 AND t.title != '' AND {WHO} != ''"
+                        ),
+                        params![path, now - (played_ms / 1000) as i64],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
         } else if manual_skip && played_ms >= 1_500 {
             let skip_hrs = self.skip_cooldown_hours();
             let rest = if skip_hrs > 0 { now + skip_hrs * 3600 } else { 0 };
@@ -2021,6 +2036,44 @@ impl Library {
         self.ensure_stats(path)?;
         self.db.execute("UPDATE stats SET speed = ?2 WHERE path = ?1", params![path, speed as f64]).map_err(|e| e.to_string())?;
         crate::decode::GAIN_NOTES.lock().unwrap().entry(PathBuf::from(path)).or_default().speed = speed;
+        Ok(())
+    }
+
+    /// Queues a like (love) or dislike (unlove) for Last.fm, if those are switched on.
+    pub fn queue_love(&self, path: &str, on: bool) -> Result<(), String> {
+        let want = if on { "lastfm_love" } else { "lastfm_unlove" };
+        if self.get_setting(want).as_deref() != Some("1") {
+            return Ok(());
+        }
+        self.db
+            .execute(
+                &format!(
+                    "INSERT INTO lastfm_outbox(kind, artist, title, album, at, dur)
+                     SELECT ?2, {WHO}, t.title, t.album, 0, 0 FROM tracks t WHERE t.path = ?1 AND t.title != '' AND {WHO} != ''"
+                ),
+                params![path, if on { "love" } else { "unlove" }],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// What's waiting to go to Last.fm, oldest first.
+    pub fn lastfm_outbox(&self, limit: usize) -> Vec<crate::lastfm::Pending> {
+        let Ok(mut q) = self.db.prepare("SELECT id, kind, artist, title, album, at, dur FROM lastfm_outbox ORDER BY id LIMIT ?1") else {
+            return Vec::new();
+        };
+        q.query_map([limit as i64], |r| {
+            Ok(crate::lastfm::Pending { id: r.get(0)?, kind: r.get(1)?, artist: r.get(2)?, title: r.get(3)?, album: r.get(4)?, at: r.get(5)?, dur_s: r.get(6)? })
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Takes sent items out of the outbox.
+    pub fn lastfm_sent(&self, ids: &[i64]) -> Result<(), String> {
+        for id in ids {
+            self.db.execute("DELETE FROM lastfm_outbox WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 

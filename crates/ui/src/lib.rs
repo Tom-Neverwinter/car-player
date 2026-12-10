@@ -202,6 +202,7 @@ impl CoreContext {
 
         let saver_ctx = Arc::clone(&ctx);
         std::thread::Builder::new().name("session-save".into()).spawn(move || saver_ctx.save_session_loop()).ok();
+        ctx.lastfm_flush(); // anything left over from last time
 
         // Restore last session & trigger incremental scan asynchronously off the startup UI thread!
         let startup_ctx = Arc::clone(&ctx);
@@ -863,12 +864,84 @@ impl CoreContext {
         let lib = self.open_lib().ok()?;
         let before = lib.rating_snapshot(&st.path);
         let stats = lib.rate(&st.path, v).ok()?;
+        if v != 0 && lib.queue_love(&st.path, v > 0).is_ok() {
+            self.lastfm_flush();
+        }
         *self.last_rating.lock().unwrap() = before.map(|b| (st.path.clone(), b));
         self.bump_rev();
         if v < 0 {
             self.engine.send(Cmd::Next);
         }
         Some((st.path, stats))
+    }
+
+    /// Sends what's waiting for Last.fm, in the background, if it's set up; failures leave it queued for next time
+    /// (the next counted play, rating or start) and are noted in the "lastfm_status" setting.
+    pub fn lastfm_flush(&self) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let db = self.db_path.clone();
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("lastfm".into()).spawn(move || {
+            if let Ok(lib) = Library::open(&db) {
+                let get = |k: &str| lib.get_setting(k).unwrap_or_default();
+                let c = player_core::lastfm::Creds { key: get("lastfm_key"), secret: get("lastfm_secret"), session: get("lastfm_session") };
+                if !c.session.is_empty() {
+                    let api = player_core::lastfm::API;
+                    loop {
+                        let batch = lib.lastfm_outbox(50);
+                        let Some(first) = batch.first() else { break };
+                        // scrobbles go 50 at a time; a love or unlove on its own
+                        let (sent, res) = if first.kind == "scrobble" {
+                            let run: Vec<_> = batch.iter().take_while(|p| p.kind == "scrobble").cloned().collect();
+                            let r = player_core::lastfm::scrobble(api, &c, &run);
+                            (run.iter().map(|p| p.id).collect::<Vec<_>>(), r)
+                        } else {
+                            (vec![first.id], player_core::lastfm::love(api, &c, &first.artist, &first.title, first.kind == "love"))
+                        };
+                        match res {
+                            Ok(()) => {
+                                let _ = lib.lastfm_sent(&sent);
+                                let _ = lib.set_setting("lastfm_status", "");
+                            }
+                            Err(e) => {
+                                let _ = lib.set_setting("lastfm_status", &e);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            BUSY.store(false, Ordering::Release);
+        });
+        if spawned.is_err() {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+
+    /// Logs in to Last.fm once with the user's own API key and secret; keeps the session key, not the password.
+    pub fn lastfm_connect(self: &Arc<Self>, key: String, secret: String, user: String, password: String) {
+        let me = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("lastfm-login".into())
+            .spawn(move || {
+                let msg = match player_core::lastfm::mobile_session(player_core::lastfm::API, key.trim(), secret.trim(), user.trim(), &password) {
+                    Ok(session) => match me.open_lib() {
+                        Ok(lib) => {
+                            for (k, v) in [("lastfm_key", key.trim()), ("lastfm_secret", secret.trim()), ("lastfm_user", user.trim()), ("lastfm_session", &session)] {
+                                let _ = lib.set_setting(k, v);
+                            }
+                            format!("Connected to Last.fm as {}", user.trim())
+                        }
+                        Err(e) => e,
+                    },
+                    Err(e) => format!("Last.fm login failed: {e}"),
+                };
+                me.notify(msg);
+                me.lastfm_flush();
+            })
+            .ok();
     }
 
     /// Takes back the last 👍 or 👎; returns what was undone, in words.
@@ -892,6 +965,7 @@ impl CoreContext {
                 let _ = lib.record_outcome(&o.path, o.played_ms, o.dur_ms, o.manual_skip);
             }
             self.bump_rev();
+            self.lastfm_flush();
         }
     }
 }
@@ -1112,6 +1186,8 @@ pub struct PlayerApp {
     lyrics_offset_ms: i64,
     /// The lyrics editor: song path and the text being edited.
     lyrics_editor: Option<(String, String)>,
+    /// Last.fm login form: API key, secret, user name, password (the password is never saved).
+    lastfm_form: [String; 4],
     /// The tag editor: song path, each field's text as loaded, and as edited.
     tag_editor: Option<(String, Vec<String>, Vec<String>)>,
     /// Smart playlist editor: the name and rules being edited.
@@ -1288,6 +1364,7 @@ impl PlayerApp {
             lyrics_line: None,
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
+            lastfm_form: [cfg.get("lastfm_key").cloned().unwrap_or_default(), cfg.get("lastfm_secret").cloned().unwrap_or_default(), cfg.get("lastfm_user").cloned().unwrap_or_default(), String::new()],
             tag_editor: None,
             smart_editor: None,
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
@@ -5306,6 +5383,56 @@ impl PlayerApp {
                 {
                     let years = lib.recap_years();
                     self.cached_recap = Some((rev, years, lib.year_recap(y)));
+                }
+            });
+
+            settings_section(ui, &p, card_cr, "Last.fm", |ui| {
+                let lib_get = |s: &mut Self, k: &str| s.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default();
+                let session = lib_get(self, "lastfm_session");
+                if session.is_empty() {
+                    ui.label(
+                        RichText::new("Off. To connect, use your own free API account from last.fm/api/account/create (key and shared secret), then your Last.fm login. The password is used once and not kept.")
+                            .size(12.5)
+                            .color(p.text_secondary),
+                    );
+                    for (i, lbl) in ["API key", "Shared secret", "User name", "Password"].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(*lbl).size(12.5));
+                            ui.add(TextEdit::singleline(&mut self.lastfm_form[i]).password(i == 1 || i == 3).desired_width(220.0));
+                        });
+                    }
+                    let ready = self.lastfm_form.iter().all(|f| !f.trim().is_empty());
+                    if ui.add_enabled(ready, egui::Button::new("Connect")).clicked() {
+                        let [k, s, u, pw] = std::mem::take(&mut self.lastfm_form);
+                        self.lastfm_form = [k.clone(), s.clone(), u.clone(), String::new()];
+                        self.core.lastfm_connect(k, s, u, pw);
+                    }
+                } else {
+                    ui.label(format!("Connected as {}", lib_get(self, "lastfm_user")));
+                    for (key, label) in [
+                        ("lastfm_scrobble", "Scrobble plays (50% or 4 minutes, songs over 30 s; queued while offline)"),
+                        ("lastfm_love", "👍 loves the song on Last.fm"),
+                        ("lastfm_unlove", "👎 un-loves it"),
+                    ] {
+                        let mut on = lib_get(self, key) == "1";
+                        if ui.checkbox(&mut on, label).changed() {
+                            self.save_setting(key, if on { "1" } else { "0" });
+                        }
+                    }
+                    let waiting = self.ensure_lib().map_or(0, |l| l.lastfm_outbox(1000).len());
+                    let status = lib_get(self, "lastfm_status");
+                    if waiting > 0 || !status.is_empty() {
+                        let s = if status.is_empty() { String::new() } else { format!(" · last try: {status}") };
+                        ui.label(RichText::new(format!("{waiting} waiting to send{s}")).size(12.0).color(p.text_muted));
+                    }
+                    ui.horizontal(|ui| {
+                        if waiting > 0 && ui.small_button("Send now").clicked() {
+                            self.core.lastfm_flush();
+                        }
+                        if ui.small_button("Disconnect").clicked() {
+                            self.save_setting("lastfm_session", "");
+                        }
+                    });
                 }
             });
 
