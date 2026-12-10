@@ -871,13 +871,14 @@ impl Library {
             let mut out = Vec::new();
             for row in rows {
                 let (a, b, n) = row.map_err(|e| e.to_string())?;
-                if matches!(kind, "artist" | "album" | "genre") && ((hide_unknown && a.is_empty()) || n < min_songs) {
+                if matches!(kind, "artist" | "album" | "album_any" | "genre") && ((hide_unknown && a.is_empty()) || n < min_songs) {
                     continue; // the "Unknown Artist/Album/Genre" entry, or a small one
                 }
                 let songs = format!("{n} song{}", if n == 1 { "" } else { "s" });
                 out.push(match kind {
                     "artist" => Item { id: format!("artist{SEP}{a}"), title: or_unknown(&a, "artist"), subtitle: songs, playable: false },
                     "album" => Item { id: format!("album{SEP}{b}{SEP}{a}"), title: or_unknown(&a, "album"), subtitle: or_unknown(&b, "artist"), playable: false },
+                    "album_any" => Item { id: format!("album_any{SEP}{a}"), title: or_unknown(&a, "album"), subtitle: or_unknown(&b, "artist"), playable: false },
                     "genre" => Item { id: format!("genre{SEP}{a}"), title: or_unknown(&a, "genre"), subtitle: songs, playable: false },
                     "year" => Item { id: format!("year{SEP}{a}"), title: a, subtitle: songs, playable: false },
                     "composer" => Item { id: format!("composer{SEP}{a}"), title: a, subtitle: songs, playable: false },
@@ -956,7 +957,15 @@ impl Library {
                     Some("added") => "MAX(t.mtime) DESC".to_string(),
                     _ => format!("t.album = '', {} COLLATE NOCASE", no_the("t.album")),
                 };
-                list(&format!("{albums} GROUP BY t.album, w ORDER BY {order}"), "album", &[])?
+                if self.get_setting("merge_albums").as_deref() == Some("1") {
+                    // one entry per album title, whoever the artists are (compilations tagged per track)
+                    let merged = format!(
+                        "SELECT t.album, CASE WHEN COUNT(DISTINCT {WHO}) > 1 THEN 'Various artists' ELSE MAX({WHO}) END AS w, COUNT(*) FROM tracks t GROUP BY t.album ORDER BY {order}"
+                    );
+                    list(&merged, "album_any", &[])?
+                } else {
+                    list(&format!("{albums} GROUP BY t.album, w ORDER BY {order}"), "album", &[])?
+                }
             }
             "artist" => {
                 let mut albs = list(&format!("{albums} WHERE w = ?1 GROUP BY t.album ORDER BY MAX(t.year), t.album COLLATE NOCASE"), "album", &[rest])?;
@@ -1082,12 +1091,19 @@ impl Library {
 
     /// In an album view, each track's number as shown: "3", or "2-03" when the album has several discs.
     fn album_numbers(&self, node: &str) -> HashMap<String, String> {
-        let Some(rest) = node.strip_prefix("album").and_then(|r| r.strip_prefix(SEP)) else { return HashMap::new() };
-        let (who, album) = rest.split_once(SEP).unwrap_or(("", rest));
-        let Ok(mut q) = self.db.prepare(&format!("SELECT t.path, t.disc, t.track FROM tracks t WHERE t.album = ?1 AND {WHO} = ?2")) else {
+        let (album, who) = if let Some(rest) = node.strip_prefix("album_any").and_then(|r| r.strip_prefix(SEP)) {
+            (rest, None)
+        } else if let Some(rest) = node.strip_prefix("album").and_then(|r| r.strip_prefix(SEP)) {
+            let (who, album) = rest.split_once(SEP).unwrap_or(("", rest));
+            (album, Some(who))
+        } else {
             return HashMap::new();
         };
-        let Ok(rows) = q.query_map([album, who], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) else {
+        let who_filter = if who.is_some() { format!("{WHO} = ?2") } else { "?2 IS NULL".to_string() };
+        let Ok(mut q) = self.db.prepare(&format!("SELECT t.path, t.disc, t.track FROM tracks t WHERE t.album = ?1 AND {who_filter}")) else {
+            return HashMap::new();
+        };
+        let Ok(rows) = q.query_map(rusqlite::params![album, who], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) else {
             return HashMap::new();
         };
         let rows: Vec<_> = rows.flatten().filter(|r| r.2 > 0).collect();
@@ -1118,6 +1134,7 @@ impl Library {
                 let (who, album) = rest.split_once(SEP).unwrap_or(("", rest));
                 (format!("t.album = ?1 AND {WHO} = ?2"), in_album.into(), vec![album.into(), who.into()])
             }
+            "album_any" => ("t.album = ?1".into(), in_album.into(), vec![rest.into()]),
             "artist" | "artist_all" => (format!("{WHO} = ?1"), format!("t.year, t.album, {in_album}"), vec![rest.into()]),
             "genre" => ("t.genre = ?1".into(), format!("{WHO}, t.album, {in_album}"), vec![rest.into()]),
             "folder" => ("t.folder = ?1".into(), "t.path".into(), vec![rest.into()]),

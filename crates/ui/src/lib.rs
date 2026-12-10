@@ -3290,6 +3290,11 @@ impl PlayerApp {
                         }
                     }
                 });
+                let mut merge = self.ensure_lib().and_then(|l| l.get_setting("merge_albums")).is_some_and(|v| v == "1");
+                if ui.checkbox(&mut merge, "Merge albums with the same title (compilations tagged per artist)").changed() {
+                    self.save_setting("merge_albums", if merge { "1" } else { "0" });
+                    self.core.bump_rev();
+                }
                 let mut flat = self.ensure_lib().and_then(|l| l.get_setting("folders_flat")).is_some_and(|v| v == "1");
                 if ui.checkbox(&mut flat, "Folders as one flat list (instead of a tree)").changed() {
                     self.save_setting("folders_flat", if flat { "1" } else { "0" });

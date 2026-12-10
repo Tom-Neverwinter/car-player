@@ -165,6 +165,32 @@ fn composers_list_from_tags() {
 }
 
 #[test]
+fn albums_with_one_title_can_merge() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-merge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    let pcm = vec![0.1f32; 44_100 * 2];
+    for (f, artist, track) in [("1.flac", "Ann", 1), ("2.flac", "Bob", 2)] {
+        let t = Tags { title: format!("Song {track}"), artist: artist.into(), album: "Hits".into(), track, ..Tags::default() };
+        encode_pcm(&pcm, 44_100, &t, &root.join("m").join(f), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&root.join("m")).unwrap();
+    assert_eq!(lib.children("albums").unwrap().len(), 2, "one per artist by default");
+    lib.set_setting("merge_albums", "1").unwrap();
+    let a = lib.children("albums").unwrap();
+    assert_eq!(a.iter().map(|i| (i.title.as_str(), i.subtitle.as_str())).collect::<Vec<_>>(), [("Hits", "Various artists")]);
+    let songs = lib.children(&a[0].id).unwrap();
+    assert_eq!(songs.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["1. Song 1", "2. Song 2"]);
+    assert!(lib.play(&a[0].id).unwrap().unwrap().album, "album gain for the merged album");
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn shuffle_is_a_permutation() {
     let mut v: Vec<u32> = (0..100).collect();
     player_core::shuffle(&mut v);

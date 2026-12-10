@@ -98,7 +98,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Remove deleted files automatically** *(BP)*
 - [ ] **Split multiple artists/genres/composers** ("A; B", "A feat. B") *(PA, BP "Multi Artist Support")*
 - [x] ✅ **Album artist** used for grouping *(PA, BP)*
-- [ ] **Merge albums with the same title** *(BP)*
+- [x] ✅ **Merge albums with the same title** *(BP)*
 - [x] ✅ **Hide "Unknown" artist/album** *(PA, BP)*
 - [x] ✅ **Hide small albums/artists/genres** *(BP)*
 - [x] ✅ **Sort ignoring "The"** *(PA)*
