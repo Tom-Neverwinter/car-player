@@ -112,7 +112,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Genres** *(PA, BP)*
 - [ ] **Composers** *(PA, BP)*
 - [x] ✅ **Years** *(PA, BP)*
-- [ ] **Folders**, flat and as a hierarchy *(PA, BP)*
+- [x] ✅ **Folders**, flat and as a hierarchy *(PA, BP)*
 - [x] ✅ **All tracks** *(PA, BP)*
 - [x] ✅ **Recently added** (tracks and albums) *(PA, BP)*
 - [x] ✅ **Recently played** *(BP)*

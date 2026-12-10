@@ -988,12 +988,14 @@ impl Library {
             "years" => list("SELECT CAST(t.year AS TEXT), '', COUNT(*) FROM tracks t WHERE t.year > 0 GROUP BY t.year ORDER BY t.year DESC", "year", &[])?,
             "genres" => list("SELECT t.genre, '', COUNT(*) FROM tracks t GROUP BY t.genre ORDER BY t.genre = '', t.genre COLLATE NOCASE", "genre", &[])?,
             // folders named by their path under the music root, so "Disc 1" folders stay distinguishable
-            "folders" => {
+            "folders" if self.get_setting("folders_flat").as_deref() == Some("1") => {
                 let mut f = list("SELECT t.folder, t.folder, COUNT(*) FROM tracks t GROUP BY t.folder ORDER BY t.folder COLLATE NOCASE", "folder", &[])?;
                 let root = common_prefix(f.iter().map(|i| i.title.as_str()));
                 f.iter_mut().for_each(|i| i.title = i.title[root..].trim_start_matches(['/', '\\']).to_string());
                 f
             }
+            "folders" => self.folder_tree(None)?,
+            "dir" => self.folder_tree(Some(rest))?,
             _ => self.track_items(node)?,
         })
     }
@@ -1012,6 +1014,44 @@ impl Library {
                 Item { id: format!("{node}{TRACK}{path}"), title, subtitle: or_unknown(&artist, "artist"), playable: true }
             })
             .collect())
+    }
+
+    /// One level of the folder tree: the subfolders of `dir` (each with the songs under it), then the songs in `dir`
+    /// itself. `None` starts at the folder all music shares.
+    fn folder_tree(&self, dir: Option<&str>) -> Result<Vec<Item>, String> {
+        let mut q = self.db.prepare("SELECT folder, COUNT(*) FROM tracks GROUP BY folder").map_err(|e| e.to_string())?;
+        let folders: Vec<(String, i64)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        let base = match dir {
+            Some(d) => d.to_string(),
+            None => {
+                let first = folders.first().map_or("", |f| f.0.as_str());
+                first[..common_prefix(folders.iter().map(|f| f.0.as_str()))].to_string()
+            }
+        };
+        let mut subs: std::collections::BTreeMap<String, i64> = Default::default();
+        let mut own = false;
+        for (f, n) in &folders {
+            if *f == base {
+                own = true;
+            } else if let Some(rest) = f.strip_prefix(base.as_str()).and_then(|r| r.strip_prefix(['/', '\\'])) {
+                let end = base.len() + 1 + rest.find(['/', '\\']).unwrap_or(rest.len());
+                *subs.entry(f[..end].to_string()).or_default() += n;
+            }
+        }
+        let mut out: Vec<Item> = subs
+            .into_iter()
+            .map(|(d, n)| Item {
+                title: d[base.len() + 1..].to_string(),
+                id: format!("dir{SEP}{d}"),
+                subtitle: format!("{n} song{}", if n == 1 { "" } else { "s" }),
+                playable: false,
+            })
+            .collect();
+        out.sort_by_key(|i| i.title.to_lowercase());
+        if own {
+            out.extend(self.track_items(&format!("folder{SEP}{base}"))?);
+        }
+        Ok(out)
     }
 
     /// In an album view, each track's number as shown: "3", or "2-03" when the album has several discs.
@@ -1055,6 +1095,12 @@ impl Library {
             "artist" | "artist_all" => (format!("{WHO} = ?1"), format!("t.year, t.album, {in_album}"), vec![rest.into()]),
             "genre" => ("t.genre = ?1".into(), format!("{WHO}, t.album, {in_album}"), vec![rest.into()]),
             "folder" => ("t.folder = ?1".into(), "t.path".into(), vec![rest.into()]),
+            // a folder and everything under it
+            "dir" => (
+                "(t.folder = ?1 OR substr(t.folder, 1, length(?1) + 1) IN (?1 || '/', ?1 || '\\'))".into(),
+                "t.path".into(),
+                vec![rest.into()],
+            ),
             // newly added songs show even while they're cooling down after a skip
             "recent" => (season_only, "t.mtime DESC, t.path LIMIT 200".into(), vec![]),
             "shuffle" => (active_rotation, format!("{WHO} COLLATE NOCASE, t.album, {in_album}"), vec![]),

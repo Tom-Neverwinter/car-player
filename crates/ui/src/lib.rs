@@ -2099,7 +2099,7 @@ impl PlayerApp {
                         } else {
                             Icon::Note
                         }
-                    } else if item.id.starts_with("folder") {
+                    } else if item.id.starts_with("folder") || item.id.starts_with("dir") {
                         Icon::Folder
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
@@ -3234,6 +3234,11 @@ impl PlayerApp {
                         }
                     }
                 });
+                let mut flat = self.ensure_lib().and_then(|l| l.get_setting("folders_flat")).is_some_and(|v| v == "1");
+                if ui.checkbox(&mut flat, "Folders as one flat list (instead of a tree)").changed() {
+                    self.save_setting("folders_flat", if flat { "1" } else { "0" });
+                    self.core.bump_rev();
+                }
                 let mut hide = self.ensure_lib().and_then(|l| l.get_setting("hide_unknown")).is_some_and(|v| v == "1");
                 if ui.checkbox(&mut hide, "Hide \"Unknown\" artist, album and genre entries").changed() {
                     self.save_setting("hide_unknown", if hide { "1" } else { "0" });

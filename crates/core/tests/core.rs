@@ -88,6 +88,35 @@ fn balance_and_mono_channel_mix() {
 }
 
 #[test]
+fn folders_browse_as_a_tree() {
+    use player_core::library::{Library, SEP};
+    let root = std::env::temp_dir().join(format!("player-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (src, dst) in [("a-44k.flac", "Music/A/x/a.flac"), ("b-44k.flac", "Music/A/y/b.flac"), ("c-48k.mp3", "Music/B/c.mp3")] {
+        let d = root.join(dst);
+        std::fs::create_dir_all(d.parent().unwrap()).unwrap();
+        std::fs::copy(fx(src), d).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&root.join("Music")).unwrap();
+    let names = |items: &[player_core::library::Item]| items.iter().map(|i| (i.title.clone(), i.subtitle.clone(), i.playable)).collect::<Vec<_>>();
+    let top = lib.children("folders").unwrap();
+    assert_eq!(names(&top), [("A".into(), "2 songs".into(), false), ("B".into(), "1 song".into(), false)]);
+    let a = lib.children(&top[0].id).unwrap();
+    assert_eq!(a.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["x", "y"]);
+    assert_eq!(lib.tracks(&top[0].id).unwrap().len(), 2, "a folder plays everything under it");
+    let b = lib.children(&top[1].id).unwrap();
+    assert!(b.len() == 1 && b[0].playable, "B holds its song directly");
+    assert!(b[0].id.starts_with(&format!("folder{SEP}")), "playing it queues that folder");
+    // the flat list instead: every folder with songs, by path
+    lib.set_setting("folders_flat", "1").unwrap();
+    let flat = lib.children("folders").unwrap();
+    assert_eq!(flat.iter().map(|i| i.title.replace('\\', "/")).collect::<Vec<_>>(), ["A/x", "A/y", "B"]);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn shuffle_is_a_permutation() {
     let mut v: Vec<u32> = (0..100).collect();
     player_core::shuffle(&mut v);
