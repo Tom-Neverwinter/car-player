@@ -1862,3 +1862,16 @@ fn waveform_follows_the_loudness_of_the_song() {
     assert!(w[6..].iter().all(|&x| (0.7..0.9).contains(&x)), "{w:?}");
     let _ = std::fs::remove_file(&song);
 }
+
+#[test]
+fn smart_fade_trims_silence_at_both_ends() {
+    use player_core::engine::trim_fade_silence;
+    let mut tail = [vec![0.5f32; 400], vec![0.0; 600]].concat();
+    let mut incoming = [vec![0.001f32; 300], vec![-0.4; 500]].concat();
+    trim_fade_silence(&mut tail, &mut incoming);
+    assert_eq!(tail.len(), 400);
+    assert_eq!((incoming.len(), incoming[0]), (500, -0.4));
+    let (mut silent, mut also) = (vec![0.0f32; 100], vec![0.0f32; 100]);
+    trim_fade_silence(&mut silent, &mut also);
+    assert!(silent.is_empty() && also.is_empty());
+}

@@ -518,6 +518,16 @@ impl StereoResampler {
 pub static CROSSFADE_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub const CROSSFADE_STYLES: [&str; 3] = ["Smooth", "Linear", "Out, then in"];
 
+/// Smart fades: drops the outgoing tail's closing silence and the incoming song's opening silence (below about
+/// -50 dB), so the crossfade overlaps music rather than a quiet ending with a quiet start.
+pub fn trim_fade_silence(tail: &mut Vec<f32>, incoming: &mut Vec<f32>) {
+    const QUIET: f32 = 0.003;
+    let end = tail.iter().rposition(|x| x.abs() > QUIET).map_or(0, |i| (i / 2 + 1) * 2);
+    tail.truncate(end);
+    let start = incoming.iter().position(|x| x.abs() > QUIET).map_or(incoming.len(), |i| i / 2 * 2);
+    incoming.drain(..start);
+}
+
 /// (incoming, outgoing) weights at `t` (0..1) through a crossfade.
 fn crossfade_weights(t: f32) -> (f32, f32) {
     match CROSSFADE_STYLE.load(Relaxed) {
@@ -1583,7 +1593,18 @@ impl Run {
             incoming.extend(chunk);
         }
 
-        let leftover = mix_crossfade_tail(&mut tail, &incoming).to_vec();
+        // no crossfade between songs of the same album (same album tag, same folder): they play on gaplessly
+        let album_of = |p: Option<&PathBuf>, d: Option<&Decoder>| {
+            d.map(|d| d.tags.album.clone()).filter(|a| !a.is_empty()).zip(p.and_then(|p| p.parent().map(std::path::Path::to_path_buf)))
+        };
+        let same_album = album_of(self.queue.get(self.dec_index), self.dec.as_ref())
+            .is_some_and(|a| Some(a) == album_of(self.queue.get(next_i), Some(&next_d)));
+        let leftover = if same_album {
+            incoming
+        } else {
+            trim_fade_silence(&mut tail, &mut incoming);
+            mix_crossfade_tail(&mut tail, &incoming).to_vec()
+        };
         let next_start = self.pushed;
         let t = Track::new(next_i, &self.queue[next_i], &next_d, next_start, next_gain);
         self.next.push_back(t);

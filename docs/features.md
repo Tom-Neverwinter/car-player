@@ -242,7 +242,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)*
 
 ## 17. From other players (research)
-- [ ] **Smart fades**: crossfade shaped by how tracks end and begin, none between tracks of the same album *(Research)*
+- [x] ✅ **Smart fades**: crossfade shaped by how tracks end and begin, none between tracks of the same album *(Research)*
 - [ ] **Beat-matched transitions** (AutoMix style; needs BPM) *(Research)*
 - [x] ✅ **Skip silence** at the start/end of tracks *(Research)*
 - [x] ✅ **Automatic track/album ReplayGain** (album gain when a whole album plays in order) *(Research)*
