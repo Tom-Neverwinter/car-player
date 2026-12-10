@@ -5,4 +5,9 @@
     <string name="shortcut_shuffle_albums">Shuffle albums</string>
     <string name="shortcut_liked">Liked songs</string>
     <string name="tile_label">Snowbeat</string>
+    <string name="widget_desc">Now playing, with play/pause, next and previous</string>
+    <string name="widget_cover">Cover</string>
+    <string name="widget_prev">Previous</string>
+    <string name="widget_play">Play or pause</string>
+    <string name="widget_next">Next</string>
 </resources>

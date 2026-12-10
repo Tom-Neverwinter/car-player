@@ -40,6 +40,8 @@ public class PlaybackService extends MediaBrowserService {
     static final String PLAY_ITEM = "app.carplayer.PLAY_ITEM";
     /** The playback state, for the Quick Settings tile. */
     static volatile int lastState = PlaybackState.STATE_NONE;
+    /** The cover the widget shows, kept for state-only updates. */
+    private Bitmap widgetArt;
     static final String PLAY_ALL = "app.carplayer.PLAY_ALL", PLAY_SEARCH = "app.carplayer.PLAY_SEARCH", LIKE = "app.carplayer.LIKE", DISLIKE = "app.carplayer.DISLIKE",
         A_SHUFFLE = "app.carplayer.SHUFFLE", A_REPEAT = "app.carplayer.REPEAT", BACK10 = "app.carplayer.BACK10", FWD10 = "app.carplayer.FWD10",
         STOP = "app.carplayer.STOP";
@@ -322,6 +324,8 @@ public class PlaybackService extends MediaBrowserService {
         lastQueueId = qLenActive;
         showingError = false;
         session.setPlaybackState(playbackState(state, pos, qLenActive));
+        if (state != was || !f[5].equals(lastTrackPath) || bmp != null) PlayerWidget.show(this, f[6], f[7], state == PlaybackState.STATE_PLAYING, bmp != null ? bmp : f[5].equals(lastTrackPath) ? widgetArt : null);
+        if (bmp != null || !f[5].equals(lastTrackPath)) widgetArt = bmp;
         if (state != was || !f[5].equals(lastTrackPath)) broadcastNowPlaying(f, pos, dur, !f[5].equals(lastTrackPath));
         if (!f[5].equals(lastTrackPath)) {
             if (state == PlaybackState.STATE_PLAYING && !f[6].isEmpty() && "1".equals(Native.setting("speak_track"))) {
