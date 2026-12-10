@@ -156,7 +156,17 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44;
+    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44, REQ_COVER = 45;
+    private String pendingCoverFolder;
+
+    /** Android's photo picker (no permission needed); the chosen image becomes the folder's cover. */
+    public void pickCover(String folder) {
+        runOnUiThread(() -> {
+            pendingCoverFolder = folder;
+            Intent i = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+            startActivityForResult(i, REQ_COVER);
+        });
+    }
 
     /** Called from Rust: "backup" opens Save as, "restore" opens a file to load. Answers through Native. */
     public void pickBackupFile(String mode) {
@@ -214,6 +224,24 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_DELETE) Native.filesDeleted(result == RESULT_OK ? pendingDeleteCount : 0);
+        if (req == REQ_COVER) {
+            String folder = pendingCoverFolder;
+            pendingCoverFolder = null;
+            if (result != RESULT_OK || data == null || data.getData() == null || folder == null) return;
+            Uri uri = data.getData();
+            new Thread(() -> {
+                File dir = new File(getFilesDir(), "covers");
+                dir.mkdirs();
+                File out = new File(dir, Integer.toHexString(folder.hashCode()) + "-" + System.currentTimeMillis() + ".img");
+                try (InputStream in = getContentResolver().openInputStream(uri); OutputStream o = new FileOutputStream(out)) {
+                    copy(in, o);
+                    Native.setCover(folder, out.getPath());
+                } catch (Exception e) {
+                    Native.notice("Couldn't read that image: " + e.getMessage());
+                }
+            }, "cover-copy").start();
+            return;
+        }
         if (req == REQ_LASTFM && result == RESULT_OK && data != null) {
             importLastfm(data);
             return;

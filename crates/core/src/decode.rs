@@ -700,7 +700,15 @@ pub static FOLDER_ART_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::
 
 /// The track's picture as encoded bytes (JPEG/PNG): embedded art (ID3/MP4/FLAC/Vorbis/Opus) and an image in its folder,
 /// in the order FOLDER_ART_FIRST picks.
+/// Covers the user picked by hand: a folder (album) → an image file the app keeps. They win over everything.
+pub static ART_OVERRIDES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
 pub fn art(path: &Path) -> Option<Vec<u8>> {
+    let picked = path.parent().and_then(|f| ART_OVERRIDES.lock().unwrap().get(f).cloned());
+    if let Some(bytes) = picked.and_then(|img| std::fs::read(img).ok()) {
+        return Some(bytes);
+    }
     if FOLDER_ART_FIRST.load(std::sync::atomic::Ordering::Relaxed) {
         folder_art(path).or_else(|| embedded_art(path))
     } else {

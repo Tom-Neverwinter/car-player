@@ -64,6 +64,8 @@ pub struct CoreContext {
     platform_hook: Mutex<Option<Arc<dyn Fn(&'static str, String) + Send + Sync>>>,
     /// The platform's dark mode: -1 unknown, 0 light, 1 dark.
     system_night: std::sync::atomic::AtomicI8,
+    /// Bumped when a cover changes by hand, so the UI reloads the one it shows.
+    art_epoch: AtomicU64,
     /// A message for the UI's toast from another thread (e.g. the result of a delete).
     pub notice: Mutex<Option<String>>,
 }
@@ -86,6 +88,7 @@ impl CoreContext {
             .ok()
             .map(|lib| {
                 player_core::decode::GAIN_NOTES.lock().unwrap().extend(lib.gain_notes());
+                player_core::decode::ART_OVERRIDES.lock().unwrap().extend(lib.art_overrides());
                 lib.all_settings()
             })
             .unwrap_or_default();
@@ -177,6 +180,7 @@ impl CoreContext {
             file_hook: Mutex::new(None),
             platform_hook: Mutex::new(None),
             system_night: std::sync::atomic::AtomicI8::new(-1),
+            art_epoch: AtomicU64::new(0),
             notice: Mutex::new(None),
         });
 
@@ -426,6 +430,18 @@ impl CoreContext {
     pub fn platform_call(&self, method: &'static str, arg: String) -> bool {
         let h = self.platform_hook.lock().unwrap().clone();
         h.map(|h| h(method, arg)).is_some()
+    }
+
+    /// A cover picked by hand for every song in `folder` (`None` = back to their own); the UI reloads its cover.
+    pub fn set_cover(&self, folder: &Path, image: Option<&Path>) {
+        let msg = match self.open_lib().and_then(|l| l.set_art_override(folder, image)) {
+            Ok(()) if image.is_some() => "Cover set".to_string(),
+            Ok(()) => "Back to the songs' own cover".to_string(),
+            Err(e) => format!("Couldn't set the cover: {e}"),
+        };
+        self.art_epoch.fetch_add(1, Ordering::Relaxed);
+        self.bump_rev();
+        self.notify(msg);
     }
 
     /// The platform's dark mode (Android), for the follow-day/night theme.
@@ -944,6 +960,7 @@ pub struct PlayerApp {
     speak_track: bool,
     /// Main text font (a fonts::CHOICES name, "" = built-in) and the one last applied.
     font_choice: String,
+    seen_art_epoch: u64,
     applied_font: Option<String>,
     speak_rating: bool,
     saved_queue_name: String,
@@ -1102,6 +1119,7 @@ impl PlayerApp {
             active_saved_queue: None,
             speak_track: cfg.get("speak_track").is_some_and(|v| v == "1"),
             font_choice: cfg.get("font").cloned().unwrap_or_default(),
+            seen_art_epoch: 0,
             applied_font: None,
             speak_rating: cfg.get("speak_rating").is_some_and(|v| v == "1"),
             saved_queue_name: String::new(),
@@ -1462,6 +1480,11 @@ impl PlayerApp {
                     .ok();
             }
         }
+        let epoch = self.core.art_epoch.load(Ordering::Relaxed);
+        if epoch != self.seen_art_epoch {
+            self.seen_art_epoch = epoch;
+            self.art_requested_path.clear(); // loads the playing song's cover again
+        }
         if let Some((path, ly)) = self.pending_lyrics.lock().unwrap().take()
             && path == self.art_requested_path
         {
@@ -1548,6 +1571,14 @@ impl PlayerApp {
         }
         if let Some(path) = node_id.strip_prefix("lyrics\u{1f}") {
             self.open_lyrics_editor(path.to_string());
+            return;
+        }
+        if let Some(folder) = node_id.strip_prefix("cover\u{1f}") {
+            self.core.platform_call("pickCover", folder.to_string());
+            return;
+        }
+        if let Some(folder) = node_id.strip_prefix("uncover\u{1f}") {
+            self.core.set_cover(Path::new(folder), None);
             return;
         }
         if let Some(arg) = node_id.strip_prefix("sound\u{1f}") {
@@ -1696,6 +1727,21 @@ impl PlayerApp {
                 if cfg!(target_os = "android") && ui.button("Share…").clicked() {
                     *jump_out = Some((format!("share\u{1f}{path}"), String::new()));
                     ui.close();
+                }
+                if cfg!(target_os = "android")
+                    && let Some(folder) = Path::new(path).parent()
+                {
+                    ui.menu_button("Cover image", |ui| {
+                        let f = folder.to_string_lossy();
+                        if ui.button("Pick from the gallery…").on_hover_text("For every song in this folder").clicked() {
+                            *jump_out = Some((format!("cover\u{1f}{f}"), String::new()));
+                            ui.close();
+                        }
+                        if player_core::decode::ART_OVERRIDES.lock().unwrap().contains_key(folder) && ui.button("Use the songs' own cover").clicked() {
+                            *jump_out = Some((format!("uncover\u{1f}{f}"), String::new()));
+                            ui.close();
+                        }
+                    });
                 }
                 if cfg!(target_os = "android") {
                     ui.menu_button("Use as phone sound", |ui| {

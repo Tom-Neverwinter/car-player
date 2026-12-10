@@ -306,6 +306,7 @@ impl Library {
                     created INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS lyrics_edit(path TEXT PRIMARY KEY, text TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS loudness_checked(path TEXT PRIMARY KEY);
+                 CREATE TABLE IF NOT EXISTS art_override(folder TEXT PRIMARY KEY, image TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS saved_queues(name TEXT PRIMARY KEY, paths TEXT NOT NULL, idx INTEGER NOT NULL,
                     pos_ms INTEGER NOT NULL, at INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS scrobbles(
@@ -1760,6 +1761,32 @@ impl Library {
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
+    }
+
+    /// Covers picked by hand, for [`crate::decode::ART_OVERRIDES`].
+    pub fn art_overrides(&self) -> Vec<(PathBuf, PathBuf)> {
+        let Ok(mut q) = self.db.prepare("SELECT folder, image FROM art_override") else { return Vec::new() };
+        q.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), PathBuf::from(r.get::<_, String>(1)?))))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Uses `image` as the cover for every song in `folder`; `None` goes back to the songs' own covers.
+    pub fn set_art_override(&self, folder: &Path, image: Option<&Path>) -> Result<(), String> {
+        let e = |e: rusqlite::Error| e.to_string();
+        let f = folder.to_string_lossy();
+        let mut map = crate::decode::ART_OVERRIDES.lock().unwrap();
+        if let Some(old) = map.remove(folder) {
+            let _ = std::fs::remove_file(old); // the app's own copy
+        }
+        match image {
+            Some(img) => {
+                self.db.execute("INSERT OR REPLACE INTO art_override(folder, image) VALUES(?1, ?2)", [f.as_ref(), &img.to_string_lossy()]).map_err(e)?;
+                map.insert(folder.to_path_buf(), img.to_path_buf());
+            }
+            None => _ = self.db.execute("DELETE FROM art_override WHERE folder = ?1", [f.as_ref()]).map_err(e)?,
+        }
+        Ok(())
     }
 
     /// Songs the loudness scan hasn't looked at yet.

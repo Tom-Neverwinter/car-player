@@ -52,6 +52,9 @@ final class Native {
     /** Android's playlists for import: "name\tpath\tpath…" per line. */
     static native void importPlaylists(String lists);
 
+    /** A cover image (copied into the app's files) for every song in folder. */
+    static native void setCover(String folder, String image);
+
     /** Imports the Last.fm CSVs copied into this folder (then removes it). */
     static native void importLastfm(String dir);
 }

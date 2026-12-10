@@ -1658,3 +1658,26 @@ fn loudness_scan_measures_untagged_songs_once() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn a_cover_picked_by_hand_wins_and_can_be_reset() {
+    use player_core::library::Library;
+    let dir = std::env::temp_dir().join(format!("player-pickart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let album = dir.join("album");
+    std::fs::create_dir_all(&album).unwrap();
+    let song = album.join("s.flac");
+    std::fs::copy(fx("a-44k.flac"), &song).unwrap();
+    let before = player_core::decode::art(&song);
+    let img = dir.join("picked.jpg");
+    std::fs::write(&img, b"\xff\xd8picked").unwrap();
+    let lib = Library::open(&dir.join("lib.sqlite")).unwrap();
+    lib.set_art_override(&album, Some(&img)).unwrap();
+    assert_eq!(player_core::decode::art(&song).as_deref(), Some(&b"\xff\xd8picked"[..]));
+    assert_eq!(lib.art_overrides(), [(album.clone(), img.clone())]);
+    lib.set_art_override(&album, None).unwrap();
+    assert_eq!(player_core::decode::art(&song), before, "back to the song's own");
+    assert!(!img.exists(), "the app's copy is removed");
+    drop(lib);
+    std::fs::remove_dir_all(&dir).ok();
+}

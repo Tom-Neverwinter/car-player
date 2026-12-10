@@ -312,6 +312,17 @@ mod jni_glue {
         res.is_ok()
     }
 
+    /// `void setCover(String folder, String image)`: a cover picked from the gallery, copied into the app's files.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_setCover<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, folder: JString<'a>, image: JString<'a>) {
+        env.with_env(|env| -> Result<(), Error> {
+            let (f, i) = (folder.try_to_string(env)?, image.try_to_string(env)?);
+            core().set_cover(std::path::Path::new(&f), Some(std::path::Path::new(&i)));
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `void importPlaylists(String lists)`: Android's playlists, `name\tpath…` per line.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_importPlaylists<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, lists: JString<'a>) {
