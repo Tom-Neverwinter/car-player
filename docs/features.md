@@ -261,7 +261,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI — enhanced LRC done; TTML and SYLT not yet
 - [ ] **Waveform seekbar** *(Research)* · UI
 - [x] ✅ **Crossfeed** for headphones *(Research)*
-- [ ] **Per-track volume/speed/EQ offsets** *(Research)*
+- [ ] **Per-track volume/speed/EQ offsets** *(Research)* — volume done; speed waits on #23, EQ not yet
 - [x] ✅ **Repeat a track N times**, sleep timer by track count *(Research)*
 - [x] ✅ **Pause at zero volume** *(Research)*
 - [x] ✅ **Duplicate track detection** *(Research)*

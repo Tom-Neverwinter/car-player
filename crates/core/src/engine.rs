@@ -386,7 +386,7 @@ impl Track {
 fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_clipping: bool, preamp_db: f32, untagged_db: f32) -> f32 {
     let preamp_lin = 10f32.powf(preamp_db.clamp(-18.0, 12.0) / 20.0);
     let use_album = match rg_mode {
-        ReplayGainMode::Off => return preamp_lin,
+        ReplayGainMode::Off => return preamp_lin * 10f32.powf(d.gain_note.user_db / 20.0),
         ReplayGainMode::Auto => album_ctx,
         ReplayGainMode::Track => false,
         ReplayGainMode::Album => true,
@@ -397,7 +397,9 @@ fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_c
     } else {
         (t.rg_track.or(t.rg_album), t.rg_track_peak.or(t.rg_album_peak))
     };
-    let lin = 10f32.powf(g.unwrap_or(untagged_db) / 20.0) * preamp_lin;
+    // untagged: the app's own loudness measurement if it has one, else the "untagged" setting
+    let base_db = g.or(d.gain_note.scanned_db).unwrap_or(untagged_db) + d.gain_note.user_db;
+    let lin = 10f32.powf(base_db / 20.0) * preamp_lin;
     if prevent_clipping {
         peak.filter(|&p| p > 0.0).map_or(lin, |p| lin.min(1.0 / p))
     } else {
@@ -596,6 +598,12 @@ impl Run {
     }
 
     fn refresh_cur_gain(&mut self) {
+        if let Some(d) = &mut self.dec
+            && let Some(p) = self.queue.get(self.index)
+        {
+            // the song's volume note may have changed since it opened
+            d.gain_note = crate::decode::GAIN_NOTES.lock().unwrap().get(p).copied().unwrap_or_default();
+        }
         if let Some(d) = &self.dec {
             self.cur_gain = compute_gain(d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
         } else {
@@ -1818,5 +1826,11 @@ mod tests {
         assert!((db(compute_gain(&d, ReplayGainMode::Off, false, false, 2.0, -6.0)) - 2.0).abs() < 0.01, "RG off: preamp only");
         d.tags.rg_track = Some(-3.0);
         assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) + 2.0).abs() < 0.01, "tagged: tag + preamp");
+        d.gain_note.user_db = 3.0;
+        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) - 1.0).abs() < 0.01, "plus the song's own offset");
+        assert!((db(compute_gain(&d, ReplayGainMode::Off, false, false, 0.0, -6.0)) - 3.0).abs() < 0.01, "even with ReplayGain off");
+        d.tags.rg_track = None;
+        d.gain_note = crate::decode::GainNote { user_db: 0.0, scanned_db: Some(-4.0) };
+        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 0.0, -6.0)) + 4.0).abs() < 0.01, "scanned gain beats the untagged default");
     }
 }

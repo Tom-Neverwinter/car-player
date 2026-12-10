@@ -84,7 +84,10 @@ impl CoreContext {
         // Open SQLite ONCE and load all settings in a single <0.5 ms query so cold boot is instantaneous.
         let settings = Library::open(&db_path)
             .ok()
-            .map(|lib| lib.all_settings())
+            .map(|lib| {
+                player_core::decode::GAIN_NOTES.lock().unwrap().extend(lib.gain_notes());
+                lib.all_settings()
+            })
             .unwrap_or_default();
 
         let saved_music = settings
@@ -1488,6 +1491,20 @@ impl PlayerApp {
             self.ask_delete(vec![path.to_string()]);
             return;
         }
+        if let Some((db, path)) = node_id.strip_prefix("gain\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
+            let db: f32 = db.parse().unwrap_or(0.0);
+            if let Some(lib) = self.ensure_lib()
+                && lib.set_user_gain(path, db).is_ok()
+            {
+                // re-works out the playing song's gain at once (the same preamp, re-sent)
+                let status = self.core.engine.status();
+                if status.path == path {
+                    self.core.engine.send(Cmd::SetPreampDb(status.preamp_db));
+                }
+                self.show_toast(format!("Volume for this song: {db:+.0} dB"), None);
+            }
+            return;
+        }
         if let Some((n, path)) = node_id.strip_prefix("stars\u{1f}").and_then(|r| r.split_once('\u{1f}')) {
             let n: u8 = n.parse().unwrap_or(0);
             if let Some(lib) = self.ensure_lib()
@@ -1604,6 +1621,23 @@ impl PlayerApp {
                             ui.close();
                         }
                     }
+                });
+            }
+            if let Some((mix, _)) = &links.mix
+                && let Some(path) = mix.strip_prefix("mix\u{1f}")
+            {
+                ui.menu_button("Volume for this song", |ui| {
+                    let notes = player_core::decode::GAIN_NOTES.lock().unwrap().get(Path::new(path)).copied().unwrap_or_default();
+                    ui.label(format!("Now {:+.0} dB", notes.user_db));
+                    ui.horizontal(|ui| {
+                        for db in [-6.0f32, -3.0, 0.0, 3.0, 6.0] {
+                            let name = if db == 0.0 { "As is".to_string() } else { format!("{db:+.0} dB") };
+                            if ui.selectable_label(notes.user_db == db, name).clicked() {
+                                *jump_out = Some((format!("gain\u{1f}{db}\u{1f}{path}"), String::new()));
+                                ui.close();
+                            }
+                        }
+                    });
                 });
             }
             if let Some((mix, _)) = &links.mix

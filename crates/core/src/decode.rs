@@ -285,7 +285,22 @@ pub struct Decoder {
     skip: usize,
     /// Remaining valid frames before `iTunSMPB` end-padding begins (`None` when not capped by `iTunSMPB`).
     remaining_valid: Option<u64>,
+    /// The library's notes on this song's volume, looked up from [`GAIN_NOTES`] when it opens.
+    pub gain_note: GainNote,
 }
+
+/// Per-song volume the library knows and the tags don't: the user's offset and a measured loudness gain.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GainNote {
+    /// The user's "volume for this song", in dB (0 = as is).
+    pub user_db: f32,
+    /// ReplayGain-style gain from the app's own loudness scan, for files without ReplayGain tags.
+    pub scanned_db: Option<f32>,
+}
+
+/// Gain notes by path, filled by the app from its library (decoding has no database).
+pub static GAIN_NOTES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, GainNote>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// Ogg and CAF Opus always decode at 48 kHz, whatever rate they were made from (RFC 7845).
 const OPUS_RATE: i32 = 48_000;
@@ -352,6 +367,7 @@ impl Decoder {
                 tags: c.tags,
                 skip: 0,
                 remaining_valid: None,
+                gain_note: GainNote::default(),
             }
         } else if is_opus(path) {
             Self::open_opus(path)?
@@ -367,6 +383,7 @@ impl Decoder {
         if d.tags.title.is_empty() {
             d.tags.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         }
+        d.gain_note = GAIN_NOTES.lock().unwrap().get(path).copied().unwrap_or_default();
         Ok(d)
     }
 
@@ -399,7 +416,7 @@ impl Decoder {
             buf: None,
             gapless_lead,
         };
-        Ok(Decoder { inner, rate, frames, tags, skip: gapless_lead, remaining_valid })
+        Ok(Decoder { inner, rate, frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default() })
     }
 
     fn open_opus(path: &Path) -> Result<Self, String> {
@@ -429,7 +446,7 @@ impl Decoder {
         let trim = Trim::new(head, OPUS_RATE, ch).map_err(err)?;
         let frames = probe_ogg_opus_final_granule(path).map(|gp| gp.saturating_sub(pre_skip));
         let inner = Inner::Opus(Box::new(OpusState { r, dec, trim, ch, block: vec![0.0; MAX_PACKET_SAMPLES * ch] }));
-        Ok(Decoder { inner, rate: OPUS_RATE as u32, frames, tags, skip: 0, remaining_valid: None })
+        Ok(Decoder { inner, rate: OPUS_RATE as u32, frames, tags, skip: 0, remaining_valid: None, gain_note: GainNote::default() })
     }
 
     fn open_caf_opus(path: &Path) -> Result<Self, String> {
@@ -456,6 +473,7 @@ impl Decoder {
             tags: Tags::default(),
             skip: 0,
             remaining_valid: None,
+            gain_note: GainNote::default(),
         })
     }
 

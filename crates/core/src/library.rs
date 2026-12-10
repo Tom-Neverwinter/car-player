@@ -373,6 +373,17 @@ impl Library {
             if !has_stars {
                 let _ = db.execute("ALTER TABLE stats ADD COLUMN stars INTEGER NOT NULL DEFAULT 0", []);
             }
+            let has_gain: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('stats') WHERE name = 'user_db'")
+                .and_then(|mut q| q.exists([]))
+                .unwrap_or(false);
+            if !has_gain {
+                // per-song volume offset, and the loudness scan's gain for files without ReplayGain tags
+                let _ = db.execute_batch(
+                    "ALTER TABLE stats ADD COLUMN user_db REAL NOT NULL DEFAULT 0;
+                     ALTER TABLE stats ADD COLUMN scanned_db REAL;",
+                );
+            }
             let has_lyrics: bool = db
                 .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'lyrics'")
                 .and_then(|mut q| q.exists([]))
@@ -1735,6 +1746,28 @@ impl Library {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Every song's volume notes (offset, scanned gain), for [`crate::decode::GAIN_NOTES`].
+    pub fn gain_notes(&self) -> Vec<(PathBuf, crate::decode::GainNote)> {
+        let Ok(mut q) = self.db.prepare("SELECT path, user_db, scanned_db FROM stats WHERE user_db != 0 OR scanned_db IS NOT NULL") else {
+            return Vec::new();
+        };
+        q.query_map([], |r| {
+            let note = crate::decode::GainNote { user_db: r.get::<_, f64>(1)? as f32, scanned_db: r.get::<_, Option<f64>>(2)?.map(|v| v as f32) };
+            Ok((PathBuf::from(r.get::<_, String>(0)?), note))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Sets "volume for this song" in dB (0 = as is), and updates the in-memory notes the player reads.
+    pub fn set_user_gain(&self, path: &str, db: f32) -> Result<(), String> {
+        let db = db.clamp(-12.0, 12.0);
+        self.ensure_stats(path)?;
+        self.db.execute("UPDATE stats SET user_db = ?2 WHERE path = ?1", params![path, db as f64]).map_err(|e| e.to_string())?;
+        crate::decode::GAIN_NOTES.lock().unwrap().entry(PathBuf::from(path)).or_default().user_db = db;
+        Ok(())
     }
 
     /// The song's 1–5 star rating, 0 = unrated.

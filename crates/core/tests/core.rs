@@ -1577,3 +1577,24 @@ fn multi_value_artists_and_genres_are_split() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn per_song_volume_is_stored_and_loaded() {
+    use player_core::decode::{Decoder, GAIN_NOTES};
+    use player_core::library::Library;
+    let dir = std::env::temp_dir().join(format!("player-songvol-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let song = dir.join("s.flac");
+    std::fs::copy(fx("a-44k.flac"), &song).unwrap();
+    let p = song.to_string_lossy().into_owned();
+    let lib = Library::open(&dir.join("lib.sqlite")).unwrap();
+    lib.set_user_gain(&p, -3.0).unwrap();
+    assert_eq!(Decoder::open(&song).unwrap().gain_note.user_db, -3.0, "the decoder sees it");
+    GAIN_NOTES.lock().unwrap().remove(&song);
+    let notes = lib.gain_notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].1.user_db, -3.0, "and it's saved for the next start");
+    drop(lib);
+    std::fs::remove_dir_all(&dir).ok();
+}
