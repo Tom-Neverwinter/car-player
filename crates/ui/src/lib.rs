@@ -2472,12 +2472,29 @@ impl PlayerApp {
         });
         if (cur_node.starts_with("folder\u{1f}") || cur_node.starts_with("dir\u{1f}"))
             && !is_root
-            && ui.button(RichText::new("Delete folder…").size(12.0).color(p.text_muted)).clicked()
-            && let Ok(lib) = self.core.open_lib()
+            && let Some((_, dir)) = cur_node.split_once('\u{1f}')
         {
-            // the folder's songs; the system deletes the files, the empty folder stays
-            let paths = lib.tracks(&cur_node).map(|t| t.into_iter().map(|t| t.0).collect()).unwrap_or_default();
-            self.ask_delete(paths);
+            let (mut hide, mut delete) = (false, false);
+            ui.horizontal_wrapped(|ui| {
+                hide = ui.button(RichText::new("Hide folder").size(12.0).color(p.text_muted)).clicked();
+                delete = ui.button(RichText::new("Delete folder…").size(12.0).color(p.text_muted)).clicked();
+            });
+            if hide && let Ok(lib) = self.core.open_lib() {
+                let dir = PathBuf::from(dir);
+                if let Err(e) = lib.set_skip_dir(&dir, true) {
+                    self.show_toast(format!("Could not hide the folder: {e}"), None);
+                } else {
+                    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.show_toast(format!("Hid {name}. Show it again in Settings → Library & Tools."), None);
+                    self.nav_stack.pop();
+                    self.core.trigger_scan();
+                }
+            }
+            if delete && let Ok(lib) = self.core.open_lib() {
+                // the folder's songs; the system deletes the files, the empty folder stays
+                let paths = lib.tracks(&cur_node).map(|t| t.into_iter().map(|t| t.0).collect()).unwrap_or_default();
+                self.ask_delete(paths);
+            }
         }
         if let Some(pl) = &edit_pl {
             ui.horizontal(|ui| {
@@ -3998,6 +4015,21 @@ impl PlayerApp {
                         .size(12.5)
                         .color(p.text_muted),
                 );
+                let hidden = self.ensure_lib().map(|l| l.skip_dirs()).unwrap_or_default();
+                if !hidden.is_empty() {
+                    ui.label(RichText::new("Hidden folders:").size(13.0).color(p.text_secondary));
+                    for d in hidden {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button("Show").clicked()
+                                && let Some(lib) = self.ensure_lib()
+                                && lib.set_skip_dir(&d, false).is_ok()
+                            {
+                                self.core.trigger_scan();
+                            }
+                            ui.add(egui::Label::new(RichText::new(d.to_string_lossy()).size(12.0).color(p.text_muted)).wrap());
+                        });
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Hide artists, albums and genres with fewer songs than:").size(13.0).color(p.text_secondary));
                     let cur = self.ensure_lib().and_then(|l| l.get_setting("min_group_songs")).unwrap_or_default();

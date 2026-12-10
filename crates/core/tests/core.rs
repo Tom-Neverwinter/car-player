@@ -1314,3 +1314,36 @@ fn folder_art_found_and_preference_orders_it() {
     FOLDER_ART_FIRST.store(false, Ordering::Relaxed);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn hidden_folders_drop_out_of_the_library_and_come_back() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    let root = std::env::temp_dir().join(format!("player-skip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    for d in ["keep", "skip/deeper"] {
+        std::fs::create_dir_all(m.join(d)).unwrap();
+    }
+    let pcm = vec![0.1f32; 44_100 * 2 * 40];
+    for (f, t) in [("keep/a.flac", "A"), ("skip/b.flac", "B"), ("skip/deeper/c.flac", "C")] {
+        encode_pcm(&pcm, 44_100, &Tags { title: t.into(), ..Tags::default() }, &m.join(f), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    let titles = |lib: &Library| lib.tracks("all").unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    lib.update(&m).unwrap();
+    assert_eq!(titles(&lib), ["A", "B", "C"]);
+
+    lib.set_skip_dir(&m.join("skip"), true).unwrap();
+    assert_eq!(lib.skip_dirs(), [m.join("skip")]);
+    lib.update(&m).unwrap();
+    assert_eq!(titles(&lib), ["A"], "the folder and its subfolders are gone");
+
+    lib.set_skip_dir(&m.join("skip"), false).unwrap();
+    assert!(lib.skip_dirs().is_empty());
+    lib.update(&m).unwrap();
+    assert_eq!(titles(&lib), ["A", "B", "C"]);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}

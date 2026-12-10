@@ -377,6 +377,22 @@ impl Library {
 
     /// Brings the database in line with the files under `root`: directory traversal and tag decoding happen completely
     /// outside SQLite write transactions, and zero write locks are taken when no files changed.
+    /// Folders the user hid from the library (setting `skip_dirs`, one path per line); scans leave them out.
+    pub fn skip_dirs(&self) -> Vec<PathBuf> {
+        self.get_setting("skip_dirs").unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+    }
+
+    /// Hides `dir` (and everything under it) from the next scan on, or shows it again.
+    pub fn set_skip_dir(&self, dir: &Path, hidden: bool) -> Result<(), String> {
+        let mut dirs = self.skip_dirs();
+        dirs.retain(|d| d != dir);
+        if hidden {
+            dirs.push(dir.to_path_buf());
+        }
+        let joined = dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join("\n");
+        self.set_setting("skip_dirs", &joined)
+    }
+
     pub fn update(&mut self, root: &Path) -> Result<usize, String> {
         let e = |e: rusqlite::Error| e.to_string();
         let known: HashMap<String, (i64, i64)> = {
@@ -390,9 +406,11 @@ impl Library {
 
         // Single-pass FUSE walk with zero SQLite lock held!
         let crate::ScannedFiles {
-            audio: disk_audio,
+            audio: mut disk_audio,
             playlists: disk_pls,
         } = crate::scan_all(root);
+        let skip = self.skip_dirs();
+        disk_audio.retain(|(p, ..)| !skip.iter().any(|d| p.starts_with(d)));
 
         let mut seen = std::collections::HashSet::with_capacity(disk_audio.len());
         let mut to_probe: Vec<(PathBuf, String, i64, i64)> = Vec::new();
