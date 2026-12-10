@@ -761,6 +761,8 @@ pub struct PlayerApp {
     search_query: String,
     /// focus the box on the frame search opens, so typing works without a second tap
     search_focus: bool,
+    /// the page changed by a swipe: scroll its tab into view
+    page_swiped: bool,
     cached_items: Vec<Item>,
     cached_node_key: String,
     cached_rev: u64,
@@ -917,6 +919,7 @@ impl PlayerApp {
             search_open: false,
             search_query: String::new(),
             search_focus: false,
+            page_swiped: false,
             cached_items: Vec::new(),
             cached_node_key: String::new(),
             cached_rev: 0,
@@ -2427,6 +2430,9 @@ impl PlayerApp {
                             self.page = pg;
                             self.nav_stack.clear();
                         }
+                        if active && std::mem::take(&mut self.page_swiped) {
+                            resp.scroll_to_me(None);
+                        }
                     }
                 });
             });
@@ -2434,6 +2440,23 @@ impl PlayerApp {
             let (sep_r, _) = ui.allocate_exact_size(Vec2::new(sep_w, 1.0), Sense::hover());
             ui.painter().rect_filled(sep_r, 0.0, p.hairline);
             ui.add_space(4.0);
+
+            // swipe the list sideways for the next/previous page (not on the A–Z rail at the right edge)
+            let list = Rect::from_min_max(ui.cursor().min, ui.max_rect().max - Vec2::new(40.0, 0.0));
+            let swipe = ui.input(|i| {
+                let (from, to) = (i.pointer.press_origin()?, i.pointer.interact_pos()?);
+                let d = to - from;
+                (i.pointer.any_released() && list.contains(from) && d.x.abs() > 80.0 && d.x.abs() > d.y.abs() * 2.0).then_some(d.x)
+            });
+            if let Some(dx) = swipe
+                && let Some(at) = LIB_PAGES.iter().position(|&pg| pg == self.page)
+            {
+                let next = if dx < 0.0 { at + 1 } else { at.wrapping_sub(1) };
+                if let Some(&pg) = LIB_PAGES.get(next) {
+                    self.page = pg;
+                    self.page_swiped = true;
+                }
+            }
         }
 
         let cur_node = self.active_browse_node();
