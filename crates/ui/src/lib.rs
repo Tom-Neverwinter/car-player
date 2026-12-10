@@ -796,9 +796,21 @@ impl PlayerApp {
                     playable: false,
                 },
                 Item {
-                    id: "quiet".into(),
+                    id: "played".into(),
+                    title: "Recently Played".into(),
+                    subtitle: "Newest first".into(),
+                    playable: false,
+                },
+                Item {
+                    id: "most".into(),
                     title: "Most Played".into(),
-                    subtitle: "By completion rate".into(),
+                    subtitle: "By play count".into(),
+                    playable: false,
+                },
+                Item {
+                    id: "quiet".into(),
+                    title: "Quiet Favorites".into(),
+                    subtitle: "Played through, never disliked".into(),
                     playable: false,
                 },
             ];
@@ -1945,7 +1957,7 @@ impl PlayerApp {
                     } else if item.id.starts_with("artist") {
                         Icon::Artist
                     } else if item.id.starts_with("playlist")
-                        || matches!(item.id.as_str(), "keepers" | "recent" | "quiet" | "season" | "review")
+                        || matches!(item.id.as_str(), "keepers" | "recent" | "played" | "most" | "quiet" | "season" | "review")
                     {
                         Icon::Playlist
                     } else {

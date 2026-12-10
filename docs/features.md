@@ -115,7 +115,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Folders**, flat and as a hierarchy *(PA, BP)*
 - [x] ✅ **All tracks** *(PA, BP)*
 - [ ] **Recently added** (tracks and albums) *(PA, BP)*
-- [ ] **Recently played** *(BP)*
+- [x] ✅ **Recently played** *(BP)*
 - [ ] **Most played** (all time / this month) *(PA, BP)*
 - [ ] **Never played** *(BP)*
 - [ ] **Top rated** *(PA, BP)*

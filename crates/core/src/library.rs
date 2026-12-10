@@ -907,6 +907,31 @@ impl Library {
                     albs
                 }
             }
+            // artists and albums whose names hold every word, then the matching tracks
+            "search" => {
+                let words: Vec<String> = rest.split_whitespace().map(|w| format!("%{w}%")).collect();
+                let args: Vec<&str> = words.iter().map(String::as_str).collect();
+                let like = |col: &str| (1..=args.len()).map(|i| format!("{col} LIKE ?{i}")).collect::<Vec<_>>().join(" AND ");
+                if args.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut out = list(
+                        &format!("SELECT {WHO} AS w, '', COUNT(*) FROM tracks t WHERE {} GROUP BY w ORDER BY w COLLATE NOCASE LIMIT 20", like(WHO)),
+                        "artist",
+                        &args,
+                    )?;
+                    out.iter_mut().for_each(|i| i.subtitle = format!("Artist · {}", i.subtitle));
+                    let mut albs = list(
+                        &format!("{albums} WHERE t.album != '' AND {} GROUP BY t.album, w ORDER BY t.album COLLATE NOCASE LIMIT 30", like("t.album")),
+                        "album",
+                        &args,
+                    )?;
+                    albs.iter_mut().for_each(|i| i.subtitle = format!("Album · {}", i.subtitle));
+                    out.extend(albs);
+                    out.extend(self.track_items(node)?);
+                    out
+                }
+            }
             "genres" => list("SELECT t.genre, '', COUNT(*) FROM tracks t GROUP BY t.genre ORDER BY t.genre = '', t.genre COLLATE NOCASE", "genre", &[])?,
             // folders named by their path under the music root, so "Disc 1" folders stay distinguishable
             "folders" => {
@@ -974,6 +999,16 @@ impl Library {
             "season" => (
                 format!("({is_hol_expr}) = 1 AND COALESCE(s.review, 0) = 0"),
                 format!("{WHO} COLLATE NOCASE, t.album, {in_album}"),
+                vec![],
+            ),
+            "played" => (
+                "COALESCE(s.last_played, 0) > 0".into(),
+                "s.last_played DESC LIMIT 200".into(),
+                vec![],
+            ),
+            "most" => (
+                "COALESCE(s.plays, 0) > 0".into(),
+                format!("s.plays DESC, s.last_played DESC, {WHO} COLLATE NOCASE LIMIT 200"),
                 vec![],
             ),
             "review" => ("COALESCE(s.review, 0) != 0".into(), format!("s.last_dislike DESC, {WHO} COLLATE NOCASE, t.title COLLATE NOCASE"), vec![]),

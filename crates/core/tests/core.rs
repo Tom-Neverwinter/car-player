@@ -118,6 +118,23 @@ fn library_sqlite_ratings_cooldowns_and_seasonal_rules() {
     assert_eq!(voice.paths.len(), 3);
     assert!(lib.play_at(&format!("voice{SEP}{SEP}{SEP}{SEP}{SEP}{SEP}no such song"), jul_15_2026).unwrap().is_none());
 
+    // Search lists matching artists and albums before the tracks
+    let hits = lib.children(&format!("search{SEP}fixture")).unwrap();
+    assert_eq!((hits[0].title.as_str(), hits[0].subtitle.as_str(), hits[0].playable), ("Fixture", "Artist · 1 song", false));
+    let hits = lib.children(&format!("search{SEP}tests")).unwrap();
+    assert_eq!((hits[0].title.as_str(), hits[0].subtitle.as_str()), ("Tests", "Album · Fixture"));
+    assert!(hits[1..].iter().all(|i| i.playable), "then the tracks");
+
+    // Recently played and Most played come from the play log
+    assert!(lib.tracks_at("played", jul_15_2026).unwrap().is_empty());
+    let (path_b, title_b) = lib.tracks("all").unwrap().into_iter().find(|t| t.0 != path_c).map(|t| (t.0, t.1)).unwrap();
+    for (p, t) in [(&path_b, 0), (&path_c, 10), (&path_b, 20)] {
+        lib.record_outcome_at(p, 60_000, 60_000, false, jul_15_2026 - 1000 + t).unwrap();
+    }
+    let titles = |n: &str| lib.tracks_at(n, jul_15_2026).unwrap().into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(titles("played"), [title_b.as_str(), "Tone C"]);
+    assert_eq!(titles("most"), [title_b.as_str(), "Tone C"]);
+
     // Like -> Car Keepers
     let st = lib.rate_at(&path_c, 1, jul_15_2026).unwrap();
     assert_eq!(st.likes, 1);

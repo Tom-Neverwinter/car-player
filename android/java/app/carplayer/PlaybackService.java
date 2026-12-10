@@ -434,20 +434,21 @@ public class PlaybackService extends MediaBrowserService {
             }, "recent").start();
             return;
         }
-        new Thread(() -> {
-            List<MediaItem> items = new ArrayList<>();
-            String raw = Native.browse(parent == null ? ROOT : parent);
-            if (!raw.isEmpty()) {
-                for (String line : raw.split("\n")) {
-                    String[] cols = line.split("\t", -1);
-                    if (cols.length < 4) continue;
-                    boolean playable = "1".equals(cols[3]);
-                    String sub = cols[2].isEmpty() ? null : cols[2];
-                    items.add(item(cols[0], cols[1], sub, playable ? MediaItem.FLAG_PLAYABLE : MediaItem.FLAG_BROWSABLE));
-                }
-            }
-            result.sendResult(items);
-        }, "browse").start();
+        new Thread(() -> result.sendResult(browse(parent == null ? ROOT : parent)), "browse").start();
+    }
+
+    private static List<MediaItem> browse(String node) {
+        List<MediaItem> items = new ArrayList<>();
+        String raw = Native.browse(node);
+        if (raw.isEmpty()) return items;
+        for (String line : raw.split("\n")) {
+            String[] cols = line.split("\t", -1);
+            if (cols.length < 4) continue;
+            boolean playable = "1".equals(cols[3]);
+            String sub = cols[2].isEmpty() ? null : cols[2];
+            items.add(item(cols[0], cols[1], sub, playable ? MediaItem.FLAG_PLAYABLE : MediaItem.FLAG_BROWSABLE));
+        }
+        return items;
     }
 
     private static MediaItem item(String id, String title, String subtitle, int flags) {
