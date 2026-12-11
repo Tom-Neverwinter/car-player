@@ -273,6 +273,29 @@ enum Inner {
     Opus(Box<OpusState>),
     CafOpus(Box<CafOpusState>),
     Custom(Box<dyn crate::codecs::FormatDecoder>),
+    /// AAC demuxed by Symphonia, decoded by aac-decoder (which also does HE-AAC: SBR and PS).
+    Aac(Box<AacState>),
+}
+
+struct AacState {
+    fmt: Box<dyn FormatReader>,
+    dec: aac_decoder::Decoder,
+    track: u32,
+    tb: Option<TimeBase>,
+    gapless_lead: usize,
+    /// How to make a fresh decoder (after a seek): the AudioSpecificConfig, else rate and channels.
+    config: (Option<Box<[u8]>>, u32, u8),
+    /// The last block, interleaved (the first one is decoded while opening, to learn the rate).
+    block: Vec<f32>,
+    ch: usize,
+    first: bool,
+}
+
+fn aac_decoder_for(config: &(Option<Box<[u8]>>, u32, u8)) -> Result<aac_decoder::Decoder, String> {
+    match config.0.as_deref().map(aac_decoder::AudioSpecificConfig::parse) {
+        Some(Ok(asc)) => Ok(aac_decoder::Decoder::new(&asc)),
+        _ => aac_decoder::Decoder::from_raw(config.1, config.2).map_err(|e| format!("{e:?}")),
+    }
 }
 
 pub struct Decoder {
@@ -607,7 +630,12 @@ impl Decoder {
         let t = p.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| format!("{}: no audio track", path.display()))?;
         let (track, cp) = (t.id, t.codec_params.clone());
         let rate = cp.sample_rate.ok_or_else(|| format!("{}: no sample rate", path.display()))?;
-        let dec = symphonia::default::get_codecs().make(&cp, &DecoderOptions { verify }).map_err(|e| format!("{}: {e}", path.display()))?;
+        let is_aac = cp.codec == symphonia::core::codecs::CODEC_TYPE_AAC;
+        let dec = if is_aac {
+            None
+        } else {
+            Some(symphonia::default::get_codecs().make(&cp, &DecoderOptions { verify }).map_err(|e| format!("{}: {e}", path.display()))?)
+        };
         // container tags (Vorbis comments, MP4 atoms) first, then any ID3v2 found ahead of the stream
         let mut tags = Tags::default();
         if let Some(r) = p.format.metadata().current() {
@@ -623,6 +651,9 @@ impl Decoder {
         // `offset`+`blockSize` header toward `n_frames`; fix both from the AIFF chunk headers directly.
         patch_aiff_info(path, &mut frames, &mut tags);
         let remaining_valid = tags.gapless_valid;
+        let Some(dec) = dec else {
+            return Self::open_aac(p.format, track, &cp, frames, tags, gapless_lead, path);
+        };
         let inner = Inner::Sym {
             fmt: p.format,
             dec,
@@ -632,6 +663,55 @@ impl Decoder {
             gapless_lead,
         };
         Ok(Decoder { inner, rate, frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default(), cue: None, cue_left: None })
+    }
+
+    /// AAC through aac-decoder. The first block is decoded now: HE-AAC sounds at twice the rate the container gives.
+    fn open_aac(
+        mut fmt: Box<dyn FormatReader>,
+        track: u32,
+        cp: &symphonia::core::codecs::CodecParameters,
+        frames: Option<u64>,
+        tags: Tags,
+        gapless_lead: usize,
+        path: &Path,
+    ) -> Result<Self, String> {
+        let core_rate = cp.sample_rate.unwrap_or(44_100);
+        let config = (cp.extra_data.clone(), core_rate, cp.channels.map_or(2, |c| c.count() as u8));
+        let mut dec = aac_decoder_for(&config).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut first = None;
+        for _ in 0..64 {
+            let Ok(pkt) = fmt.next_packet() else { break };
+            if pkt.track_id() != track {
+                continue;
+            }
+            if let Ok(s) = dec.decode(pkt.buf())
+                && !s.is_empty()
+            {
+                first = Some((s.interleaved().to_vec(), s.channels(), s.sample_rate()));
+                break;
+            }
+        }
+        let (block, ch, rate) = first.ok_or_else(|| format!("{}: no AAC audio", path.display()))?;
+        // the length is in the container's time units: as seconds, then at the rate it really plays
+        let frames = match (tags.gapless_valid, cp.n_frames, cp.time_base) {
+            (Some(v), ..) => Some(v),
+            (None, Some(n), Some(tb)) => Some(n * tb.numer as u64 * rate as u64 / tb.denom as u64),
+            (None, Some(n), None) => Some(n * rate as u64 / core_rate as u64),
+            _ => frames,
+        };
+        let remaining_valid = tags.gapless_valid;
+        let st = AacState { fmt, dec, track, tb: cp.time_base, gapless_lead, config, block, ch, first: true };
+        Ok(Decoder {
+            inner: Inner::Aac(Box::new(st)),
+            rate,
+            frames,
+            tags,
+            skip: gapless_lead,
+            remaining_valid,
+            gain_note: GainNote::default(),
+            cue: None,
+            cue_left: None,
+        })
     }
 
     fn open_opus(path: &Path) -> Result<Self, String> {
@@ -754,6 +834,24 @@ impl Decoder {
                     let k = &block[trim.keep_range(&pkt, n * *ch)];
                     (k, *ch)
                 }
+                Inner::Aac(st) => {
+                    let AacState { fmt, dec, track, block, ch, first, .. } = &mut **st;
+                    if !std::mem::take(first) {
+                        let pkt = fmt.next_packet().ok()?;
+                        if pkt.track_id() != *track {
+                            continue;
+                        }
+                        // a corrupt packet: skip it
+                        let Ok(s) = dec.decode(pkt.buf()) else { continue };
+                        if s.is_empty() {
+                            continue;
+                        }
+                        *ch = s.channels();
+                        block.clear();
+                        block.extend_from_slice(s.interleaved());
+                    }
+                    (&block[..], *ch)
+                }
                 Inner::Custom(_) => unreachable!(),
             };
             let frames = x.len() / ch;
@@ -813,6 +911,19 @@ impl Decoder {
                 *trim = Trim::new(r.head(), OPUS_RATE, *ch).map_err(|e| e.to_string())?;
                 self.skip = (ms * self.rate as u64 / 1000) as usize;
             }
+            Inner::Aac(st) => {
+                let lead_ms = (st.gapless_lead as u64 * 1000) / self.rate.max(1) as u64;
+                let adj_ms = ms + lead_ms;
+                let time = Time::new(adj_ms / 1000, (adj_ms % 1000) as f64 / 1000.0);
+                let s = st.fmt.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(st.track) }).map_err(|e| e.to_string())?;
+                st.dec = aac_decoder_for(&st.config)?;
+                st.first = false;
+                let d = s.required_ts.saturating_sub(s.actual_ts);
+                self.skip = st.tb.map_or(d, |tb| d * tb.numer as u64 * self.rate as u64 / tb.denom as u64) as usize;
+                if let Some(total_valid) = self.tags.gapless_valid {
+                    self.remaining_valid = Some(total_valid.saturating_sub(ms * self.rate as u64 / 1000));
+                }
+            }
             Inner::Custom(c) => {
                 c.seek_ms(ms)?;
                 self.skip = 0;
@@ -825,7 +936,7 @@ impl Decoder {
     pub fn verify(&mut self) -> Option<bool> {
         match &mut self.inner {
             Inner::Sym { dec, .. } => dec.finalize().verify_ok,
-            Inner::Opus(_) | Inner::CafOpus(_) | Inner::Custom(_) => None,
+            Inner::Opus(_) | Inner::CafOpus(_) | Inner::Custom(_) | Inner::Aac(_) => None,
         }
     }
 

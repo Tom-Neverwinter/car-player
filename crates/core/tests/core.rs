@@ -2364,3 +2364,56 @@ fn wavpack_plays_with_its_ape_tags_and_seeks() {
     assert!((after[0] * 32_768.0 - src[at] as f32).abs() < 0.5 && (after[1] * 32_768.0 - src[at + 1] as f32).abs() < 0.5, "seek is sample-exact");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn aac_and_he_aac_play_at_their_real_rate() {
+    use chelys_aac::{Config, Encoder, Profile, Rate};
+    let dir = std::env::temp_dir().join(format!("player-aac-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pcm: Vec<f32> = (0..44_100 * 2).map(|t| 0.4 * (std::f32::consts::TAU * 440.0 * t as f32 / 44_100.0).sin()).flat_map(|x| [x, x]).collect();
+    for (name, profile, kbps) in [("lc.aac", Profile::Lc, 128_000), ("he.aac", Profile::He, 48_000), ("hev2.aac", Profile::HeV2, 32_000)] {
+        let mut enc = Encoder::new(Config::new(44_100, 2, Rate::Constant { bits_per_second: kbps }).profile(profile)).unwrap();
+        let mut aac = Vec::new();
+        enc.encode_interleaved(&pcm, &mut aac).unwrap();
+        enc.finish(&mut aac);
+        let path = dir.join(name);
+        std::fs::write(&path, aac).unwrap();
+        let mut d = player_core::decode::Decoder::open(&path).unwrap();
+        assert_eq!(d.rate, 44_100, "{name}: SBR doubles the 22.05 kHz core back to 44.1 kHz");
+        let mut out = Vec::new();
+        while let Some(b) = d.next() {
+            out.extend(b);
+        }
+        let secs = out.len() as f32 / 2.0 / 44_100.0;
+        assert!((1.9..2.3).contains(&secs), "{name}: {secs} s");
+        let mid = &out[44_100..44_100 * 3];
+        let rms = (mid.iter().map(|v| v * v).sum::<f32>() / mid.len() as f32).sqrt();
+        assert!((0.2..0.4).contains(&rms), "{name}: the tone comes through at its level (0.28): {rms}");
+    }
+    // the same in M4A, where Symphonia reads the MP4 and gives the packets
+    for (name, profile, kbps) in [("lc.m4a", Profile::Lc, 128_000), ("he.m4a", Profile::He, 48_000)] {
+        let mut enc = chelys_mp4::aac::encode::Encoder::new(Config::new(44_100, 2, Rate::Constant { bits_per_second: kbps }).profile(profile)).unwrap();
+        enc.encode_interleaved(&pcm).unwrap();
+        let mut mp4 = Vec::new();
+        enc.finish(&mut mp4).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, mp4).unwrap();
+        let mut d = player_core::decode::Decoder::open(&path).unwrap();
+        assert_eq!(d.rate, 44_100, "{name}");
+        let n = d.frames.unwrap();
+        // Symphonia 0.5 ignores the edit list, so the encoder's padding counts too
+        assert!((86_000..96_000).contains(&n), "{name}: 2 s long: {n}");
+        let mut out = Vec::new();
+        while let Some(b) = d.next() {
+            out.extend(b);
+        }
+        let mid = &out[44_100..44_100 * 3];
+        let rms = (mid.iter().map(|v| v * v).sum::<f32>() / mid.len() as f32).sqrt();
+        assert!((0.2..0.4).contains(&rms), "{name}: {rms}");
+        d.seek(1_000).unwrap();
+        let after: Vec<f32> = (0..4).filter_map(|_| d.next()).flatten().collect();
+        let rms = (after.iter().map(|v| v * v).sum::<f32>() / after.len() as f32).sqrt();
+        assert!((0.15..0.4).contains(&rms), "{name}: plays on after a seek: {rms}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

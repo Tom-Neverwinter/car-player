@@ -38,6 +38,9 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
         return None;
     }
 
+    if crate::adts::is_adts(&head) {
+        return Some(crate::adts::open(path));
+    }
     if &head[..4] == b"MAC " {
         return Some(crate::apewv::open_ape(path));
     }
@@ -71,6 +74,9 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
         let mut magic = [0u8; 4];
         if f.seek(SeekFrom::Start(tta_off)).is_ok() && f.read_exact(&mut magic).is_ok() && &magic == b"TTA1" {
             return Some(TtaDecoder::open(path, tta_off, id3_tags));
+        }
+        if crate::adts::is_adts(&magic) {
+            return Some(crate::adts::open(path));
         }
     } else if &head[..4] == b"TTA1" {
         return Some(TtaDecoder::open(path, 0, id3_tags));
@@ -1009,7 +1015,7 @@ impl FormatDecoder for TtaDecoder {
 // Shared ID3v2 / RIFF INFO metadata readers for custom containers
 // =============================================================================
 
-fn synchsafe_u32(b: &[u8]) -> u32 {
+pub(crate) fn synchsafe_u32(b: &[u8]) -> u32 {
     ((b[0] as u32 & 0x7F) << 21) | ((b[1] as u32 & 0x7F) << 14) | ((b[2] as u32 & 0x7F) << 7) | (b[3] as u32 & 0x7F)
 }
 

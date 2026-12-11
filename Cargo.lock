@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "aac-decoder"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "311852a19f207db3aed8f3f582a16b722ef4e32267964d026b7accd49ab3c195"
+
+[[package]]
 name = "accesskit"
 version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -332,6 +338,30 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+]
+
+[[package]]
+name = "chelys-aac"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52b6c96d8e3df24e18ff4eb823232f150516fe1732964fc7a6f969a3fb4ab1d5"
+dependencies = [
+ "chelys-core",
+]
+
+[[package]]
+name = "chelys-core"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b08b4707d374f4bfe1bd8cfc9f07b338a46da62eb2d64f6778579a40928af6b5"
+
+[[package]]
+name = "chelys-mp4"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30994c5f2612b3618010dc2b356de6e1e0d32b0905638a32bfa11e439c9e8b89"
+dependencies = [
+ "chelys-aac",
 ]
 
 [[package]]
@@ -2293,8 +2323,11 @@ dependencies = [
 name = "player-core"
 version = "0.1.0"
 dependencies = [
+ "aac-decoder",
  "ape-decoder",
  "base64 0.22.1",
+ "chelys-aac",
+ "chelys-mp4",
  "cpal",
  "encoding_rs",
  "md-5",

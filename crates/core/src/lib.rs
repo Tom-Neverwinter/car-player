@@ -1,5 +1,6 @@
 //! The player core: everything that is not Android glue, so it builds and tests on the desktop too.
 
+pub mod adts;
 pub mod apewv;
 pub mod chapters;
 pub mod codecs;

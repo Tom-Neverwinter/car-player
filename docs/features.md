@@ -79,7 +79,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **TTA**
 - [x] ✅ **Tracker: MOD/XM/S3M/IT** 📋
 - [x] **Game music: NSF, SPC, GBS, VGM** 📋
-- [x] **HE-AAC (SBR/PS)** 📋
+- [x] ✅ **HE-AAC (SBR/PS)**: AAC (raw .aac and M4A) decodes with aac-decoder, which does SBR and parametric stereo
 - [x] **WMA, PSF** (last) 📋
 - [x] ✅ **MIDI with a SoundFont** *(Plan table)*
 - [x] ✅ **CUE sheets** (one big file shown as tracks) *(PA)*
