@@ -77,6 +77,9 @@ pub struct CoreContext {
     art_epoch: AtomicU64,
     /// A message for the UI's toast from another thread (e.g. the result of a delete).
     pub notice: Mutex<Option<String>>,
+    /// The music folder shared on the network (WebDAV + DLNA), and where to reach it or why it isn't running.
+    share: Mutex<Option<player_core::share::Share>>,
+    pub share_status: Mutex<String>,
 }
 
 impl CoreContext {
@@ -208,6 +211,8 @@ impl CoreContext {
             output_desc: Mutex::new(String::new()),
             last_rating: Mutex::new(None),
             notice: Mutex::new(None),
+            share: Mutex::new(None),
+            share_status: Mutex::new(String::new()),
         });
 
         let saver_ctx = Arc::clone(&ctx);
@@ -220,6 +225,7 @@ impl CoreContext {
             .name("startup-init".into())
             .spawn(move || {
                 startup_ctx.restore_session();
+                startup_ctx.apply_share();
                 // Let the first UI frames render smoothly before starting background FUSE folder diffing.
                 std::thread::sleep(Duration::from_millis(900));
                 startup_ctx.trigger_scan();
@@ -685,6 +691,45 @@ impl CoreContext {
 
     pub fn open_lib(&self) -> Result<Library, String> {
         Library::open(&self.db_path)
+    }
+
+    /// Starts, restarts or stops the network share to match the settings.
+    pub fn apply_share(&self) {
+        let lib = self.open_lib().ok();
+        let get = |k: &str| lib.as_ref().and_then(|l| l.get_setting(k)).unwrap_or_default();
+        let mut slot = self.share.lock().unwrap();
+        *slot = None;
+        if get("share_on") != "1" {
+            self.share_status.lock().unwrap().clear();
+            self.platform_call("multicastLock", "0".into());
+            return;
+        }
+        let cfg = player_core::share::Config {
+            root: self.music_dir.lock().unwrap().clone(),
+            port: get("share_port").trim().parse().unwrap_or(8200),
+            write: get("share_write") == "1",
+            password: get("share_pass"),
+            name: "Snowbeat".into(),
+        };
+        // the old server lets go of the port a moment after it's dropped
+        let mut res = player_core::share::start(cfg.clone());
+        for _ in 0..10 {
+            if res.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            res = player_core::share::start(cfg.clone());
+        }
+        *self.share_status.lock().unwrap() = match res {
+            Ok(sh) => {
+                let ip = player_core::share::lan_ip().map_or("this device's address".into(), |ip| ip.to_string());
+                let url = format!("http://{ip}:{}/", sh.port());
+                *slot = Some(sh);
+                self.platform_call("multicastLock", "1".into());
+                url
+            }
+            Err(e) => format!("Couldn't start: {e}"),
+        };
     }
 
     pub fn bump_rev(&self) {
@@ -1569,6 +1614,8 @@ pub struct PlayerApp {
     radio_new: (String, String),
     /// Kodi's address, user and password as typed (loaded from settings when first shown).
     kodi_form: Option<[String; 3]>,
+    /// Network share: password, port.
+    share_form: Option<[String; 2]>,
     /// Home Assistant's address, token and holiday switch as typed.
     ha_form: Option<[String; 3]>,
     /// Multi-select: the songs picked (paths) and the list they were picked in.
@@ -1788,6 +1835,7 @@ impl PlayerApp {
             selected_node: String::new(),
             radio_new: Default::default(),
             kodi_form: None,
+            share_form: None,
             ha_form: None,
             album_grid: ["album_grid", "folder_grid"].map(|k| cfg.get(k).is_some_and(|s| s == "1")),
             grid_size: cfg.get("grid_size").and_then(|s| s.parse().ok()).unwrap_or(150.0),
@@ -7160,6 +7208,57 @@ impl PlayerApp {
                 }
             });
 
+            settings_fold(ui, &p, card_cr, "Share on the network", |ui| {
+                let lib_get = |s: &mut Self, k: &str| s.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default();
+                ui.label(
+                    RichText::new("Others on your Wi-Fi can play the music folder: TVs and other DLNA players find \"Snowbeat\" by themselves; browsers, VLC, Kodi and file managers (WebDAV: Windows \"Map network drive\", macOS \"Connect to Server\") use the address below. With a password, DLNA is off (DLNA devices can't log in).")
+                        .size(12.5)
+                        .color(p.text_secondary),
+                );
+                let mut changed = false;
+                let mut on = lib_get(self, "share_on") == "1";
+                if ui.checkbox(&mut on, "Share the music folder").changed() {
+                    self.save_setting("share_on", if on { "1" } else { "0" });
+                    changed = true;
+                }
+                let keys = ["share_pass", "share_port"];
+                if self.share_form.is_none() {
+                    self.share_form = Some(keys.map(|k| self.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default()));
+                }
+                let mut save = false;
+                if let Some(form) = self.share_form.as_mut() {
+                    for (i, (lbl, hint)) in [("Password", "none: anyone on the network"), ("Port", "8200")].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(*lbl).size(12.5));
+                            save |= ui.add(TextEdit::singleline(&mut form[i]).hint_text(*hint).password(i == 0).desired_width(200.0)).lost_focus();
+                        });
+                    }
+                }
+                if save && let Some(form) = self.share_form.clone() {
+                    for (k, v) in keys.iter().zip(form) {
+                        self.save_setting(k, v.trim());
+                    }
+                    changed = true;
+                }
+                let has_pass = !lib_get(self, "share_pass").is_empty();
+                let mut write = lib_get(self, "share_write") == "1";
+                if ui
+                    .add_enabled(has_pass, egui::Checkbox::new(&mut write, "Others can add, rename and delete files"))
+                    .on_disabled_hover_text("Needs a password")
+                    .changed()
+                {
+                    self.save_setting("share_write", if write { "1" } else { "0" });
+                    changed = true;
+                }
+                if changed {
+                    let core = Arc::clone(&self.core);
+                    std::thread::spawn(move || core.apply_share());
+                }
+                let status = self.core.share_status.lock().unwrap().clone();
+                if !status.is_empty() {
+                    ui.label(RichText::new(status).size(14.0).strong());
+                }
+            });
             settings_fold(ui, &p, card_cr, "Library & Tools", |ui| {
                 ui.label(RichText::new("Long-press on a song shows").size(13.0).strong());
                 let cur = self.press_actions();

@@ -167,6 +167,26 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    private android.net.wifi.WifiManager.MulticastLock multicast;
+    private static final int LAN_PERMISSION = 7;
+
+    /** "1": hold a multicast lock so DLNA searches reach the network share; "0": let go. */
+    public void multicastLock(String on) {
+        runOnUiThread(() -> {
+            if (multicast == null) {
+                multicast = getApplicationContext().getSystemService(android.net.wifi.WifiManager.class).createMulticastLock("snowbeat-share");
+                multicast.setReferenceCounted(false);
+            }
+            // newer Android blocks the local network, both ways, until the user allows it
+            String lan = "android.permission.ACCESS_LOCAL_NETWORK";
+            if ("1".equals(on) && checkSelfPermission(lan) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[] {lan}, LAN_PERMISSION);
+            }
+            if ("1".equals(on)) multicast.acquire();
+            else if (multicast.isHeld()) multicast.release();
+        });
+    }
+
     public void requestAllFiles(String unused) {
         runOnUiThread(() -> {
             if (android.os.Environment.isExternalStorageManager()) {
@@ -647,6 +667,14 @@ public class MainActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == LAN_PERMISSION) {
+            // refused before, Android doesn't ask again: the app's own permission page is the way back
+            if (results.length > 0 && results[0] != PackageManager.PERMISSION_GRANTED) {
+                Native.notice("To share music, allow Snowbeat on the local network: Permissions → Nearby devices / Local network");
+                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+            }
+            return;
+        }
         if (code == BT_PERMISSION) { // the format line's Bluetooth codec, not the music folder
             if (PlaybackService.live != null) PlaybackService.live.reportOutput();
             return;
