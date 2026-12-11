@@ -475,12 +475,26 @@ mod jni_glue {
             }
         }));
         log("starting egui NativeActivity UI");
+        // Each Activity runs its own UI loop and the process (and playback) outlives them; a new Activity starts
+        // before Android destroys the old one (#229). The old loop ends on Android's onDestroy (vendor/winit), and
+        // eframe's exit then panics looking for the window that is already gone: caught, so this thread returns and
+        // onDestroy, which waits for it, completes.
         let options = eframe::NativeOptions {
             android_app: Some(app),
             ..Default::default()
         };
-        if let Err(e) = eframe::run_native("Snowbeat", options, Box::new(move |_cc| Ok(Box::new(PlayerApp::new(ctx))))) {
-            log(&format!("eframe exited: {e}"));
+        let c = Arc::clone(&ctx);
+        let run = std::panic::AssertUnwindSafe(move || eframe::run_native("Snowbeat", options, Box::new(move |_cc| Ok(Box::new(PlayerApp::new(c))))));
+        match std::panic::catch_unwind(run) {
+            Ok(Err(e)) => log(&format!("eframe exited: {e}")),
+            Err(_) => log("eframe ended in a panic (logged above)"),
+            Ok(Ok(())) => {}
         }
+        // the Activity these hooks call into is gone; the next one sets its own
+        ctx.set_screen_on_hook(Arc::new(|_| {}));
+        ctx.set_delete_hook(Arc::new(|_| {}));
+        ctx.set_platform_hook(Arc::new(|_, _| {}));
+        ctx.set_file_hook(Arc::new(|_| {}));
+        log("UI closed with its Activity");
     }
 }

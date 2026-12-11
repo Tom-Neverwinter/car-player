@@ -5,3 +5,8 @@ members = ["crates/core", "crates/encode", "crates/ui", "crates/android"]
 [profile.release]
 lto = true
 codegen-units = 1
+
+# winit 0.30.13 with two Android changes (vendor/winit, see "Snowbeat patch"): Android's onDestroy ends the event loop,
+# and a later Activity in the same process may start a new one (#229)
+[patch.crates-io]
+winit = { path = "vendor/winit" }
