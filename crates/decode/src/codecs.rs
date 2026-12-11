@@ -25,8 +25,40 @@ pub struct OpenedCustom {
     pub tags: Tags,
 }
 
+/// Extensions of formats that hold many songs per file; the library lists each as `file#NN` (1-based).
+pub const MULTI_SONG: [&str; 2] = ["nsf", "nsfe"];
+
+/// How many songs a many-song file holds (None for other files).
+pub fn song_count(path: &Path) -> Option<u32> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        #[cfg(feature = "nsf")]
+        "nsf" | "nsfe" => crate::nsf::songs(path),
+        _ => None,
+    }
+}
+
+/// The file and 1-based song of a `file#NN` path into a many-song file.
+pub fn split_song(path: &Path) -> Option<(std::path::PathBuf, u32)> {
+    let (file, n) = path.to_str()?.rsplit_once('#')?;
+    let ext = Path::new(file).extension()?.to_str()?.to_ascii_lowercase();
+    let n: u32 = n.parse().ok().filter(|&n| n > 0)?;
+    MULTI_SONG.contains(&ext.as_str()).then(|| (file.into(), n))
+}
+
+/// The path of song `n` (1-based) of a many-song file.
+pub fn song_path(file: &Path, n: u32) -> std::path::PathBuf {
+    let mut s = file.as_os_str().to_owned();
+    s.push(format!("#{n:02}"));
+    s.into()
+}
+
 /// Inspects magic bytes at the start of `path` (skipping leading ID3v2 if present) to dispatch custom decoders.
 pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
+    #[cfg(feature = "nsf")]
+    if let Some((file, n)) = split_song(path) {
+        return Some(crate::nsf::open_song(&file, n - 1));
+    }
     // MOD has no magic at the start: tracker modules go by extension
     #[cfg(feature = "tracker")]
     if path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::tracker::EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())) {
@@ -58,6 +90,10 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     #[cfg(feature = "spc")]
     if crate::spc::is_spc(&head) {
         return Some(crate::spc::open(path));
+    }
+    #[cfg(feature = "nsf")]
+    if crate::nsf::is_nsf(&head) {
+        return Some(crate::nsf::open(path));
     }
     #[cfg(feature = "midi")]
     if &head[..4] == b"MThd" {

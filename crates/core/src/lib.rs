@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 /// No `mp4`: in a music folder those are music videos; audio-only MP4 is `.m4a`.
 pub const EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
-    "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it", "psf", "minipsf", "spc", "ape", "wv", "wma",
+    "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it", "psf", "minipsf", "spc", "nsf", "nsfe", "ape", "wv", "wma",
 ];
 
 /// Every playable audio file under `root`, sorted by path; hidden folders (`.thumbnails` and the like)
@@ -92,6 +92,16 @@ pub fn scan_all(root: &Path) -> ScannedFiles {
             }
         }
     }
+    // a many-song file (NSF) is listed as its songs
+    let mut songs = Vec::new();
+    audio.retain(|(p, mtime, size)| match codecs::song_count(p).filter(|&n| n > 1) {
+        Some(n) => {
+            songs.extend((1..=n).map(|i| (codecs::song_path(p, i), *mtime, *size)));
+            false
+        }
+        None => true,
+    });
+    audio.extend(songs);
     // a CUE sheet's album file is listed as the sheet's tracks instead
     for (sheet, cue_mtime) in cues {
         let Some(c) = cue::parse(&sheet) else { continue };
