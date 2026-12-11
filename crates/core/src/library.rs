@@ -419,6 +419,8 @@ impl Library {
                  CREATE TABLE IF NOT EXISTS loudness_checked(path TEXT PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS art_override(folder TEXT PRIMARY KEY, image TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS lastfm_bio(artist TEXT PRIMARY KEY, bio TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS sonic(path TEXT PRIMARY KEY, bpm REAL NOT NULL, key INTEGER NOT NULL,
+                    energy REAL NOT NULL, bright REAL NOT NULL);
                  CREATE TABLE IF NOT EXISTS lastfm_tags(path TEXT PRIMARY KEY, tags TEXT NOT NULL, holiday INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS lastfm_outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, artist TEXT NOT NULL,
                     title TEXT NOT NULL, album TEXT NOT NULL, at INTEGER NOT NULL, dur INTEGER NOT NULL);
@@ -2032,6 +2034,66 @@ impl Library {
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
+    }
+
+    /// Songs not yet measured by [`crate::sonic::analyze`] (internet streams left out).
+    pub fn sonic_todo(&self) -> Vec<String> {
+        let sql = "SELECT path FROM tracks WHERE path NOT IN (SELECT path FROM sonic) AND path NOT LIKE 'http%' ORDER BY path";
+        let Ok(mut q) = self.db.prepare(sql) else { return Vec::new() };
+        q.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Keeps a song's measurements; None marks it as unmeasurable so it isn't tried again.
+    pub fn save_sonic(&self, path: &str, f: Option<&crate::sonic::Features>) -> Result<(), String> {
+        let f = f.copied().unwrap_or(crate::sonic::Features { bpm: 0.0, key: 0, energy: 0.0, bright: 0.0 });
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO sonic(path, bpm, key, energy, bright) VALUES(?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![path, f.bpm, f.key, f.energy, f.bright],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Every measured song still in the library.
+    pub fn sonic_all(&self) -> Vec<(String, crate::sonic::Features)> {
+        let sql = "SELECT s.path, s.bpm, s.key, s.energy, s.bright FROM sonic s JOIN tracks t ON t.path = s.path WHERE s.bpm > 0";
+        let Ok(mut q) = self.db.prepare(sql) else { return Vec::new() };
+        q.query_map([], |r| Ok((r.get(0)?, crate::sonic::Features { bpm: r.get(1)?, key: r.get(2)?, energy: r.get(3)?, bright: r.get(4)? })))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn sonic_of(&self, path: &str) -> Option<crate::sonic::Features> {
+        self.db
+            .query_row("SELECT bpm, key, energy, bright FROM sonic WHERE path = ?1 AND bpm > 0", [path], |r| {
+                Ok(crate::sonic::Features { bpm: r.get(0)?, key: r.get(1)?, energy: r.get(2)?, bright: r.get(3)? })
+            })
+            .ok()
+    }
+
+    /// "Sounds like" radio: the seed, then the `n` measured songs that sound most like it.
+    pub fn sonic_radio(&self, seed: &str, n: usize) -> Vec<String> {
+        let Some(s) = self.sonic_of(seed) else { return Vec::new() };
+        let mut all: Vec<(f32, String)> =
+            self.sonic_all().into_iter().filter(|(p, _)| p != seed).map(|(p, f)| (crate::sonic::distance(&s, &f), p)).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        std::iter::once(seed.to_string()).chain(all.into_iter().take(n).map(|x| x.1)).collect()
+    }
+
+    /// Sonic Adventure: `steps` songs from `from` to `to`, each one a little more like `to` and less like `from`.
+    pub fn sonic_adventure(&self, from: &str, to: &str, steps: usize) -> Vec<String> {
+        let (Some(a), Some(b)) = (self.sonic_of(from), self.sonic_of(to)) else { return Vec::new() };
+        let mut pool: Vec<(String, crate::sonic::Features)> = self.sonic_all().into_iter().filter(|(p, _)| p != from && p != to).collect();
+        let mut out = vec![from.to_string()];
+        for i in 1..steps.saturating_sub(1) {
+            let t = i as f32 / (steps - 1) as f32;
+            let cost = |f: &crate::sonic::Features| (1.0 - t) * crate::sonic::distance(&a, f) + t * crate::sonic::distance(&b, f);
+            let Some(best) = (0..pool.len()).min_by(|&x, &y| cost(&pool[x].1).total_cmp(&cost(&pool[y].1))) else { break };
+            out.push(pool.swap_remove(best).0);
+        }
+        out.push(to.to_string());
+        out
     }
 
     /// One song from each album folder that has no hand-picked cover: (folder, artist, album, song path).

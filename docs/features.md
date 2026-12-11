@@ -247,9 +247,9 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Skip silence** at the start/end of tracks *(Research)*
 - [x] ✅ **Automatic track/album ReplayGain** (album gain when a whole album plays in order) *(Research)*
 - [x] ✅ **ReplayGain 2.0 and R128 tags** (`R128_TRACK_GAIN` in Opus, -18 LUFS reference) *(Research)*
-- [ ] **On-device sonic analysis** (BPM, key, energy, similarity), check model licenses first *(Research)*
-- [ ] **Sonically similar radio and Guest DJ modes** *(Research)*
-- [ ] **Sonic Adventure**: a playlist that travels from one track to another *(Research)*
+- [x] ✅ **On-device sonic analysis** (BPM, key, energy, similarity), check model licenses first *(Research)*: plain DSP, no model (so no model licence): Settings → Library & Tools → Measure songs
+- [ ] **Sonically similar radio and Guest DJ modes** *(Research)* — 🟡 "Songs like this" radio done (tap the BPM on Now Playing, or long-press); Guest DJ not yet
+- [x] ✅ **Sonic Adventure**: a playlist that travels from one track to another *(Research)*: long-press a song → Sonic Adventure to this song
 - [x] ✅ **Time-of-day and weekday mixes** (daylist style, from our play log) *(Research)*
 - [x] ✅ **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
 - [x] ✅ **Endless Auto-DJ queue** refilled by rule *(Research)*

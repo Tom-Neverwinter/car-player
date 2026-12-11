@@ -2417,3 +2417,42 @@ fn aac_and_he_aac_play_at_their_real_rate() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn sonic_analysis_feeds_radio_and_adventure() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::Library;
+    use player_core::sonic::Features;
+    let root = std::env::temp_dir().join(format!("player-sonic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let m = root.join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    // five songs; one is really measured, the others get made-up measurements
+    let rate = 22_050;
+    let beat = rate * 60 / 120;
+    let pcm: Vec<f32> = (0..rate * 12).flat_map(|i| [(-((i % beat) as f32) / 300.0).exp() * ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.5; 2]).collect();
+    let names = ["a", "b", "c", "d", "e"];
+    for n in names {
+        encode_pcm(&pcm, rate as u32, &Tags { title: n.into(), ..Tags::default() }, &m.join(format!("{n}.flac")), EncodeFormat::Flac).unwrap();
+    }
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&m).unwrap();
+    let p = |n: &str| m.join(format!("{n}.flac")).to_string_lossy().into_owned();
+    assert_eq!(lib.sonic_todo().len(), 5);
+    let measured = player_core::sonic::analyze(std::path::Path::new(&p("a"))).unwrap();
+    assert!((measured.bpm - 120.0).abs() < 2.0, "{measured:?}");
+    lib.save_sonic(&p("a"), Some(&measured)).unwrap();
+    // b..e step away from a in tempo
+    for (i, n) in ["b", "c", "d", "e"].iter().enumerate() {
+        lib.save_sonic(&p(n), Some(&Features { bpm: measured.bpm * (1.0 + 0.1 * (i + 1) as f32), ..measured })).unwrap();
+    }
+    assert!(lib.sonic_todo().is_empty());
+    assert_eq!(lib.sonic_radio(&p("a"), 3), [p("a"), p("b"), p("c"), p("d")]);
+    assert_eq!(lib.sonic_adventure(&p("a"), &p("e"), 5), [p("a"), p("b"), p("c"), p("d"), p("e")]);
+    // an unmeasurable song is remembered and left out
+    lib.save_sonic(&p("e"), None).unwrap();
+    assert_eq!(lib.sonic_all().len(), 4);
+    assert!(lib.sonic_radio(&p("e"), 3).is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}

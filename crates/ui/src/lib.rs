@@ -970,6 +970,37 @@ impl CoreContext {
         }
     }
 
+    /// Measures every song not yet measured (tempo, key, energy), in the background.
+    pub fn sonic_scan(self: &Arc<Self>) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return self.notify("Already measuring songs");
+        }
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new().name("sonic".into()).spawn(move || {
+            let msg = match me.open_lib() {
+                Err(e) => e,
+                Ok(lib) => {
+                    let todo = lib.sonic_todo();
+                    me.notify(format!("Measuring {} songs in the background…", todo.len()));
+                    let mut done = 0;
+                    for path in todo {
+                        let f = player_core::sonic::analyze(Path::new(&path));
+                        done += usize::from(f.is_some());
+                        let _ = lib.save_sonic(&path, f.as_ref());
+                    }
+                    me.bump_rev();
+                    format!("Measured {done} songs: \"Songs like this\" and Sonic Adventure can use them")
+                }
+            };
+            BUSY.store(false, Ordering::Release);
+            me.notify(msg);
+        });
+        if spawned.is_err() {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+
     /// Finds album folders with no cover at all and fetches one from Last.fm for each, kept in the app's own folder.
     pub fn lastfm_cover_scan(self: &Arc<Self>) {
         static BUSY: AtomicBool = AtomicBool::new(false);
@@ -1353,6 +1384,8 @@ pub struct PlayerApp {
     cur_stats_path: String,
     cur_stats_rev: u64,
     cur_stats: TrackStats,
+    /// The playing song's tempo and key, once measured.
+    cur_sonic: Option<player_core::sonic::Features>,
     cur_links: TrackLinks,
     scroll_to_playing: bool,
     art: Option<ArtCache>,
@@ -1548,6 +1581,7 @@ impl PlayerApp {
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
+            cur_sonic: None,
             cur_links: TrackLinks::default(),
             scroll_to_playing: false,
             art: None,
@@ -1901,6 +1935,7 @@ impl PlayerApp {
             self.cur_stats_rev = rev;
             if status.path.is_empty() {
                 self.cur_stats = TrackStats::default();
+                self.cur_sonic = None;
                 self.cur_links = TrackLinks::default();
             } else {
                 let (st, lnk) = self
@@ -1914,6 +1949,7 @@ impl PlayerApp {
                     .unwrap_or_default();
                 self.cur_stats = st;
                 self.cur_links = lnk;
+                self.cur_sonic = self.ensure_lib().and_then(|l| l.sonic_of(&status.path));
             }
         }
 
@@ -2609,6 +2645,20 @@ impl PlayerApp {
         }
     }
 
+    /// Replaces the queue with songs that sound like `seed`, carrying on from `pos_ms` in it.
+    fn sonic_radio(&mut self, seed: &str, pos_ms: u64) {
+        let list = self.core.open_lib().map(|l| l.sonic_radio(seed, 40)).unwrap_or_default();
+        if list.len() < 2 {
+            return self.show_toast("Measure songs first: Settings → Library & Tools → Measure songs".to_string(), None);
+        }
+        self.core.notify_user_play();
+        self.core.engine.send(Cmd::Queue(list.iter().map(PathBuf::from).collect(), 0));
+        if pos_ms > 0 {
+            self.core.engine.send(Cmd::Seek(pos_ms));
+        }
+        self.show_toast(format!("Songs like this: {} queued", list.len() - 1), None);
+    }
+
     /// What the long-press menu on a song offers, as the user picked in Settings (default: straight to selecting).
     fn press_actions(&mut self) -> Vec<&'static str> {
         let v = self.ensure_lib().and_then(|l| l.get_setting("long_press")).unwrap_or_else(|| "select".into());
@@ -2662,6 +2712,18 @@ impl PlayerApp {
                 self.core.bump_rev();
             }
             "lyrics" => self.open_lyrics_editor(path),
+            "radio" => self.sonic_radio(&path, 0),
+            "adventure" => {
+                let st = self.core.engine.status();
+                let list = self.core.open_lib().map(|l| l.sonic_adventure(&st.path, &path, 12)).unwrap_or_default();
+                if list.len() < 3 {
+                    self.show_toast("Measure songs first: Settings → Library & Tools → Measure songs".to_string(), None);
+                } else {
+                    self.core.engine.send(Cmd::Queue(list.iter().map(PathBuf::from).collect(), 0));
+                    self.core.engine.send(Cmd::Seek(st.pos_ms));
+                    self.show_toast(format!("Sonic Adventure: {} songs to get there", list.len()), None);
+                }
+            }
             "select" => {
                 self.selected_node = node;
                 self.selected = vec![path];
@@ -3651,6 +3713,10 @@ impl PlayerApp {
                 {
                     parts.push((truncate_str(n, 20), Some((id.clone(), n.clone()))));
                 }
+                if let Some(f) = self.cur_sonic {
+                    // tapping it starts "songs like this" radio
+                    parts.push((format!("{:.0} BPM {}", f.bpm, player_core::sonic::KEY_NAMES[f.key as usize % 24]), Some((SONIC_RADIO.into(), String::new()))));
+                }
                 if !fmt_info.is_empty() {
                     parts.push((fmt_info, None));
                 }
@@ -3985,7 +4051,11 @@ impl PlayerApp {
         }
 
         if let Some((id, name)) = pending_jump {
-            self.open_group(id, name);
+            if id == SONIC_RADIO {
+                self.sonic_radio(&status.path, status.pos_ms);
+            } else {
+                self.open_group(id, name);
+            }
         }
     }
 
@@ -6267,6 +6337,14 @@ impl PlayerApp {
                 });
                 ui.label(RichText::new("With only \"Select several\" ticked, a long-press starts selecting right away.").size(12.0).color(p.text_muted));
                 ui.add_space(8.0);
+                if ui
+                    .button("Measure songs (tempo, key, energy)")
+                    .on_hover_text("On the phone, nothing is sent anywhere. Feeds \"Songs like this\" and Sonic Adventure")
+                    .clicked()
+                {
+                    self.core.sonic_scan();
+                }
+                ui.add_space(8.0);
                 let msg = self.core.scan_msg.lock().unwrap().clone();
                 let (total_n, liked_n, _, _, _) = self.cached_summary;
                 ui.label(
@@ -6955,7 +7033,12 @@ fn draw_cover_art(ui: &mut Ui, rect: Rect, art: Option<&ArtCache>, pal: &Palette
 }
 
 /// The long-press menu's possible entries: (setting key, label).
-const PRESS_ACTIONS: [(&str, &str); 6] = [
+/// The Now Playing tempo/key label's target: "songs like this" radio.
+const SONIC_RADIO: &str = "\u{1f}sonic_radio";
+
+const PRESS_ACTIONS: [(&str, &str); 8] = [
+    ("radio", "Songs like this"),
+    ("adventure", "Sonic Adventure to this song"),
     ("next", "Play next"),
     ("queue", "Add to queue"),
     ("playlist", "Add to playlist"),

@@ -2,6 +2,7 @@
 
 pub mod adts;
 pub mod apewv;
+pub mod sonic;
 pub mod chapters;
 pub mod codecs;
 pub mod cue;
