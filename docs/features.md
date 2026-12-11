@@ -159,7 +159,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Tag editor** 📋 *(BP)* · UI
 - [x] ✅ **Lyrics**: embedded tags and `.lrc` files, synced scrolling, offset *(PA, BP)* · UI
 - [x] ✅ **Edit and save lyrics** *(BP)* · UI
-- [ ] **Search the web for lyrics** *(BP)*
+- [x] ✅ **Search the web for lyrics** *(BP)*: lyrics editor → Find on the web (LRCLIB)
 
 ## 9. Car, buttons and voice
 - [x] **Android Auto media app** with a browse tree ✅ (DHU test still to do) *(Plan)*
@@ -275,7 +275,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 18. Needs your approval (outside services or beyond "local files")
 - [ ] **ListenBrainz scrobbling** *(Research)*
 - [ ] **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)*
-- [ ] **LRCLIB synced-lyrics download** *(Research)*
+- [x] ✅ **LRCLIB synced-lyrics download** *(Research)*: synced first, plain if that is all there is; only when you ask
 - [ ] **Wear OS companion** (controls and a tile) *(Research)*
 - [ ] **OpenSubsonic / Navidrome / Jellyfin client** *(Research)*
 - [ ] **DLNA/UPnP and SMB/WebDAV network shares** *(Research)*

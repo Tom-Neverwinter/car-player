@@ -1513,6 +1513,8 @@ pub struct PlayerApp {
     lyrics_offset_ms: i64,
     /// The lyrics editor: song path and the text being edited.
     lyrics_editor: Option<(String, String)>,
+    /// An LRCLIB lookup for the lyrics editor: the song, then its answer once it's back.
+    lrclib: Arc<Mutex<Option<(String, Option<Result<Option<String>, String>>)>>>,
     /// The long-press menu: the song's path and the list it was pressed in.
     press_menu: Option<(String, String)>,
     /// Last.fm login form: API key, secret, user name, password (the password is never saved).
@@ -1715,6 +1717,7 @@ impl PlayerApp {
             lyrics_line: None,
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
+            lrclib: Default::default(),
             press_menu: None,
             lastfm_form: [cfg.get("lastfm_key").cloned().unwrap_or_default(), cfg.get("lastfm_secret").cloned().unwrap_or_default(), cfg.get("lastfm_user").cloned().unwrap_or_default(), String::new()],
             tag_editor: None,
@@ -3216,6 +3219,45 @@ impl PlayerApp {
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
+            // LRCLIB (lrclib.net): only when asked, never on its own
+            ui.horizontal_wrapped(|ui| {
+                let job = self.lrclib.lock().unwrap().clone();
+                match job {
+                    Some((p, None)) if p == path => {
+                        ui.add(egui::Spinner::new());
+                        ui.label("Searching LRCLIB…");
+                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                    Some((p, Some(answer))) if p == path => {
+                        *self.lrclib.lock().unwrap() = None;
+                        match answer {
+                            Ok(Some(found)) => {
+                                text = found;
+                                self.show_toast("Lyrics from LRCLIB: check them, then Save", None);
+                            }
+                            Ok(None) => self.show_toast("LRCLIB has no lyrics for this song", None),
+                            Err(e) => self.show_toast(format!("LRCLIB: {e}"), None),
+                        }
+                    }
+                    _ => {
+                        if ui
+                            .button("Find on the web")
+                            .on_hover_text("Looks the song up on LRCLIB (lrclib.net, free); replaces the text here until you Save")
+                            .clicked()
+                        {
+                            let row = self.core.open_lib().ok().and_then(|l| l.track_row(&path));
+                            let (artist, title, album, dur) = row.map_or((String::new(), name.clone(), String::new(), 0), |r| (r.artist, if r.title.is_empty() { name.clone() } else { r.title }, r.album, r.dur_ms));
+                            *self.lrclib.lock().unwrap() = Some((path.clone(), None));
+                            let (job, p, ctx) = (self.lrclib.clone(), path.clone(), ctx.clone());
+                            std::thread::spawn(move || {
+                                let answer = player_core::lyrics::lrclib(player_core::lyrics::LRCLIB, &artist, &title, &album, dur);
+                                *job.lock().unwrap() = Some((p, Some(answer)));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                }
+            });
             ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(ui, |ui| {
                 ui.add(TextEdit::multiline(&mut text).desired_rows(12).desired_width(f32::INFINITY));
             });

@@ -183,7 +183,7 @@ fn tag_names(body: &str) -> Vec<String> {
 }
 
 /// A string value from a small JSON answer (`"key":"value"`), with the usual escapes undone.
-fn json_str(body: &str, key: &str) -> Option<String> {
+pub(crate) fn json_str(body: &str, key: &str) -> Option<String> {
     let start = body.find(&format!("\"{key}\":\""))? + key.len() + 4;
     let mut out = String::new();
     let mut chars = body[start..].chars();

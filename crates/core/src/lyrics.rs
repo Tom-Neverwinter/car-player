@@ -288,6 +288,37 @@ fn parse_stamp(s: &str) -> Option<u64> {
     Some(m * 60_000 + sec * 1000 + frac_ms)
 }
 
+/// LRCLIB's address (lrclib.net: free, no key or account).
+pub const LRCLIB: &str = "https://lrclib.net";
+
+/// Looks a song up on LRCLIB (`base` is [`LRCLIB`], or a test server): synced lyrics if it has them, else plain ones;
+/// `Ok(None)` when it doesn't know the song. An exact match (with the length) first, then a search.
+pub fn lrclib(base: &str, artist: &str, title: &str, album: &str, dur_ms: u64) -> Result<Option<String>, String> {
+    let secs = (dur_ms / 1000).to_string();
+    let get = |path: &str, q: &[(&str, &str)]| -> Result<Option<String>, String> {
+        let mut res = crate::net::agent().get(format!("{base}{path}")).query_pairs(q.iter().copied()).call().map_err(|e| crate::net::error_text(&e))?;
+        match res.status().as_u16() {
+            404 => Ok(None),
+            200 => res.body_mut().with_config().limit(4 << 20).read_to_string().map(Some).map_err(|e| crate::net::error_text(&e)),
+            c => Err(format!("HTTP {c}")),
+        }
+    };
+    let mut exact = vec![("artist_name", artist), ("track_name", title), ("duration", secs.as_str())];
+    if !album.is_empty() {
+        exact.push(("album_name", album));
+    }
+    if let Some(text) = get("/api/get", &exact)?.as_deref().and_then(lrclib_pick) {
+        return Ok(Some(text));
+    }
+    Ok(get("/api/search", &[("artist_name", artist), ("track_name", title)])?.as_deref().and_then(lrclib_pick))
+}
+
+/// The lyrics in an LRCLIB answer (one record, or a search's list: the first synced one, else the first plain one).
+fn lrclib_pick(body: &str) -> Option<String> {
+    let s = crate::lastfm::json_str(body, "syncedLyrics").or_else(|| crate::lastfm::json_str(body, "plainLyrics"))?;
+    (!s.trim().is_empty()).then_some(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,5 +434,40 @@ mod tests {
         assert_eq!(l.current(5000), None);
         assert_eq!(parse_stamp("1:02.345"), Some(62_345));
         assert_eq!(parse_stamp("ar:Band"), None);
+    }
+
+    #[test]
+    fn lrclib_exact_then_search_synced_first() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..3 {
+                let (mut c, _) = l.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap().to_string();
+                let (code, body) = if path.contains("Known") && path.starts_with("/api/get") {
+                    ("200 OK", r#"{"id":1,"plainLyrics":"plain","syncedLyrics":"[00:01.00]Hello\nWorld \u00e9"}"#)
+                } else if path.starts_with("/api/get") {
+                    ("404 Not Found", r#"{"code":404}"#)
+                } else if path.contains("Plain") {
+                    ("200 OK", r#"[{"id":2,"plainLyrics":"Just words","syncedLyrics":null}]"#)
+                } else {
+                    ("200 OK", "[]")
+                };
+                write!(c, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+        assert_eq!(lrclib(&base, "A", "Known", "Alb", 61_500).unwrap().as_deref(), Some("[00:01.00]Hello\nWorld é"));
+        assert_eq!(lrclib(&base, "A", "Plain", "", 1000).unwrap().as_deref(), Some("Just words"));
+        let paths = seen.join().unwrap();
+        assert!(paths[0].contains("duration=61") && paths[0].contains("album_name=Alb"), "{}", paths[0]);
+        assert!(paths[1].starts_with("/api/get") && !paths[1].contains("album_name"));
+        assert!(paths[2].starts_with("/api/search"));
     }
 }

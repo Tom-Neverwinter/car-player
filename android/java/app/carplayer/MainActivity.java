@@ -427,6 +427,7 @@ public class MainActivity extends NativeActivity {
         decor.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets top = insets.getInsets(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
             Insets bot = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.ime());
+            android.util.Log.i("Snowbeat", "insets top " + top.top + " bottom " + bot.bottom + " navVisible " + insets.isVisible(WindowInsets.Type.navigationBars()));
             Native.setSystemInsets(Math.max(0, top.top), Math.max(0, bot.bottom));
             return insets;
         });
