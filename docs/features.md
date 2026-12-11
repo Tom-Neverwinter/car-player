@@ -79,7 +79,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **DSD (DSF/DFF)** *(PA)*
 - [x] ✅ **TTA**
 - [x] ✅ **Tracker: MOD/XM/S3M/IT** 📋
-- [ ] **Game music: NSF, SPC, GBS, VGM** 📋: SPC ✅, NSF/NSFe ✅ (2A03; expansion chips to do) — own emulators, #54; GBS, VGM to do
+- [ ] **Game music: NSF, SPC, GBS, VGM** 📋: SPC ✅, NSF/NSFe ✅ (2A03; expansion chips to do), GBS ✅ — own emulators, #54; VGM to do
 - [x] ✅ **HE-AAC (SBR/PS)**: AAC (raw .aac and M4A) decodes with aac-decoder, which does SBR and parametric stereo
 - [x] **WMA, PSF** (last) 📋: WMA v1/v2 ✅ (own decoder, #56); PSF/MiniPSF ✅ (own PS1 emulator: R3000A, kernel, timers, DMA, SPU with reverb)
 - [x] ✅ **MIDI with a SoundFont** *(Plan table)*

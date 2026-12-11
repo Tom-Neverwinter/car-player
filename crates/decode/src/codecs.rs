@@ -26,7 +26,7 @@ pub struct OpenedCustom {
 }
 
 /// Extensions of formats that hold many songs per file; the library lists each as `file#NN` (1-based).
-pub const MULTI_SONG: [&str; 2] = ["nsf", "nsfe"];
+pub const MULTI_SONG: [&str; 3] = ["nsf", "nsfe", "gbs"];
 
 /// How many songs a many-song file holds (None for other files).
 pub fn song_count(path: &Path) -> Option<u32> {
@@ -34,6 +34,8 @@ pub fn song_count(path: &Path) -> Option<u32> {
     match ext.as_str() {
         #[cfg(feature = "nsf")]
         "nsf" | "nsfe" => crate::nsf::songs(path),
+        #[cfg(feature = "gbs")]
+        "gbs" => crate::gbs::songs(path),
         _ => None,
     }
 }
@@ -46,6 +48,18 @@ pub fn split_song(path: &Path) -> Option<(std::path::PathBuf, u32)> {
     MULTI_SONG.contains(&ext.as_str()).then(|| (file.into(), n))
 }
 
+/// Song `song` (0-based) of a many-song file.
+fn open_song(file: &Path, song: u32) -> Result<OpenedCustom, String> {
+    let _ = song;
+    match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        #[cfg(feature = "nsf")]
+        "nsf" | "nsfe" => crate::nsf::open_song(file, song),
+        #[cfg(feature = "gbs")]
+        "gbs" => crate::gbs::open_song(file, song),
+        _ => Err(format!("{}: this build can't play its songs", file.display())),
+    }
+}
+
 /// The path of song `n` (1-based) of a many-song file.
 pub fn song_path(file: &Path, n: u32) -> std::path::PathBuf {
     let mut s = file.as_os_str().to_owned();
@@ -55,9 +69,8 @@ pub fn song_path(file: &Path, n: u32) -> std::path::PathBuf {
 
 /// Inspects magic bytes at the start of `path` (skipping leading ID3v2 if present) to dispatch custom decoders.
 pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
-    #[cfg(feature = "nsf")]
     if let Some((file, n)) = split_song(path) {
-        return Some(crate::nsf::open_song(&file, n - 1));
+        return Some(open_song(&file, n - 1));
     }
     // MOD has no magic at the start: tracker modules go by extension
     #[cfg(feature = "tracker")]
@@ -94,6 +107,10 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     #[cfg(feature = "nsf")]
     if crate::nsf::is_nsf(&head) {
         return Some(crate::nsf::open(path));
+    }
+    #[cfg(feature = "gbs")]
+    if crate::gbs::is_gbs(&head) {
+        return Some(crate::gbs::open(path));
     }
     #[cfg(feature = "midi")]
     if &head[..4] == b"MThd" {
