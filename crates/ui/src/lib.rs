@@ -1413,6 +1413,11 @@ pub struct PlayerApp {
     pages: Vec<LibPage>,
     /// The sliding left menu is open.
     drawer: bool,
+    /// XMB-style big mode: on, its category, the folders opened in it, and the list shown (node, db rev, items).
+    big: bool,
+    big_cat: usize,
+    big_stack: Vec<(String, String)>,
+    big_cache: (String, u64, Vec<Item>),
     cached_items: Vec<Item>,
     cached_node_key: String,
     cached_rev: u64,
@@ -1635,6 +1640,10 @@ impl PlayerApp {
             page_swiped: false,
             pages: parse_pages(cfg.get("lib_pages").map(String::as_str)),
             drawer: false,
+            big: false,
+            big_cat: 0,
+            big_stack: Vec::new(),
+            big_cache: Default::default(),
             cached_items: Vec::new(),
             cached_node_key: String::new(),
             cached_rev: 0,
@@ -1788,6 +1797,12 @@ impl PlayerApp {
     fn handle_back(&mut self) -> bool {
         if self.drawer {
             self.drawer = false;
+            return true;
+        }
+        if self.big {
+            if self.big_stack.pop().is_none() {
+                self.big = false;
+            }
             return true;
         }
         if self.tab == Tab::Convert {
@@ -2663,6 +2678,138 @@ impl PlayerApp {
         }
     }
 
+    /// XMB-style big mode (PSP): categories along one axis, swiped or tapped; their items, large, along the other.
+    fn draw_big(&mut self, ui: &mut Ui, status: &Status) {
+        let p = self.pal();
+        let mut cats: Vec<(String, String)> = vec![("playing".into(), "Now Playing".into())];
+        cats.extend(self.pages.iter().map(|pg| (pg.node().to_string(), title_case(pg.title()))));
+        cats.push(("queue".into(), "Queue".into()));
+        self.big_cat = self.big_cat.min(cats.len() - 1);
+        let full = ui.max_rect();
+        let swipe = ui.input(|i| {
+            let (from, to) = (i.pointer.press_origin()?, i.pointer.interact_pos()?);
+            let d = to - from;
+            (i.pointer.any_released() && d.x.abs() > 80.0 && d.x.abs() > d.y.abs() * 2.0).then_some(d.x)
+        });
+        let mut go = swipe.and_then(|dx| if dx < 0.0 { Some(self.big_cat + 1) } else { self.big_cat.checked_sub(1) });
+
+        // the category axis: the current one large in the middle, its neighbours smaller to each side
+        let (strip, _) = ui.allocate_exact_size(Vec2::new(full.width(), 96.0), Sense::hover());
+        let gap = (full.width() * 0.4).max(140.0);
+        for (i, (_, title)) in cats.iter().enumerate() {
+            let off = i as f32 - self.big_cat as f32;
+            if off.abs() > 2.5 {
+                continue;
+            }
+            let cur = i == self.big_cat;
+            let (size, col) = if cur { (30.0, p.primary) } else { (17.0, p.text_muted) };
+            let at = Pos2::new(strip.center().x + off * gap, strip.center().y);
+            let r = ui.painter().text(at, egui::Align2::CENTER_CENTER, title, FontId::proportional(size), col);
+            if !cur && ui.interact(r.expand(12.0), egui::Id::unique(("big_cat", i)), Sense::click()).clicked() {
+                go = Some(i);
+            }
+        }
+        if let Some(i) = go.filter(|&i| i < cats.len() && i != self.big_cat) {
+            self.big_cat = i;
+            self.big_stack.clear();
+        }
+        let line = Rect::from_center_size(Pos2::new(strip.center().x, strip.bottom() - 6.0), Vec2::new(60.0, 2.0));
+        ui.painter().rect_filled(line, 1.0, p.ice);
+        // ✕ painted, not placed: placing it would move the layout back up over the strip
+        let close = Rect::from_min_size(Pos2::new(full.right() - 44.0, full.top()), Vec2::splat(40.0));
+        ui.painter().text(close.center(), egui::Align2::CENTER_CENTER, "✕", FontId::proportional(20.0), p.text_secondary);
+        if ui.interact(close, egui::Id::unique("big_close"), Sense::click()).clicked() {
+            self.big = false;
+        }
+        ui.add_space(8.0);
+
+        let node = cats[self.big_cat].0.clone();
+        let big_row = |ui: &mut Ui, title: &str, sub: &str, on: bool| -> bool {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 68.0), Sense::click());
+            if on || resp.hovered() {
+                ui.painter().rect_filled(r, 10.0, if on { p.bg_elevated } else { p.bg_card });
+            }
+            let y = if sub.is_empty() { r.center().y } else { r.center().y - 10.0 };
+            ui.painter().text(Pos2::new(r.left() + 16.0, y), egui::Align2::LEFT_CENTER, truncate_str(title, 34), FontId::proportional(22.0), if on { p.primary } else { p.text_primary });
+            if !sub.is_empty() {
+                ui.painter().text(Pos2::new(r.left() + 16.0, r.center().y + 14.0), egui::Align2::LEFT_CENTER, truncate_str(sub, 44), FontId::proportional(14.0), p.text_muted);
+            }
+            resp.clicked()
+        };
+        match node.as_str() {
+            "playing" => {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| {
+                    let title = if status.tags.title.is_empty() { "Nothing playing" } else { &status.tags.title };
+                    ui.label(RichText::new(truncate_str(title, 30)).size(32.0).strong().color(p.text_primary));
+                    ui.label(RichText::new(truncate_str(&status.tags.artist, 36)).size(20.0).color(p.text_secondary));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(format!("{} / {}", fmt_ms(status.pos_ms), fmt_ms(status.dur_ms))).size(16.0).color(p.text_muted));
+                    ui.add_space(24.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - 3.0 * 84.0 - 2.0 * 24.0).max(0.0) / 2.0);
+                        ui.spacing_mut().item_spacing.x = 24.0;
+                        if icon_button(ui, Icon::Prev, 84.0, p.bg_card, p.primary, 42.0).clicked() {
+                            self.core.engine.send(Cmd::Prev);
+                        }
+                        let playing = status.state == State::Playing;
+                        if icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, 84.0, p.bg_elevated, p.primary, 42.0).clicked() {
+                            if playing {
+                                self.core.engine.send(Cmd::Pause);
+                            } else {
+                                self.core.notify_user_play();
+                                self.core.engine.send(Cmd::Play);
+                            }
+                        }
+                        if icon_button(ui, Icon::Next, 84.0, p.bg_card, p.primary, 42.0).clicked() {
+                            self.core.engine.send(Cmd::Next);
+                        }
+                    });
+                });
+            }
+            "queue" => {
+                let q = self.core.engine.queue();
+                ScrollArea::vertical().id_salt("big_queue").show(ui, |ui| {
+                    for (i, path) in q.iter().enumerate() {
+                        let name = path.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                        if big_row(ui, &name, "", i == status.index) {
+                            self.core.engine.send(Cmd::JumpTo(i));
+                        }
+                    }
+                });
+            }
+            _ => {
+                let open = self.big_stack.last().map_or(node, |(id, _)| id.clone());
+                let rev = self.core.db_rev.load(Ordering::Relaxed);
+                if self.big_cache.0 != open || self.big_cache.1 != rev {
+                    let items = self.core.open_lib().and_then(|l| l.children_with_current(&open, &status.path)).unwrap_or_default();
+                    self.big_cache = (open, rev, items);
+                }
+                let mut clicked: Option<Item> = None;
+                if let Some((_, t)) = self.big_stack.last().cloned()
+                    && big_row(ui, &format!("‹  {t}"), "", false)
+                {
+                    self.big_stack.pop();
+                }
+                let rows = self.big_cache.2.len();
+                ScrollArea::vertical().id_salt("big_list").show_rows(ui, 70.0, rows, |ui, range| {
+                    for it in &self.big_cache.2[range] {
+                        if big_row(ui, &it.title, &it.subtitle, false) {
+                            clicked = Some(it.clone());
+                        }
+                    }
+                });
+                if let Some(it) = clicked {
+                    if it.playable {
+                        self.trigger_play_item(&it.id);
+                    } else {
+                        self.big_stack.push((it.id, it.title));
+                    }
+                }
+            }
+        }
+    }
+
     /// The sliding left menu: every screen and library page, and a few tools, a tap away.
     fn draw_drawer(&mut self, ctx: &egui::Context) {
         let t = ctx.animate_bool_with_time(egui::Id::unique("drawer_anim"), self.drawer, if self.animations { 0.18 } else { 0.0 });
@@ -2710,7 +2857,7 @@ impl PlayerApp {
                     go = Some((Tab::Queue, None));
                 }
                 ui.separator();
-                for (label, key) in [("Convert / Encode", "convert"), ("Rescan library", "rescan"), ("Settings", "settings")] {
+                for (label, key) in [("Big mode", "big"), ("Convert / Encode", "convert"), ("Rescan library", "rescan"), ("Settings", "settings")] {
                     if item(ui, label, key == "settings" && self.tab == Tab::Settings) {
                         tool = key;
                     }
@@ -2729,6 +2876,10 @@ impl PlayerApp {
             "convert" => self.open_converter_screen(),
             "rescan" => self.core.trigger_scan(),
             "settings" => self.tab = Tab::Settings,
+            "big" => {
+                self.big = true;
+                self.big_stack.clear();
+            }
             _ => {}
         }
         if !tool.is_empty() {
@@ -6956,7 +7107,7 @@ impl eframe::App for PlayerApp {
             let _ = self.handle_back();
         }
         // handle_back only declines on Now Playing; a tab change later in this frame repaints, refreshing this
-        self.core.ui_can_back.store(self.tab != Tab::Playing || self.drawer, Ordering::Relaxed);
+        self.core.ui_can_back.store(self.tab != Tab::Playing || self.drawer || self.big, Ordering::Relaxed);
         let want_screen_on = match self.keep_screen.as_str() {
             "1" => true,
             "playing" => self.core.engine.status().state == State::Playing,
@@ -6974,6 +7125,18 @@ impl eframe::App for PlayerApp {
 
         let p = self.pal();
         let full_rect = ui.available_rect_before_wrap();
+
+        if self.big {
+            CentralPanel::default().frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 10))).show(ui, |ui| {
+                self.draw_big(ui, &status);
+            });
+            self.draw_press_menu(&ctx);
+            if status.state == State::Playing {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            self.snow.draw(&ctx, full_rect, self.snow_mode, self.snow_density, self.snow_speed);
+            return;
+        }
 
         Panel::top("top_bar")
             .resizable(false)

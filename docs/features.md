@@ -16,7 +16,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Sliding left menu** *(BP)* · UI: ☰ in the header (an edge swipe would fight Android's back gesture); Back or a tap outside closes it
 - [x] ✅ **Bottom navigation bar** (choose the number of items, show titles) *(BP)* · UI
 - [x] ✅ **Start page**: the page shown when the app opens *(BP)* · UI
-- [ ] **XMB-style "big mode"** (PSP: one axis for categories, one for items) *(Plan)* · UI
+- [x] ✅ **XMB-style "big mode"** (PSP: one axis for categories, one for items) *(Plan)* · UI: ☰ → Big mode; categories across (swipe or tap), big rows down; Back steps out
 - [x] ✅ **Landscape layout** and a screen-rotation lock *(PA, BP)* · UI
 - [x] ✅ **Multi-select** in lists (play, queue, add to playlist, delete) *(BP)* · UI
 - [x] ✅ **Fast A–Z scroller**, localized *(PA, BP)* · UI
