@@ -22,7 +22,7 @@ pub const PRESETS: &[(&str, &str)] = &[
                 float fi = float(i);
                 float amp = 0.12 + band(fi / 4.0) * 0.55;
                 float y = sin(p.x * (1.4 + fi * 0.6) + time * (0.9 + fi * 0.35)) * amp + (fi - 2.0) * 0.09;
-                c += mix(hue(fi * 0.17 + time * 0.04), tint, 0.3) * 0.006 / max(abs(p.y - y), 0.002);
+                c += mix(hue(fi * 0.17 + time * 0.04), tint, 0.3) * 0.004 / max(abs(p.y - y), 0.005);
             }
             return c;
         }",
@@ -30,20 +30,23 @@ pub const PRESETS: &[(&str, &str)] = &[
     (
         "Keys",
         // after PSP PMDVIS's keyboard + piano roll: keys light by band, the feedback scrolls them up as a roll.
-        // The keyboard reads the texture's top edge, where the roll has long faded to black.
+        // Nothing scrolls up out of the keyboard: it reads the texture's top edge, where the roll has long faded to black.
         "#define DECAY 0.97
-        vec2 warp(vec2 p) { return p.y < -0.7 ? vec2(p.x, 2.0) : p - vec2(0.0, 0.02); }
+        vec2 warp(vec2 p) { vec2 q = p - vec2(0.0, 0.02); return q.y < -0.7 ? vec2(p.x, 2.0) : q; }
         vec3 scene(vec2 p) {
             float n = (p.x / (res.x / res.y) * 0.5 + 0.5) * 21.0; // 3 octaves of white keys
             float k = floor(n), x = fract(n), w = mod(k, 7.0);
             float lvl = band((k + 0.5) / 21.0);
             vec3 col = mix(hue(k / 21.0 * 0.8 + 0.55), tint, 0.3);
             float gap = smoothstep(0.0, 0.07, x) * smoothstep(1.0, 0.93, x);
+            float top = 0.0; // a key plays when its band is near the loudest one, not just loud (that lit them all)
+            for (int i = 0; i < 12; i++) top = max(top, bands[i]);
+            float on = smoothstep(top * 0.8, top * 0.97, lvl) * step(0.05, top);
             if (p.y < -0.7) {
                 bool black = p.y > -0.84 && ((x > 0.68 && w != 2.0 && w != 6.0) || (x < 0.32 && w != 0.0 && w != 3.0));
-                return black ? vec3(0.04) : mix(vec3(0.8), col, smoothstep(0.35, 0.7, lvl)) * gap;
+                return black ? vec3(0.04) : mix(vec3(0.8), col, on) * gap;
             }
-            return col * smoothstep(0.45, 0.6, lvl) * step(p.y, -0.66) * gap;
+            return col * on * step(p.y, -0.66) * gap;
         }",
     ),
     (
@@ -139,7 +142,8 @@ void main() {
     vec3 fb = vec3(0.0);
     // the small subtraction lets 8-bit trails reach black instead of rounding back up forever
     if (DECAY > 0.0) fb = max(texture(prev, warp(p) / asp * 0.5 + 0.5).rgb * DECAY - 1.5 / 255.0, 0.0);
-    o = vec4(fb + scene(p), 1.0);
+    // max, not +: a steady picture added to its own trails would build to 1 / (1 - DECAY) times its brightness
+    o = vec4(max(fb, scene(p)), 1.0);
 }";
 
 const BLIT: &str = "void main() { o = vec4(texture(prev, v).rgb, 1.0); }";

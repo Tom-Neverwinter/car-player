@@ -195,7 +195,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Third-party skin packs** *(PA)*: Settings → Display & Scale → Skin → Load skin file (key = #RRGGBB lines; example in docs/skins/aurora.txt)
 
 ## 12. Visualizer
-- [x] **Milkdrop visualizer (projectM)** 📋 *(PA, Plan)*
+- [x] ✅ **Milkdrop-style visualizer** 📋 *(PA, Plan)*: our own in Rust/GLSL, not projectM (no .milk presets). Tap the level strip on Now Playing; tap for the next of 7 presets (Ribbons, Keys, Halo, Tunnel, Plasma, Starfield, Kaleidoscope), Back to leave
 - [x] ✅ **Spectrum bars** (simple, cheap) *(PA, BP)*
 - [x] ✅ **Visualizer in the library / now-playing screen** *(PA)*
 

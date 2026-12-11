@@ -2782,7 +2782,7 @@ impl PlayerApp {
             let a = (1.0 - (self.viz_shown.elapsed().as_secs_f32() - 3.0).max(0.0)).clamp(0.0, 1.0);
             if a > 0.0 {
                 let c = with_alpha(Color32::WHITE, (a * 220.0) as u8);
-                let top = rect.left_top() + Vec2::new(16.0, 16.0 + self.top_inset);
+                let top = rect.left_top() + Vec2::new(16.0, 16.0 + self.top_inset.max(40.0));
                 painter.text(top, egui::Align2::LEFT_TOP, self.viz.name(), FontId::proportional(20.0), c);
                 let song = format!("{}  ·  {}", status.tags.title, status.tags.artist);
                 painter.text(top + Vec2::new(0.0, 28.0), egui::Align2::LEFT_TOP, song, FontId::proportional(14.0), c);
