@@ -203,7 +203,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Last.fm love on 👍** 📋 *(Plan)*
 - [x] ✅ **Last.fm tags for holiday/genre detection** 📋 *(Plan)*
 - [x] ✅ **Import Last.fm history** (`tools/lastfm_export.py` data) *(Plan)*
-- [x] **Kodi**: continue on Kodi, remote, rating sync 📋 *(Plan)*
+- [x] ✅ **Kodi**: continue on Kodi, remote, rating sync *(Plan)*: Settings → Kodi (JSON-RPC over HTTP); ⋮ → Continue on Kodi; remote buttons; 👍/👎 → Kodi user rating
 - [x] **Home Assistant**: `media_player` entity, automations, holiday switch 📋 *(Plan)*
 - [x] ✅ **"Now playing" broadcast** for other apps (e.g. Tasker) *(PA, BP)*
 
