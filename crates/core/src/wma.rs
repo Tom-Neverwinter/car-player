@@ -346,7 +346,15 @@ impl Demux {
         }
         let mut p = vec![0u8; self.h.packet_size];
         let at = self.h.data_start + self.next_packet * self.h.packet_size as u64;
-        if self.file.seek(SeekFrom::Start(at)).is_err() || self.file.read_exact(&mut p).is_err() {
+        if self.file.seek(SeekFrom::Start(at)).is_err() {
+            return false;
+        }
+        // a cut-off file ends in a short packet: what's there still plays (the rest reads as zeros)
+        let mut n = 0;
+        while let Ok(k @ 1..) = self.file.read(&mut p[n..]) {
+            n += k;
+        }
+        if n == 0 {
             return false;
         }
         self.next_packet += 1;
