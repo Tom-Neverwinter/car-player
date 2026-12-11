@@ -5,6 +5,7 @@ mod fonts;
 pub mod icons;
 pub mod snow;
 pub mod theme;
+mod viz;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -1469,6 +1470,10 @@ pub struct PlayerApp {
     drawer: bool,
     /// XMB-style big mode: on, its category, the folders opened in it, and the list shown (node, db rev, items).
     big: bool,
+    /// The full-screen visualizer (#146): open, its presets, and when the preset name was last shown.
+    viz_full: bool,
+    viz: viz::Viz,
+    viz_shown: Instant,
     big_cat: usize,
     big_stack: Vec<(String, String)>,
     big_cache: (String, u64, Vec<Item>),
@@ -1706,6 +1711,9 @@ impl PlayerApp {
             pages: parse_pages(cfg.get("lib_pages").map(String::as_str)),
             drawer: false,
             big: false,
+            viz_full: false,
+            viz: viz::Viz { preset: cfg.get("viz_preset").and_then(|s| s.parse().ok()).unwrap_or(0), ..Default::default() },
+            viz_shown: Instant::now(),
             big_cat: 0,
             big_stack: Vec::new(),
             big_cache: Default::default(),
@@ -1868,6 +1876,10 @@ impl PlayerApp {
     fn handle_back(&mut self) -> bool {
         if self.drawer {
             self.drawer = false;
+            return true;
+        }
+        if self.viz_full {
+            self.viz_full = false;
             return true;
         }
         if self.big {
@@ -2750,6 +2762,34 @@ impl PlayerApp {
     }
 
     /// XMB-style big mode (PSP): categories along one axis, swiped or tapped; their items, large, along the other.
+    /// Full-screen visualizer: tap for the next preset, Back to leave.
+    fn draw_viz_full(&mut self, ui: &mut Ui, status: &Status, p: &Palette) {
+        CentralPanel::default().frame(Frame::NONE.fill(Color32::BLACK)).show(ui, |ui| {
+            let rect = ui.max_rect();
+            let resp = ui.allocate_rect(rect, Sense::click());
+            let bars = if status.state == State::Playing { status.bars } else { [0.0; 12] };
+            self.viz.paint(ui, rect, &bars, p.ice);
+            if resp.clicked() {
+                self.viz.next();
+                self.viz_shown = Instant::now();
+                self.save_setting("viz_preset", &self.viz.preset.to_string());
+            }
+            let painter = ui.painter();
+            if let Some(e) = self.viz.error() {
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, e, FontId::proportional(14.0), p.text_secondary);
+            }
+            // the preset and song names, fading out 3 s after a change
+            let a = (1.0 - (self.viz_shown.elapsed().as_secs_f32() - 3.0).max(0.0)).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let c = with_alpha(Color32::WHITE, (a * 220.0) as u8);
+                let top = rect.left_top() + Vec2::new(16.0, 16.0 + self.top_inset);
+                painter.text(top, egui::Align2::LEFT_TOP, self.viz.name(), FontId::proportional(20.0), c);
+                let song = format!("{}  ·  {}", status.tags.title, status.tags.artist);
+                painter.text(top + Vec2::new(0.0, 28.0), egui::Align2::LEFT_TOP, song, FontId::proportional(14.0), c);
+            }
+        });
+    }
+
     fn draw_big(&mut self, ui: &mut Ui, status: &Status) {
         let p = self.pal();
         let mut cats: Vec<(String, String)> = vec![("playing".into(), "Now Playing".into())];
@@ -4023,7 +4063,10 @@ impl PlayerApp {
                 if self.show_visualizer {
                     // Delicate hairline 24-bar audio level whisper
                     let viz_w = (art_side * 0.84).min(260.0);
-                    let (viz_rect, _) = ui.allocate_exact_size(Vec2::new(viz_w, 15.0), Sense::hover());
+                    let (viz_rect, viz_resp) = ui.allocate_exact_size(Vec2::new(viz_w, 15.0), Sense::click());
+                    if viz_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Full-screen visualizer").clicked() {
+                        (self.viz_full, self.viz_shown) = (true, Instant::now());
+                    }
                     let vp = ui.painter();
                     let n = 24usize;
                     let step = viz_w / n as f32;
@@ -4649,34 +4692,47 @@ impl PlayerApp {
                 ui.label(RichText::new("Long-press a song to move or remove it").size(11.5).color(p.text_muted));
             });
         }
-        if let Some(artist) = cur_node.strip_prefix("artist\u{1f}").or_else(|| cur_node.strip_prefix("artist_all\u{1f}"))
-            && let Some(bio) = self.core.artist_bio(artist).filter(|b| !b.is_empty())
-        {
-            egui::CollapsingHeader::new(RichText::new(format!("About {}", truncate_str(artist, 30))).size(13.0).color(p.text_secondary))
-                .id_salt("artist_bio")
-                .show(ui, |ui| {
-                    let photo = self.core.artist_image(artist).and_then(|f| {
-                        let id = egui::Id::unique(("artist_photo", &f));
-                        ui.ctx().data_mut(|d| d.get_temp::<Option<egui::TextureHandle>>(id)).unwrap_or_else(|| {
-                            let tex = std::fs::read(&f).ok().and_then(|b| image::load_from_memory(&b).ok()).map(|i| {
-                                let t = i.thumbnail(320, 320).to_rgba8();
-                                let img = egui::ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw());
-                                ui.ctx().load_texture(format!("artist_photo:{artist}"), img, TextureOptions::LINEAR)
-                            });
-                            ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
-                            tex
-                        })
+        if let Some(artist) = cur_node.strip_prefix("artist\u{1f}").or_else(|| cur_node.strip_prefix("artist_all\u{1f}")) {
+            let bio = self.core.artist_bio(artist).unwrap_or_default();
+            // a texture made once per picture, kept in egui's memory (None: no usable picture)
+            let ctx = ui.ctx().clone();
+            let texture = |id: egui::Id, load: &dyn Fn() -> Option<Vec<u8>>| {
+                ctx.data_mut(|d| d.get_temp::<Option<egui::TextureHandle>>(id)).unwrap_or_else(|| {
+                    let tex = load().and_then(|b| image::load_from_memory(&b).ok()).map(|i| {
+                        let t = i.thumbnail(320, 320).to_rgba8();
+                        let img = egui::ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw());
+                        ctx.load_texture(format!("artist_photo:{id:?}"), img, TextureOptions::LINEAR)
                     });
-                    if let Some(tex) = &photo {
-                        ui.add(egui::Image::new(tex).max_size(Vec2::splat(160.0)).corner_radius(8.0));
-                    }
-                    let (text, source) = bio.strip_prefix("W\u{1f}").map_or((bio.as_str(), "Last.fm"), |t| (t, "Wikipedia"));
-                    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.text_secondary)).wrap());
-                    ui.label(RichText::new(format!("From {source} (CC BY-SA)")).size(11.0).color(p.text_muted));
-                    if photo.is_some() {
-                        ui.label(RichText::new("Photo from Wikipedia; its licence is on the artist's page there").size(11.0).color(p.text_muted));
-                    }
-                });
+                    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+                    tex
+                })
+            };
+            // the Wikipedia photo, else the cover of one of the artist's songs
+            let wiki = self.core.artist_image(artist);
+            let photo = match &wiki {
+                Some(f) => texture(egui::Id::unique(("artist_photo", f)), &|| std::fs::read(f).ok()),
+                None => texture(egui::Id::unique(("artist_cover", artist)), &|| {
+                    let song = self.core.open_lib().ok()?.cover_sample(&format!("artist\u{1f}{artist}"))?;
+                    decode::art(Path::new(&song))
+                }),
+            };
+            if !bio.is_empty() || photo.is_some() {
+                egui::CollapsingHeader::new(RichText::new(format!("About {}", truncate_str(artist, 30))).size(13.0).color(p.text_secondary))
+                    .id_salt("artist_bio")
+                    .show(ui, |ui| {
+                        if let Some(tex) = &photo {
+                            ui.add(egui::Image::new(tex).max_size(Vec2::splat(160.0)).corner_radius(8.0));
+                        }
+                        if !bio.is_empty() {
+                            let (text, source) = bio.strip_prefix("W\u{1f}").map_or((bio.as_str(), "Last.fm"), |t| (t, "Wikipedia"));
+                            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.text_secondary)).wrap());
+                            ui.label(RichText::new(format!("From {source} (CC BY-SA)")).size(11.0).color(p.text_muted));
+                        }
+                        if wiki.is_some() && photo.is_some() {
+                            ui.label(RichText::new("Photo from Wikipedia; its licence is on the artist's page there").size(11.0).color(p.text_muted));
+                        }
+                    });
+            }
         }
         let has_playable = self.cached_items.iter().any(|i| i.playable);
         if has_playable && !self.cached_items.is_empty() {
@@ -7508,7 +7564,7 @@ impl PlayerApp {
             let _ = self.handle_back();
         }
         // handle_back only declines on Now Playing; a tab change later in this frame repaints, refreshing this
-        self.core.ui_can_back.store(self.tab != Tab::Playing || self.drawer || self.big, Ordering::Relaxed);
+        self.core.ui_can_back.store(self.tab != Tab::Playing || self.drawer || self.big || self.viz_full, Ordering::Relaxed);
         let want_screen_on = match self.keep_screen.as_str() {
             "1" => true,
             "playing" => self.core.engine.status().state == State::Playing,
@@ -7527,6 +7583,10 @@ impl PlayerApp {
         let p = self.pal();
         let full_rect = ui.available_rect_before_wrap();
 
+        if self.viz_full {
+            self.draw_viz_full(ui, &status, &p);
+            return;
+        }
         if self.big {
             CentralPanel::default().frame(Frame::NONE.fill(p.bg_base).inner_margin(Margin::symmetric(12, 10))).show(ui, |ui| {
                 self.draw_big(ui, &status);

@@ -2167,8 +2167,10 @@ fn grid_covers_come_from_a_song_of_the_album_or_folder() {
     let dir = |rel: &str| pj(rel).to_string_lossy().into_owned();
     assert_eq!(lib.cover_sample(&format!("album{SEP}Band{SEP}Two")), Some(ab.clone()));
     assert_eq!(lib.cover_sample(&format!("folder{SEP}{}", dir("m/a"))), Some(a.clone()));
-    assert_eq!(lib.cover_sample(&format!("dir{SEP}{}", dir("m/a"))), Some(a), "not m/ab, which only shares the prefix");
+    assert_eq!(lib.cover_sample(&format!("dir{SEP}{}", dir("m/a"))), Some(a.clone()), "not m/ab, which only shares the prefix");
     assert_eq!(lib.cover_sample(&format!("dir{SEP}{}", dir("m/c"))), Some(deep), "a song further down the tree");
+    assert_eq!(lib.cover_sample(&format!("artist{SEP}Band")), Some(a), "the artist's first song");
+    assert_eq!(lib.cover_sample(&format!("artist{SEP}Nobody")), None);
     assert_eq!(lib.cover_sample("shuffle_albums"), None);
     drop(lib);
     std::fs::remove_dir_all(&root).ok();

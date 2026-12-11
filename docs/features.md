@@ -156,7 +156,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Set an album cover by hand** from the gallery *(BP)* · UI
 - [x] ✅ **Embed a cover into the files** *(BP)*
 - [x] ✅ **Download missing covers** from the internet *(PA, BP)*: needs an outside service (MusicBrainz Cover Art Archive is free). Done through Last.fm (an allowed integration), not MusicBrainz
-- [x] **Artist images and biographies** *(BP)*: ✅ an "About" on each artist's page with the photo and first paragraph from Wikipedia (no key; Last.fm bio as fallback), fetched once and kept for offline
+- [x] **Artist images and biographies** *(BP)*: ✅ an "About" on each artist's page with the photo (else one of their song covers) and first paragraph from Wikipedia (no key; Last.fm bio as fallback), fetched once and kept for offline
 - [x] ✅ **Tag editor** 📋 *(BP)* · UI
 - [x] ✅ **Lyrics**: embedded tags and `.lrc` files, synced scrolling, offset *(PA, BP)* · UI
 - [x] ✅ **Edit and save lyrics** *(BP)* · UI

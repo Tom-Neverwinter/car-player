@@ -687,7 +687,7 @@ impl Library {
         Ok(changed)
     }
 
-    /// One song of an album, folder or folder-tree list item, for its cover.
+    /// One song of an album, artist, folder or folder-tree list item, for its cover.
     pub fn cover_sample(&self, id: &str) -> Option<String> {
         let (kind, rest) = id.split_once(SEP)?;
         let one = |sql: &str, args: &[&str]| self.db.query_row(sql, rusqlite::params_from_iter(args), |r| r.get::<_, Option<String>>(0)).ok().flatten();
@@ -696,6 +696,8 @@ impl Library {
                 let (who, album) = rest.split_once(SEP)?;
                 one(&format!("SELECT MIN(t.path) FROM tracks t WHERE t.album = ?1 AND {WHO} = ?2"), &[album, who])
             }
+            // shortcut: the first song by path, even if it has no cover; pick one that has art if that's often blank
+            "artist" => one(&format!("SELECT MIN(t.path) FROM tracks t WHERE t.artist = ?1 OR {WHO} = ?1"), &[rest]),
             "folder" => one("SELECT MIN(path) FROM tracks WHERE folder = ?1", &[rest]),
             "dir" => one(
                 "SELECT MIN(path) FROM tracks WHERE folder = ?1 OR substr(folder, 1, length(?1) + 1) IN (?1 || '/', ?1 || '\\')",
