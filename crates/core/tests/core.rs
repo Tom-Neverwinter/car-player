@@ -2456,3 +2456,58 @@ fn sonic_analysis_feeds_radio_and_adventure() {
     assert!(lib.sonic_radio(&p("e"), 3).is_empty());
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn kodi_continues_a_song_remotes_and_rates() {
+    use player_core::kodi::{Kodi, Remote};
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            // headers, then the body by Content-Length
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_string();
+                if let Some(h) = text.find("\r\n\r\n") {
+                    let len = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if req.len() >= h + 4 + len || n == 0 {
+                        break;
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&req).to_string();
+            let reply = if text.contains("GetSongs") {
+                r#"{"id":1,"jsonrpc":"2.0","result":{"limits":{"end":1,"start":0,"total":1},"songs":[{"label":"Song","songid":7}]}}"#
+            } else if text.contains("GetActivePlayers") {
+                r#"{"id":1,"jsonrpc":"2.0","result":[{"playerid":0,"playertype":"internal","type":"audio"}]}"#
+            } else if text.contains("SetSongDetails") && text.contains("\"songid\":99") {
+                r#"{"error":{"code":-32602,"message":"Invalid params."},"id":1,"jsonrpc":"2.0"}"#
+            } else {
+                r#"{"id":1,"jsonrpc":"2.0","result":"OK"}"#
+            };
+            log.lock().unwrap().push(text);
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+        }
+    });
+    let k = Kodi::new(&format!("127.0.0.1:{port}"), "kodi", "pw");
+    assert_eq!(k.find_song("Band \"X\"", "Song").unwrap(), Some(7));
+    k.play_song(7, 65_500).unwrap();
+    k.remote(Remote::Next).unwrap();
+    k.set_rating(7, 10).unwrap();
+    assert_eq!(k.set_rating(99, 10).unwrap_err(), "Kodi: Invalid params.");
+    let seen = seen.lock().unwrap();
+    let body = |i: usize| seen[i].split("\r\n\r\n").nth(1).unwrap().to_string();
+    assert!(seen[0].contains("Authorization: Basic a29kaTpwdw==") || seen[0].contains("authorization: Basic a29kaTpwdw=="), "{}", seen[0]);
+    assert!(body(0).contains(r#""value":"Band \"X\"""#), "{}", body(0));
+    assert!(body(1).contains(r#""method":"Player.Open""#) && body(1).contains(r#""songid":7"#));
+    assert!(body(3).contains(r#""method":"Player.Seek""#) && body(3).contains(r#""minutes":1,"seconds":5,"milliseconds":500"#), "{}", body(3));
+    assert!(body(5).contains(r#""method":"Player.GoTo""#) && body(5).contains(r#""to":"next""#), "{}", body(5));
+    assert!(body(6).contains(r#""userrating":10"#));
+}

@@ -879,11 +879,56 @@ impl CoreContext {
             self.lastfm_flush();
         }
         *self.last_rating.lock().unwrap() = before.map(|b| (st.path.clone(), b));
+        if lib.get_setting("kodi_ratings").is_some_and(|v| v == "1")
+            && let Some(k) = self.kodi()
+        {
+            let (artist, title, r) = (st.tags.artist.clone(), st.tags.title.clone(), player_core::kodi::rating_for(stats.likes, stats.dislikes));
+            // quietly: a song Kodi doesn't have, or Kodi being off, isn't worth a message
+            let _ = std::thread::Builder::new().name("kodi-rate".into()).spawn(move || {
+                if let Ok(Some(id)) = k.find_song(&artist, &title) {
+                    let _ = k.set_rating(id, r);
+                }
+            });
+        }
         self.bump_rev();
         if v < 0 {
             self.engine.send(Cmd::Next);
         }
         Some((st.path, stats))
+    }
+
+    /// Kodi as set up in Settings, if it is.
+    pub fn kodi(&self) -> Option<player_core::kodi::Kodi> {
+        let lib = self.open_lib().ok()?;
+        let get = |k: &str| lib.get_setting(k).unwrap_or_default();
+        let host = get("kodi_host");
+        (!host.trim().is_empty()).then(|| player_core::kodi::Kodi::new(&host, &get("kodi_user"), &get("kodi_pass")))
+    }
+
+    /// Runs something against Kodi in the background; its message (or error) shows as a toast, if not empty.
+    pub fn kodi_job(self: &Arc<Self>, job: impl FnOnce(&player_core::kodi::Kodi) -> Result<String, String> + Send + 'static) {
+        let Some(k) = self.kodi() else { return self.notify("Set up Kodi first: Settings → Kodi") };
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("kodi".into()).spawn(move || match job(&k) {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => me.notify(m),
+            Err(e) => me.notify(e),
+        });
+    }
+
+    /// Plays the current song on Kodi from where it is here, then pauses here.
+    pub fn continue_on_kodi(self: &Arc<Self>) {
+        let st = self.engine.status();
+        if st.path.is_empty() {
+            return;
+        }
+        let me = Arc::clone(self);
+        self.kodi_job(move |k| {
+            let id = k.find_song(&st.tags.artist, &st.tags.title)?.ok_or_else(|| format!("Kodi's library has no \"{}\"", st.tags.title))?;
+            k.play_song(id, st.pos_ms)?;
+            me.engine.send(Cmd::Pause);
+            Ok("Playing on Kodi".into())
+        });
     }
 
     /// Sends what's waiting for Last.fm, in the background, if it's set up; failures leave it queued for next time
@@ -1376,6 +1421,8 @@ pub struct PlayerApp {
     thumb_q: Arc<Mutex<ThumbQueue>>,
     /// Internet radio: the "name, URL" being typed.
     radio_new: (String, String),
+    /// Kodi's address, user and password as typed (loaded from settings when first shown).
+    kodi_form: Option<[String; 3]>,
     /// Multi-select: the songs picked (paths) and the list they were picked in.
     selected: Vec<String>,
     selected_node: String,
@@ -1574,6 +1621,7 @@ impl PlayerApp {
             selected: Vec::new(),
             selected_node: String::new(),
             radio_new: Default::default(),
+            kodi_form: None,
             album_grid: ["album_grid", "folder_grid"].map(|k| cfg.get(k).is_some_and(|s| s == "1")),
             grid_size: cfg.get("grid_size").and_then(|s| s.parse().ok()).unwrap_or(150.0),
             thumbs: Default::default(),
@@ -3168,6 +3216,10 @@ impl PlayerApp {
                     }
                     if ui.button("Rescan Library").clicked() {
                         menu_rescan = true;
+                        ui.close();
+                    }
+                    if self.core.kodi().is_some() && ui.button("Continue on Kodi").clicked() {
+                        self.core.continue_on_kodi();
                         ui.close();
                     }
                     if cfg!(target_os = "android") && ui.button("Play on… (output device)").clicked() {
@@ -6259,6 +6311,48 @@ impl PlayerApp {
                 }
             });
 
+            settings_section(ui, &p, card_cr, "Kodi", |ui| {
+                ui.label(
+                    RichText::new("In Kodi: Settings → Services → Control → Allow remote control via HTTP. Kodi plays its own copy of each song, found by title and artist. The password is kept in the app's private storage.")
+                        .size(12.5)
+                        .color(p.text_secondary),
+                );
+                let keys = ["kodi_host", "kodi_user", "kodi_pass"];
+                if self.kodi_form.is_none() {
+                    self.kodi_form = Some(keys.map(|k| self.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default()));
+                }
+                let mut save = false;
+                if let Some(form) = self.kodi_form.as_mut() {
+                    for (i, (lbl, hint)) in [("Address", "192.168.1.20:8080"), ("User", "kodi"), ("Password", "")].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(*lbl).size(12.5));
+                            save |= ui.add(TextEdit::singleline(&mut form[i]).hint_text(*hint).password(i == 2).desired_width(200.0)).lost_focus();
+                        });
+                    }
+                }
+                if save && let Some(form) = self.kodi_form.clone() {
+                    for (k, v) in keys.iter().zip(form) {
+                        self.save_setting(k, v.trim());
+                    }
+                }
+                if self.core.kodi().is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        use player_core::kodi::Remote;
+                        if ui.button("Continue here on Kodi").clicked() {
+                            self.core.continue_on_kodi();
+                        }
+                        for (label, r) in [("⏮", Remote::Previous), ("⏯", Remote::PlayPause), ("⏭", Remote::Next), ("⏹", Remote::Stop)] {
+                            if ui.button(label).on_hover_text("Kodi remote").clicked() {
+                                self.core.kodi_job(move |k| k.remote(r).map(|_| String::new()));
+                            }
+                        }
+                    });
+                    let mut on = self.ensure_lib().and_then(|l| l.get_setting("kodi_ratings")).is_some_and(|v| v == "1");
+                    if ui.checkbox(&mut on, "Copy 👍/👎 to Kodi's ratings (10 / 1)").changed() {
+                        self.save_setting("kodi_ratings", if on { "1" } else { "0" });
+                    }
+                }
+            });
             settings_section(ui, &p, card_cr, "Last.fm", |ui| {
                 let lib_get = |s: &mut Self, k: &str| s.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default();
                 let session = lib_get(self, "lastfm_session");
