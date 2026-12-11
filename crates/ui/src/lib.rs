@@ -3547,7 +3547,11 @@ impl PlayerApp {
                         self.core.continue_on_kodi();
                         ui.close();
                     }
-                    if cfg!(target_os = "android") && ui.button("Play on… (output device)").clicked() {
+                    // off unless turned on in Settings: Android's switcher also offers casting (Chromecast)
+                    if cfg!(target_os = "android")
+                        && self.ensure_lib().and_then(|l| l.get_setting("output_switcher")).is_some_and(|v| v == "1")
+                        && ui.button("Play on… (output device)").clicked()
+                    {
                         self.core.platform_call("showOutputSwitcher", String::new());
                         ui.close();
                     }
@@ -6028,6 +6032,7 @@ impl PlayerApp {
                         ("lock_player", "Show over the lock screen: if Snowbeat was open when the screen went off, waking the phone shows it"),
                         ("lock_popup", "Pop up over the lock screen: the screen going off while music plays brings Snowbeat up, whatever app was open"),
                         ("float_remote", "Floating remote over other apps while music is loaded (drag it by the Snowbeat icon)"),
+                        ("output_switcher", "\"Play on…\" in the ⋮ menu: Android's output switcher (Bluetooth, speakers, Chromecast)"),
                         ("car_tabs", "Android Auto: tabs (Home, then your first three library pages from Manage Pages)"),
                     ] {
                         let mut on = self.ensure_lib().and_then(|l| l.get_setting(key)).is_some_and(|v| v == "1");
