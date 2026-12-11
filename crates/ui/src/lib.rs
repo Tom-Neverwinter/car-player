@@ -5805,7 +5805,7 @@ impl PlayerApp {
                 let mut driving = self.ensure_lib().and_then(|l| l.get_setting("driving_mode")).is_some_and(|v| v == "1");
                 if ui
                     .checkbox(&mut driving, "Driving mode: Shuffle and mixes only pick songs you haven't been skipping")
-                    .on_hover_text("Leaves out songs whose score is below zero (skipped early or 👎 more than liked)")
+                    .on_hover_text("Leaves out songs whose score is below zero (skipped early or disliked more than liked)")
                     .changed()
                 {
                     self.save_setting("driving_mode", if driving { "1" } else { "0" });
@@ -5821,7 +5821,7 @@ impl PlayerApp {
                         ("play_on_car", "Play when Android Auto connects"),
                         (
                             "button_gestures",
-                            "Button gestures: play/pause twice = 👍, next twice = 👎, previous then next = undo (next/previous wait ½ s)",
+                            "Button gestures: play/pause twice = like, next twice = dislike, previous then next = undo (next/previous wait ½ s)",
                         ),
                         ("keep_over_others", "Keep playing when another app plays sound (don't pause for navigation, calls or other players)"),
                         ("no_duck", "Don't lower the music for notifications and navigation prompts"),
@@ -5958,7 +5958,7 @@ impl PlayerApp {
                 if cfg!(target_os = "android") {
                     ui.label(RichText::new("Notification buttons (the phone shows the first two; Android Auto more):").size(13.0).color(p.text_secondary));
                     ui.horizontal_wrapped(|ui| {
-                        let opts = [("like", "👍"), ("dislike", "👎"), ("shuffle", "Shuffle"), ("repeat", "Repeat"), ("back10", "−10 s"), ("fwd10", "+10 s"), ("stop", "Stop")];
+                        let opts = [("like", "Like"), ("dislike", "Dislike"), ("shuffle", "Shuffle"), ("repeat", "Repeat"), ("back10", "−10 s"), ("fwd10", "+10 s"), ("stop", "Stop")];
                         let mut on: Vec<String> = self.notif_buttons.split(',').filter(|k| !k.is_empty()).map(String::from).collect();
                         let mut changed = false;
                         for (k, name) in opts {
@@ -5989,7 +5989,7 @@ impl PlayerApp {
                         let v = if self.speak_track { "1" } else { "0" };
                         self.save_setting("speak_track", v);
                     }
-                    if ui.checkbox(&mut self.speak_rating, "Say what 👍/👎 did (\"Liked\", \"Resting for a month\")").changed() {
+                    if ui.checkbox(&mut self.speak_rating, "Say what a like or dislike did (\"Liked\", \"Resting for a month\")").changed() {
                         let v = if self.speak_rating { "1" } else { "0" };
                         self.save_setting("speak_rating", v);
                     }
@@ -6633,7 +6633,7 @@ impl PlayerApp {
                         }
                     });
                     let mut on = self.ensure_lib().and_then(|l| l.get_setting("kodi_ratings")).is_some_and(|v| v == "1");
-                    if ui.checkbox(&mut on, "Copy 👍/👎 to Kodi's ratings (10 / 1)").changed() {
+                    if ui.checkbox(&mut on, "Copy likes and dislikes to Kodi's ratings (10 / 1)").changed() {
                         self.save_setting("kodi_ratings", if on { "1" } else { "0" });
                     }
                 }
@@ -6663,8 +6663,8 @@ impl PlayerApp {
                     ui.label(format!("Connected as {}", lib_get(self, "lastfm_user")));
                     for (key, label) in [
                         ("lastfm_scrobble", "Scrobble plays (50% or 4 minutes, songs over 30 s; queued while offline)"),
-                        ("lastfm_love", "👍 loves the song on Last.fm"),
-                        ("lastfm_unlove", "👎 un-loves it"),
+                        ("lastfm_love", "Like loves the song on Last.fm"),
+                        ("lastfm_unlove", "Dislike un-loves it"),
                     ] {
                         let mut on = lib_get(self, key) == "1";
                         if ui.checkbox(&mut on, label).changed() {
