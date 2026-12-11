@@ -51,6 +51,10 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     if crate::wma::is_asf(&head) {
         return Some(crate::wma::open(path));
     }
+    #[cfg(feature = "psf")]
+    if crate::psf::is_psf1(&head) {
+        return Some(crate::psf::open(path));
+    }
     #[cfg(feature = "midi")]
     if &head[..4] == b"MThd" {
         return Some(crate::midi::open(path));

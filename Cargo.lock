@@ -2346,6 +2346,7 @@ dependencies = [
  "ape-decoder",
  "base64 0.22.1",
  "encoding_rs",
+ "miniz_oxide 0.8.9",
  "opus-pure",
  "player-encode",
  "rustls",

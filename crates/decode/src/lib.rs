@@ -15,6 +15,8 @@ pub mod loudness;
 pub mod midi;
 #[cfg(feature = "net")]
 pub mod net;
+#[cfg(feature = "psf")]
+pub mod psf;
 #[cfg(feature = "tracker")]
 pub mod tracker;
 pub mod wma;

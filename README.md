@@ -99,7 +99,7 @@ cargo test -p player-core --test core -- --ignored --test-threads=1   # plays re
 
 `crates/decode` (`player-decode`) is also used by dsd-rst (DSD RST), the owner's
 digital-voice radio decoder, to read recorded calls in any of these formats. dsd-rst pins a commit of this
-repo and builds it with `default-features = false` (no streaming, MIDI or tracker modules). So:
+repo and builds it with `default-features = false` (no streaming, MIDI, tracker modules or PSF). So:
 
 - a decoder fix here reaches both programs once dsd-rst moves its pin;
 - keep `player-decode` free of player state and of C code (dsd-rst builds pure Rust only);
