@@ -10,6 +10,7 @@ pub mod engine;
 pub mod lastfm;
 pub mod library;
 pub mod loudness;
+pub mod midi;
 pub mod lyrics;
 pub mod net;
 pub mod playlist;
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 /// No `mp4`: in a music folder those are music videos; audio-only MP4 is `.m4a`.
 pub const EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
-    "dff", "tta",
+    "dff", "tta", "mid", "midi",
 ];
 
 /// Every playable audio file under `root`, sorted by path; hidden folders (`.thumbnails` and the like)

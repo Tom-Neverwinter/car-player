@@ -2173,3 +2173,99 @@ fn grid_covers_come_from_a_song_of_the_album_or_folder() {
     drop(lib);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// A minimal SoundFont: one preset → one instrument → one looped sine sample (middle C at 44.1 kHz).
+fn tiny_soundfont() -> Vec<u8> {
+    fn chunk(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut v = id.to_vec();
+        v.extend((body.len() as u32).to_le_bytes());
+        v.extend(body);
+        if body.len() % 2 == 1 {
+            v.push(0);
+        }
+        v
+    }
+    fn list(kind: &[u8], parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = kind.to_vec();
+        parts.iter().for_each(|p| body.extend(p));
+        chunk(b"LIST", &body)
+    }
+    let name = |s: &str| {
+        let mut n = [0u8; 20];
+        n[..s.len()].copy_from_slice(s.as_bytes());
+        n.to_vec()
+    };
+    let u16s = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    // 168 samples = 1 cycle of 262.5 Hz at 44.1 kHz, then the 46 zeros SoundFont asks for
+    let n = 168u32;
+    let mut smpl: Vec<u8> = (0..n).flat_map(|i| (((i as f32 / n as f32 * std::f32::consts::TAU).sin() * 16_000.0) as i16).to_le_bytes()).collect();
+    smpl.extend(vec![0u8; 92]);
+    let phdr = [[name("Sine"), u16s(&[0, 0, 0]), vec![0; 12]].concat(), [name("EOP"), u16s(&[0, 0, 1]), vec![0; 12]].concat()].concat();
+    let inst = [[name("Sine"), u16s(&[0])].concat(), [name("EOI"), u16s(&[1])].concat()].concat();
+    let shdr_one = |nm: &str, start: u32, end: u32, rate: u32, kind: u16| {
+        let mut v = name(nm);
+        for x in [start, end, start, end, rate] {
+            v.extend(x.to_le_bytes());
+        }
+        v.extend([60u8, 0]);
+        v.extend(u16s(&[0, kind]));
+        v
+    };
+    let shdr = [shdr_one("Sine", 0, n, 44_100, 1), shdr_one("EOS", 0, 0, 0, 0)].concat();
+    let info = list(b"INFO", &[chunk(b"ifil", &u16s(&[2, 1])), chunk(b"isng", b"EMU8000\0"), chunk(b"INAM", b"Test\0\0")]);
+    let sdta = list(b"sdta", &[chunk(b"smpl", &smpl)]);
+    let pdta = list(
+        b"pdta",
+        &[
+            chunk(b"phdr", &phdr),
+            chunk(b"pbag", &u16s(&[0, 0, 1, 0])),
+            chunk(b"pmod", &[0; 10]),
+            chunk(b"pgen", &u16s(&[41, 0, 0, 0])), // instrument 0
+            chunk(b"inst", &inst),
+            chunk(b"ibag", &u16s(&[0, 0, 2, 0])),
+            chunk(b"imod", &[0; 10]),
+            chunk(b"igen", &u16s(&[54, 1, 53, 0, 0, 0])), // loop, then sample 0
+            chunk(b"shdr", &shdr),
+        ],
+    );
+    let mut body = b"sfbk".to_vec();
+    body.extend([info, sdta, pdta].concat());
+    chunk(b"RIFF", &body)
+}
+
+#[test]
+fn midi_plays_through_the_chosen_soundfont() {
+    let dir = std::env::temp_dir().join(format!("player-midi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sf = dir.join("tiny.sf2");
+    std::fs::write(&sf, tiny_soundfont()).unwrap();
+    // one track: middle C for one second (192 ticks at 96 per beat, 120 bpm)
+    let mut mid = b"MThd\0\0\0\x06\0\0\0\x01\0\x60".to_vec();
+    let trk: &[u8] = b"\x00\xc0\x00\x00\x90\x3c\x64\x81\x40\x80\x3c\x00\x00\xff\x2f\x00";
+    mid.extend(b"MTrk");
+    mid.extend((trk.len() as u32).to_be_bytes());
+    mid.extend(trk);
+    let song = dir.join("c.mid");
+    std::fs::write(&song, mid).unwrap();
+
+    player_core::midi::set_soundfont(None);
+    let mut d = player_core::decode::Decoder::open(&song).expect("a MIDI file opens (for the library) without a SoundFont");
+    assert_eq!((d.rate, d.frames), (44_100, Some(88_200)), "1 s of notes + 1 s to ring out");
+    assert!(d.next().is_none(), "nothing to play it with");
+
+    player_core::midi::set_soundfont(Some(sf));
+    let mut d = player_core::decode::Decoder::open(&song).unwrap();
+    let mut pcm = Vec::new();
+    while let Some(b) = d.next() {
+        pcm.extend(b);
+    }
+    assert_eq!(pcm.len(), 88_200 * 2);
+    let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+    assert!(rms(&pcm[8_820..80_000]) > 0.01, "the note sounds: {}", rms(&pcm[8_820..80_000]));
+    assert!(rms(&pcm[150_000..]) < rms(&pcm[8_820..80_000]) / 10.0, "and stops");
+    d.seek(500).unwrap();
+    let after: Vec<f32> = (0..5).filter_map(|_| d.next()).flatten().collect();
+    assert!(rms(&after) > 0.01, "seeking into the note plays it");
+    player_core::midi::set_soundfont(None);
+    std::fs::remove_dir_all(&dir).ok();
+}

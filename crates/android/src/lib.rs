@@ -319,6 +319,17 @@ mod jni_glue {
         res.is_ok()
     }
 
+    /// `void soundFontPicked(String name, String path)`: the SoundFont the user picked, copied into the app.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_soundFontPicked<'a>(mut env: EnvUnowned<'a>, _c: JClass<'a>, name: JString<'a>, path: JString<'a>) {
+        env.with_env(|env| -> Result<(), Error> {
+            let (name, path) = (name.try_to_string(env)?, path.try_to_string(env)?);
+            core().set_soundfont(Some(std::path::PathBuf::from(path)), &name);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+    }
+
     /// `void textPicked(String kind, String name, String text)`: a text file the user picked (kind "peq": AutoEQ).
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_textPicked<'a>(

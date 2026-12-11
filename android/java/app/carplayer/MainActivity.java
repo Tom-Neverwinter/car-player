@@ -164,8 +164,13 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44, REQ_COVER = 45, REQ_WRITE = 46, REQ_TEXT = 47;
+    private static final int REQ_BACKUP = 42, REQ_RESTORE = 43, REQ_LASTFM = 44, REQ_COVER = 45, REQ_WRITE = 46, REQ_TEXT = 47, REQ_SF = 48;
     private String pendingTextKind;
+
+    /** Called from Rust: the system file picker for a SoundFont (.sf2), copied into the app (it can't read other files). */
+    public void pickSoundFont(String unused) {
+        runOnUiThread(() -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_SF));
+    }
 
     /** The system file picker for a text file; its contents go back to the app as Native.textPicked(kind, …). */
     public void pickText(String kind) {
@@ -271,6 +276,30 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req == REQ_DELETE) Native.filesDeleted(result == RESULT_OK ? pendingDeleteCount : 0);
+        if (req == REQ_SF) {
+            if (result != RESULT_OK || data == null || data.getData() == null) return;
+            Uri uri = data.getData();
+            new Thread(() -> {
+                String name = "SoundFont";
+                try (android.database.Cursor c = getContentResolver().query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) name = c.getString(0);
+                }
+                File out = new File(getFilesDir(), "soundfont.sf2"), tmp = new File(getFilesDir(), "soundfont.sf2.part");
+                try (InputStream in = getContentResolver().openInputStream(uri); OutputStream o = new FileOutputStream(tmp)) {
+                    copy(in, o);
+                } catch (Exception e) {
+                    tmp.delete();
+                    Native.notice("Couldn't copy " + name + ": " + e.getMessage());
+                    return;
+                }
+                if (!tmp.renameTo(out)) {
+                    Native.notice("Couldn't keep " + name);
+                    return;
+                }
+                Native.soundFontPicked(name, out.getPath());
+            }, "sf2-copy").start();
+            return;
+        }
         if (req == REQ_TEXT) {
             String kind = pendingTextKind;
             if (result != RESULT_OK || data == null || data.getData() == null || kind == null) return;

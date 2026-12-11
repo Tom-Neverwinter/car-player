@@ -280,7 +280,7 @@ pub fn set_log(f: fn(&str)) {
     let _ = LOG.set(f);
 }
 
-fn log(m: &str) {
+pub(crate) fn log(m: &str) {
     if let Some(f) = LOG.get() {
         f(m);
     }

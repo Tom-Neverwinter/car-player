@@ -34,6 +34,9 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
         return None;
     }
 
+    if &head[..4] == b"MThd" {
+        return Some(crate::midi::open(path));
+    }
     if &head[..4] == b"DSD " {
         return Some(DsfDecoder::open(path));
     }

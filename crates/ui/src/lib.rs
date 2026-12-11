@@ -138,6 +138,7 @@ impl CoreContext {
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         engine.set_compress(settings.get("compress").is_some_and(|v| v == "1"));
         engine.set_reverb(player_core::dsp::ReverbPreset::parse(settings.get("reverb").map_or("", |v| v.as_str())));
+        player_core::midi::set_soundfont(settings.get("soundfont").filter(|s| !s.is_empty()).map(PathBuf::from));
         engine.set_custom_bands(settings.get("eq_bands").and_then(|v| player_core::dsp::EqBands::parse(v)));
         if let Some((name, text)) = settings.get("peq").and_then(|v| v.split_once('\n')) {
             engine.set_parametric(player_core::dsp::ParametricEq::parse(name, text));
@@ -1013,6 +1014,27 @@ impl CoreContext {
         if spawned.is_err() {
             BUSY.store(false, Ordering::Release);
         }
+    }
+
+    /// MIDI's SoundFont (None: off). It's loaded once now in the background, to say whether it works.
+    pub fn set_soundfont(self: &Arc<Self>, path: Option<PathBuf>, name: &str) {
+        if let Ok(lib) = self.open_lib() {
+            let _ = lib.set_setting("soundfont", &path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+            let _ = lib.set_setting("soundfont_name", if path.is_some() { name } else { "" });
+        }
+        let on = path.is_some();
+        player_core::midi::set_soundfont(path);
+        self.bump_rev();
+        if !on {
+            return self.notify("MIDI SoundFont off");
+        }
+        let (me, name) = (Arc::clone(self), name.to_string());
+        let _ = std::thread::Builder::new().name("soundfont".into()).spawn(move || {
+            me.notify(match player_core::midi::soundfont() {
+                Ok(sf) => format!("MIDI plays through {name} ({} instruments)", sf.get_presets().len()),
+                Err(e) => e,
+            });
+        });
     }
 
     /// An artist's Last.fm bio: from the library, else fetched once in the background (with an API key set).
@@ -2583,7 +2605,7 @@ impl PlayerApp {
         let Some((mut name, mut r)) = self.smart_editor.take() else { return };
         let saved = self.ensure_lib().map(|l| l.smart_lists()).unwrap_or_default();
         let (mut close, mut save, mut delete) = (false, false, None);
-        let modal = egui::Modal::new(egui::Id::new("smart_editor")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("smart_editor")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.0).clamp(240.0, 460.0));
             ui.label(RichText::new("Smart playlist").size(16.0).strong());
             ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(ui, |ui| {
@@ -4964,6 +4986,30 @@ impl PlayerApp {
             let mut new_noisy: Option<bool> = None;
 
             settings_section(ui, &p, card_cr, "Audio & Playback", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("MIDI SoundFont:").size(13.0).color(p.text_secondary));
+                    let name = self.ensure_lib().and_then(|l| l.get_setting("soundfont_name")).unwrap_or_default();
+                    ui.label(RichText::new(if name.is_empty() { "none (MIDI songs are skipped)" } else { &name }).size(13.0).color(p.text_primary));
+                    if ui.small_button("Choose…").on_hover_text("A .sf2 file; the app keeps its own copy").clicked()
+                        && !self.core.platform_call("pickSoundFont", String::new())
+                    {
+                        // desktop: a SoundFont next to the music, or in the Music folder
+                        let d = self.core.music_dir.lock().unwrap().clone();
+                        let found = std::fs::read_dir(d)
+                            .ok()
+                            .and_then(|r| r.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("sf2"))));
+                        match found {
+                            Some(f) => {
+                                let n = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                self.core.set_soundfont(Some(f), &n);
+                            }
+                            None => self.show_toast("Put a .sf2 file in your music folder", None),
+                        }
+                    }
+                    if !name.is_empty() && ui.small_button("Off").clicked() {
+                        self.core.set_soundfont(None, "");
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Sleep timer:").size(13.0).color(p.text_secondary));
                     let left = self.core.sleep_remaining();
