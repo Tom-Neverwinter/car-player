@@ -1433,6 +1433,10 @@ pub struct PlayerApp {
     big_cat: usize,
     big_stack: Vec<(String, String)>,
     big_cache: (String, u64, Vec<Item>),
+    /// The focused text box and its last keyboard request (#228).
+    last_ime: Option<(egui::Id, egui::output::IMEOutput)>,
+    /// The text box Settings last scrolled above the keyboard.
+    ime_scrolled: Option<egui::Id>,
     cached_items: Vec<Item>,
     cached_node_key: String,
     cached_rev: u64,
@@ -1660,6 +1664,8 @@ impl PlayerApp {
             big_cat: 0,
             big_stack: Vec::new(),
             big_cache: Default::default(),
+            last_ime: None,
+            ime_scrolled: None,
             cached_items: Vec::new(),
             cached_node_key: String::new(),
             cached_rev: 0,
@@ -5235,6 +5241,16 @@ impl PlayerApp {
         ScrollArea::vertical().id_salt("settings_scroll").auto_shrink([false, false]).show(ui, |ui| {
             // long labels beside buttons wrap instead of widening every card past the screen edge
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            // the keyboard covered the box being typed in: bring it up into view
+            // (once per focus, so scrolling away by hand isn't undone)
+            if let Some((id, ime)) = self.last_ime
+                && self.ime_scrolled != Some(id)
+                && ui.memory(|m| m.has_focus(id))
+                && !ui.clip_rect().contains_rect(ime.rect)
+            {
+                self.ime_scrolled = Some(id);
+                ui.scroll_to_rect(ime.rect, Some(egui::Align::Center));
+            }
             // -----------------------------------------------------------------
             // 1. DISPLAY, SCALING & THEME
             // -----------------------------------------------------------------
@@ -7124,6 +7140,23 @@ impl PlayerApp {
 
 impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+        // egui only asks for the keyboard while the focused text box is on screen, so a box the keyboard pushes out of
+        // view hid the keyboard, came back into view and showed it again, every frame (#228): keep asking while it has focus
+        let ctx = ui.ctx();
+        let focused = ctx.memory(|m| m.focused());
+        match ctx.output(|o| o.ime) {
+            Some(ime) => self.last_ime = focused.map(|id| (id, ime)),
+            None => match self.last_ime {
+                Some((id, ime)) if focused == Some(id) => ctx.output_mut(|o| o.ime = Some(ime)),
+                _ => (self.last_ime, self.ime_scrolled) = (None, None),
+            },
+        }
+    }
+}
+
+impl PlayerApp {
+    fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         fonts::install(&ctx);
         if self.applied_font.as_deref() != Some(self.font_choice.as_str()) {
