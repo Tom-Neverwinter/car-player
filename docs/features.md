@@ -77,7 +77,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **APE (Monkey's Audio), WavPack** 📋
 - [x] ✅ **DSD (DSF/DFF)** *(PA)*
 - [x] ✅ **TTA**
-- [x] **Tracker: MOD/XM/S3M/IT** 📋
+- [x] ✅ **Tracker: MOD/XM/S3M/IT** 📋
 - [x] **Game music: NSF, SPC, GBS, VGM** 📋
 - [x] **HE-AAC (SBR/PS)** 📋
 - [x] **WMA, PSF** (last) 📋

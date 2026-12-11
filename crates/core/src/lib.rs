@@ -15,6 +15,7 @@ pub mod lyrics;
 pub mod net;
 pub mod playlist;
 pub mod tagwrite;
+pub mod tracker;
 pub mod voice;
 
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 /// No `mp4`: in a music folder those are music videos; audio-only MP4 is `.m4a`.
 pub const EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
-    "dff", "tta", "mid", "midi",
+    "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it",
 ];
 
 /// Every playable audio file under `root`, sorted by path; hidden folders (`.thumbnails` and the like)

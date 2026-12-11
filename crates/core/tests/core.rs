@@ -2269,3 +2269,51 @@ fn midi_plays_through_the_chosen_soundfont() {
     player_core::midi::set_soundfont(None);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn tracker_module_plays_once_and_ends() {
+    // ProTracker M.K.: one 64-row pattern, a note on row 0 of a looped square-wave sample
+    let mut m = Vec::new();
+    let mut title = b"square song".to_vec();
+    title.resize(20, 0);
+    m.extend(title);
+    for s in 0..31 {
+        let mut h = vec![0u8; 30];
+        if s == 0 {
+            h[..6].copy_from_slice(b"square");
+            h[22..24].copy_from_slice(&32u16.to_be_bytes()); // 32 words
+            h[25] = 64; // volume
+            h[28..30].copy_from_slice(&32u16.to_be_bytes()); // loop all of it
+        }
+        m.extend(h);
+    }
+    m.push(1); // song length
+    m.push(127);
+    m.extend([0u8; 128]); // order: pattern 0
+    m.extend(b"M.K.");
+    let mut pat = vec![0u8; 64 * 4 * 4];
+    let period = 428u16; // C-2
+    pat[..4].copy_from_slice(&[(period >> 8) as u8, period as u8, 0x10, 0]);
+    m.extend(pat);
+    m.extend((0..64).map(|i| if i < 32 { 100u8 } else { 156 })); // signed square wave
+    let dir = std::env::temp_dir().join(format!("player-mod-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("square.mod");
+    std::fs::write(&path, m).unwrap();
+
+    let mut d = player_core::decode::Decoder::open(&path).unwrap();
+    assert_eq!(d.tags.title, "square song");
+    assert_eq!(d.rate, 48_000);
+    let frames = d.frames.unwrap();
+    assert!((7.6 * 48_000.0..8.3 * 48_000.0).contains(&(frames as f64)), "64 rows at speed 6, 125 bpm ≈ 7.7 s (+0.5 s): {frames}");
+    let mut pcm = Vec::new();
+    while let Some(b) = d.next() {
+        pcm.extend(b);
+        assert!(pcm.len() < 20 * 48_000 * 2, "it must not loop forever");
+    }
+    let rms = (pcm[..96_000].iter().map(|v| v * v).sum::<f32>() / 96_000.0).sqrt();
+    assert!(rms > 0.01, "the note sounds: {rms}");
+    d.seek(3_000).unwrap();
+    assert!(d.next().is_some(), "seeking lands inside the song");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -27,6 +27,10 @@ pub struct OpenedCustom {
 
 /// Inspects magic bytes at the start of `path` (skipping leading ID3v2 if present) to dispatch custom decoders.
 pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
+    // MOD has no magic at the start: tracker modules go by extension
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::tracker::EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())) {
+        return Some(crate::tracker::open(path));
+    }
     let mut f = File::open(path).ok()?;
     let mut head = [0u8; 16];
     let n = f.read(&mut head).ok()?;
