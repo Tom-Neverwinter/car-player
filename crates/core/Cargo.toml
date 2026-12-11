@@ -19,6 +19,7 @@ opus-pure = "=0.2.6"
 player-encode = { path = "../encode" }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 sha2 = "=0.11.3"
+serde_json = "=1.0.157"
 # Last.fm (optional, off by default): ureq on rustls with a pure-Rust crypto provider (graviola where the CPU has
 # its extensions, else RustCrypto's), as in dsd-fme-rs's https.rs; md-5 (already in the tree) for request signing
 md-5 = "=0.10.6"

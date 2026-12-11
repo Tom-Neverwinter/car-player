@@ -17,6 +17,7 @@ pub mod library;
 pub mod loudness;
 pub mod midi;
 pub mod lyrics;
+pub mod musicbrainz;
 pub mod net;
 pub mod playlist;
 pub mod tagwrite;

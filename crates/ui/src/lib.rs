@@ -1528,6 +1528,8 @@ pub struct PlayerApp {
     lastfm_form: [String; 4],
     /// The tag editor: song path, each field's text as loaded, and as edited.
     tag_editor: Option<(String, Vec<String>, Vec<String>)>,
+    /// The tag editor's MusicBrainz lookup: the song, then the answer.
+    mb_lookup: Arc<Mutex<Option<(String, Option<Result<Vec<player_core::musicbrainz::Match>, String>>)>>>,
     /// Smart playlist editor: the name and rules being edited.
     smart_editor: Option<(String, player_core::library::SmartRules)>,
     /// A blurred copy of the cover behind Now Playing.
@@ -1729,6 +1731,7 @@ impl PlayerApp {
             press_menu: None,
             lastfm_form: [cfg.get("lastfm_key").cloned().unwrap_or_default(), cfg.get("lastfm_secret").cloned().unwrap_or_default(), cfg.get("lastfm_user").cloned().unwrap_or_default(), String::new()],
             tag_editor: None,
+            mb_lookup: Default::default(),
             smart_editor: None,
             art_background: cfg.get("art_background").is_some_and(|v| v == "1"),
             follow_system: cfg.get("theme_follow").is_some_and(|v| v == "1"),
@@ -3073,6 +3076,58 @@ impl PlayerApp {
             ui.label(RichText::new("Edit tags").size(16.0).strong());
             ui.label(RichText::new(name).size(12.0));
             ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.55).show(ui, |ui| {
+                // MusicBrainz (free, no key): only when asked; a pick fills the boxes, Save writes them
+                let job = self.mb_lookup.lock().unwrap().clone();
+                let searching = matches!(&job, Some((p, None)) if *p == path);
+                match job {
+                    Some((p, None)) if p == path => {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new());
+                            ui.label("Searching MusicBrainz…");
+                        });
+                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                    Some((p, Some(Ok(found)))) if p == path => {
+                        if found.is_empty() {
+                            ui.label("MusicBrainz has nothing matching this title and artist.");
+                        } else {
+                            ui.label(RichText::new("Tap the right one (then Save):").size(12.5));
+                        }
+                        for m in &found {
+                            let len = if m.length_ms > 0 { format!(" · {}:{:02}", m.length_ms / 60_000, m.length_ms / 1000 % 60) } else { String::new() };
+                            let year = if m.year > 0 { format!(" ({})", m.year) } else { String::new() };
+                            let text = format!("{} · {}\n{}{year}{}{len}", m.title, m.artist, m.album, if m.track > 0 { format!(" #{}", m.track) } else { String::new() });
+                            if ui.add(egui::Button::new(RichText::new(text).size(12.5)).wrap()).clicked() {
+                                let num = |n: u32| if n == 0 { String::new() } else { n.to_string() };
+                                for (i, v) in [(0, m.title.clone()), (1, m.artist.clone()), (2, m.album.clone()), (3, m.album_artist.clone()), (5, num(m.year)), (6, num(m.track))] {
+                                    if !v.is_empty() {
+                                        vals[i] = v;
+                                    }
+                                }
+                                *self.mb_lookup.lock().unwrap() = None;
+                            }
+                        }
+                    }
+                    Some((p, Some(Err(e)))) if p == path => {
+                        ui.label(format!("MusicBrainz: {e}"));
+                    }
+                    _ => {}
+                }
+                if !searching
+                    && ui.button("Look up on MusicBrainz").on_hover_text("Finds this song on musicbrainz.org by title, artist and length").clicked()
+                {
+                    let dur = self.core.open_lib().ok().and_then(|l| l.track_row(&path)).map_or(0, |r| r.dur_ms);
+                    *self.mb_lookup.lock().unwrap() = Some((path.clone(), None));
+                    let (job, p, ctx, title, artist) = (self.mb_lookup.clone(), path.clone(), ctx.clone(), vals[0].clone(), vals[1].clone());
+                    std::thread::spawn(move || {
+                        let answer = player_core::musicbrainz::search(player_core::musicbrainz::MUSICBRAINZ, VERSION, &title, &artist, dur);
+                        let mut j = job.lock().unwrap();
+                        if j.as_ref().is_some_and(|(q, _)| *q == p) {
+                            *j = Some((p, Some(answer)));
+                        }
+                        ctx.request_repaint();
+                    });
+                }
                 for (f, v) in Field::ALL.iter().zip(vals.iter_mut()) {
                     ui.label(RichText::new(f.label()).size(12.5));
                     ui.add(TextEdit::singleline(v).desired_width(f32::INFINITY));
@@ -3090,6 +3145,9 @@ impl PlayerApp {
         });
         if modal.should_close() && done.is_none() {
             done = Some(false);
+        }
+        if done.is_some() {
+            *self.mb_lookup.lock().unwrap() = None;
         }
         match done {
             None => self.tag_editor = Some((path, orig, vals)),
