@@ -1712,7 +1712,7 @@ impl PlayerApp {
             drawer: false,
             big: false,
             viz_full: false,
-            viz: viz::Viz { preset: cfg.get("viz_preset").and_then(|s| s.parse().ok()).unwrap_or(0), ..Default::default() },
+            viz: viz::Viz::new(cfg.get("viz_preset").and_then(|s| s.parse().ok()).unwrap_or(0)),
             viz_shown: Instant::now(),
             big_cat: 0,
             big_stack: Vec::new(),
