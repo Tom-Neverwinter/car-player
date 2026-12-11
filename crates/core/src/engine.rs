@@ -229,6 +229,8 @@ struct Shared {
     queue_mirror: Mutex<Vec<PathBuf>>,
     outcomes: Mutex<Vec<TrackOutcome>>,
     bars_bits: [AtomicU32; 12],
+    /// The loudest output sample since it was last read (f32 bits; positive floats order like their bits).
+    out_peak: AtomicU32,
     /// Left/right balance, -1 (left only) to 1 (right only), as f32 bits; applied at the output so it acts at once.
     balance_bits: AtomicU32,
     /// Fold the output to mono (one earbud, a mono speaker).
@@ -265,6 +267,7 @@ impl Default for Shared {
             queue_mirror: Mutex::new(Vec::new()),
             outcomes: Mutex::new(Vec::new()),
             bars_bits: std::array::from_fn(|_| AtomicU32::new(0)),
+            out_peak: AtomicU32::new(0),
             balance_bits: AtomicU32::new(0f32.to_bits()),
             mono: AtomicBool::new(false),
             dsp: Mutex::new(crate::dsp::Dsp::default()),
@@ -835,8 +838,10 @@ impl Run {
         };
         if self.level_logged != Some((idx, start)) && rate > 0 && self.sh.played.load(Relaxed).saturating_sub(start) > 3 * rate {
             self.level_logged = Some((idx, start));
-            let peak = self.sh.bars_bits.iter().map(|b| f32::from_bits(b.load(Relaxed))).fold(0.0, f32::max);
-            log(&format!("level 3 s in: meter {peak:.3}, track gain {:.2}", self.cur_gain));
+            let meter = self.sh.bars_bits.iter().map(|b| f32::from_bits(b.load(Relaxed))).fold(0.0, f32::max);
+            // the true output peak (after gain, EQ, limiter, balance) since the last log: 1.0 would be clipping
+            let peak = f32::from_bits(self.sh.out_peak.swap(0, Relaxed));
+            log(&format!("level 3 s in: meter {meter:.3}, output peak {peak:.3}, track gain {:.2}", self.cur_gain));
         }
     }
 
@@ -1870,6 +1875,7 @@ fn fill(sh: &Shared, o: &mut [f32]) {
     };
     sh.dsp.lock().unwrap().process(&mut o[..n]);
     channel_mix(&mut o[..n], f32::from_bits(sh.balance_bits.load(Relaxed)), sh.mono.load(Relaxed));
+    sh.out_peak.fetch_max(o[..n].iter().fold(0.0f32, |m, s| m.max(s.abs())).to_bits(), Relaxed);
     // Lightweight multi-band envelope estimator outside the buffer lock: splits the callback slice into 12 time/frequency
     // buckets using zero-crossing + difference-filter energy so bass/mid/treble movement feels lively with zero FFT cost.
     if n >= 24 {

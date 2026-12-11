@@ -211,6 +211,78 @@ impl EqBands {
     }
 }
 
+/// A look-ahead peak limiter: whatever raised the level (ReplayGain or the loudness lift, EQ, compression, reverb,
+/// wide stereo) is brought under 0.95 instead of clipping in Android's mixer or a Bluetooth encoder. The audio is
+/// delayed 2 ms; the gain follows the smallest gain any frame in that window needs, smoothed by a 2 ms moving average,
+/// so it is fully down by the time a peak comes out (no overshoot, no clipping) and returns over ~150 ms. While no
+/// frame needs limiting the gain is exactly 1 and samples pass through unchanged, only delayed.
+#[derive(Default)]
+pub struct Limiter {
+    rate: u32,
+    /// Look-ahead in frames.
+    ahead: usize,
+    /// The delayed frames, a ring of `ahead` frames.
+    delay: Vec<f32>,
+    /// Frame index of the next input.
+    n: u64,
+    /// Sliding minimum of the needed gain over the last `ahead + 1` frames: (frame, gain), gains increasing.
+    mins: std::collections::VecDeque<(u64, f32)>,
+    /// The minimums' last `ahead` values and their sum, for the moving average.
+    held: Vec<f32>,
+    held_sum: f64,
+    gain: f32,
+}
+
+impl Limiter {
+    const CEILING: f32 = 0.95;
+
+    fn reset(&mut self, rate: u32) {
+        let ahead = (rate as usize / 500).max(1);
+        *self = Limiter { rate, ahead, delay: vec![0.0; ahead * 2], held: vec![1.0; ahead], held_sum: ahead as f64, gain: 1.0, ..Default::default() };
+    }
+
+    pub fn process(&mut self, o: &mut [f32], rate: u32) {
+        if rate != self.rate || self.delay.is_empty() {
+            self.reset(rate.max(1));
+        }
+        let release = 1.0 - (-1.0 / (0.15 * self.rate as f32)).exp();
+        let ahead = self.ahead as u64;
+        for fr in o.as_chunks_mut::<2>().0 {
+            let peak = fr[0].abs().max(fr[1].abs());
+            let need = if peak > Self::CEILING { Self::CEILING / peak } else { 1.0 };
+            while self.mins.back().is_some_and(|&(_, g)| g >= need) {
+                self.mins.pop_back();
+            }
+            self.mins.push_back((self.n, need));
+            while self.mins.front().is_some_and(|&(i, _)| i + ahead < self.n) {
+                self.mins.pop_front();
+            }
+            let held = self.mins.front().map_or(1.0, |&(_, g)| g);
+            let slot = (self.n % ahead) as usize;
+            self.held_sum += (held - self.held[slot]) as f64;
+            self.held[slot] = held;
+            // the average reaches a peak's gain exactly when that peak leaves the delay
+            let want = ((self.held_sum / ahead as f64) as f32).min(1.0);
+            self.gain = if want < self.gain { want } else { self.gain + (want - self.gain) * release };
+            if self.gain > 0.99999 {
+                self.gain = 1.0;
+            }
+            let (l, r) = (self.delay[slot * 2], self.delay[slot * 2 + 1]);
+            (self.delay[slot * 2], self.delay[slot * 2 + 1]) = (fr[0], fr[1]);
+            if self.gain < 1.0 {
+                fr[0] = (l * self.gain).clamp(-1.0, 1.0);
+                fr[1] = (r * self.gain).clamp(-1.0, 1.0);
+            } else {
+                (fr[0], fr[1]) = (l, r);
+            }
+            self.n += 1;
+            if self.n % (self.rate as u64 * 10) == 0 {
+                self.held_sum = self.held.iter().map(|&h| h as f64).sum(); // no float drift
+            }
+        }
+    }
+}
+
 /// The equalizer, limiter and stereo mode with their running state.
 pub struct Dsp {
     /// Your own band layout, used instead of `settings.gains` when set.
@@ -218,8 +290,7 @@ pub struct Dsp {
     settings: EqSettings,
     rate: u32,
     filters: Vec<Biquad>,
-    /// Limiter gain, 1 = untouched.
-    lim_gain: f32,
+    limiter: Limiter,
     stereo: Stereo,
     /// One-pole low-pass state: crossfeed's left and right, or vocal reduction's centre bass.
     lp: [f32; 2],
@@ -243,7 +314,7 @@ impl Default for Dsp {
             settings: EqSettings::default(),
             rate: 48_000,
             filters: Vec::new(),
-            lim_gain: 1.0,
+            limiter: Limiter::default(),
             stereo: Stereo::Normal,
             lp: [0.0; 2],
             comp: false,
@@ -492,28 +563,9 @@ impl Dsp {
         }
     }
 
-    /// The peak limiter, last in the chain and always on: whatever raised the level (ReplayGain or the app's own
-    /// loudness boost, EQ, compression, reverb, wide stereo) is brought down instead of hard-clipping in Android's
-    /// mixer. A 1 ms gain follower (150 ms release) holds peaks near 0.95; a soft ceiling bends anything over 0.9
-    /// smoothly toward 1.0 while the gain catches up, so even the first transient has no flat top. Under 0.9 it
-    /// changes nothing.
+    /// The peak limiter, last in the chain and always on (see [`Limiter`]).
     fn process_limit(&mut self, o: &mut [f32]) {
-        let rate = self.rate.max(1) as f32;
-        let attack = 1.0 - (-1.0 / (0.001 * rate)).exp();
-        let release = 1.0 - (-1.0 / (0.15 * rate)).exp();
-        let soft = |y: f32| {
-            let a = y.abs();
-            if a <= 0.9 { y } else { y.signum() * (0.9 + 0.1 * ((a - 0.9) / 0.1).tanh()) }
-        };
-        for fr in o.as_chunks_mut::<2>().0 {
-            let peak = fr[0].abs().max(fr[1].abs());
-            let target = if peak > 0.95 { 0.95 / peak } else { 1.0 };
-            self.lim_gain += (target - self.lim_gain) * if target < self.lim_gain { attack } else { release };
-            if self.lim_gain < 1.0 || peak > 0.9 {
-                fr[0] = soft(fr[0] * self.lim_gain);
-                fr[1] = soft(fr[1] * self.lim_gain);
-            }
-        }
+        self.limiter.process(o, self.rate);
     }
 }
 
@@ -535,14 +587,29 @@ mod tests {
     }
 
     #[test]
+    fn a_sudden_peak_is_caught_before_it_arrives() {
+        // silence, then a full-scale-plus click: the look-ahead has the gain down when it comes out
+        let mut d = Dsp::default();
+        d.set_rate(48_000);
+        let mut v = vec![0.0f32; 2000];
+        v[1000] = 1.8;
+        v[1001] = -1.8;
+        d.process(&mut v);
+        let p = v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!((p - 0.95).abs() < 1e-3, "click held at the ceiling: {p}");
+        assert!(v[1000 + 192].abs() > 0.9, "and delayed by 96 frames");
+    }
+
+    #[test]
     fn a_boosted_song_is_limited_not_clipped_with_the_eq_off() {
         // +3 dB of loudness boost on a song that already peaks at 0.95: 1.34 into the chain, EQ off
         let mut d = Dsp::default();
         d.set_rate(48_000);
         let mut v = sine(1000.0, 1.34, 48_000, 1.0);
         d.process(&mut v);
-        let p = peak(&v);
-        assert!(p < 1.0 && p > 0.85, "held under full scale: {p}");
+        // every sample, the first transient included, stays at the ceiling: nothing reaches full scale
+        let p = v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(p <= 0.95 + 1e-4 && peak(&v) > 0.9, "held at the ceiling: {p}");
         // no flat tops: a limited sine is still a sine, so no run of equal samples at the peak
         let flat = v.windows(4).filter(|w| w.iter().all(|x| (x.abs() - p).abs() < 1e-6)).count();
         assert_eq!(flat, 0, "hard-clipped samples");
@@ -632,14 +699,18 @@ mod tests {
 
     #[test]
     fn off_or_flat_is_bit_exact_and_the_limiter_holds_peaks() {
+        // the limiter delays by 2 ms (96 frames at 48 kHz); otherwise samples are untouched
         let orig = sine(440.0, 0.9, 48_000, 0.2);
+        let shifted = |v: &[f32], frames: usize| v[frames * 2..].to_vec();
         let mut v = orig.clone();
         eq([0.0; 10], 0.0, 0.0).process(&mut v);
-        assert_eq!(v, orig);
+        assert_eq!(shifted(&v, 96), orig[..orig.len() - 192].to_vec());
+        assert!(v[..192].iter().all(|&x| x == 0.0));
         let mut d = eq([12.0; 10], 12.0, 12.0);
         d.settings.on = false;
+        let mut v = orig.clone();
         d.process(&mut v);
-        assert_eq!(v, orig);
+        assert_eq!(shifted(&v, 96), orig[..orig.len() - 192].to_vec());
 
         let mut d = eq([12.0; 10], 0.0, 0.0);
         let mut loud = sine(440.0, 0.9, 48_000, 0.5);
@@ -956,7 +1027,8 @@ fn reverb_leaves_a_tail_after_a_click() {
     d.set_reverb(ReverbPreset::Off);
     let mut quiet = vec![0.25f32; 512];
     d.process(&mut quiet);
-    assert!(quiet.iter().all(|&x| x == 0.25), "off is untouched");
+    // after the limiter's 2 ms (96 frames) of delay, which still holds the end of the tail
+    assert!(quiet[192..].iter().all(|&x| x == 0.25), "off is untouched");
 }
 
 /// The car profile's equalizer: a little more low end and presence to cut through road noise.
