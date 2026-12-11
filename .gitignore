@@ -4,6 +4,8 @@ android/out/
 .env
 # not ours to publish: vendor APKs, third-party spec copies
 reference_apks/
+# local test rips (PSF and the like), not ours to publish
+testfiles/
 docs/specs/*/files/
 # personal data
 lastfm_export/
