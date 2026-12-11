@@ -95,3 +95,16 @@ fn chosen_font_becomes_the_first_proportional_font() {
     let first = ctx.fonts(|f| f.definitions().families[&egui::FontFamily::Proportional][0].clone());
     assert_eq!(first, "main");
 }
+
+#[cfg(test)]
+#[test]
+fn symbols_draw_with_every_font_choice() {
+    // egui's bundled fonts only (no install()): the phone has no Segoe UI Symbol to fall back on
+    for name in std::iter::once("").chain(CHOICES.iter().map(|c| c.0)) {
+        let ctx = egui::Context::default();
+        set_main(&ctx, name);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let font = egui::FontId::proportional(15.0);
+        assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, "⏵⏷👍")), "font choice {name:?}");
+    }
+}

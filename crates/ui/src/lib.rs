@@ -5314,7 +5314,7 @@ impl PlayerApp {
             let mut new_bot: Option<f32> = None;
             let mut reset_insets = false;
 
-            settings_section(ui, &p, card_cr, "Display & Scale", |ui| {
+            settings_fold(ui, &p, card_cr, "Display & Scale", |ui| {
                 // Manage Pages: which library pages show, and their order
                 ui.label(RichText::new("Library pages").size(13.0).strong());
                 let mut pages = self.pages.clone();
@@ -5645,7 +5645,7 @@ impl PlayerApp {
             let mut new_resume: Option<bool> = None;
             let mut new_noisy: Option<bool> = None;
 
-            settings_section(ui, &p, card_cr, "Audio & Playback", |ui| {
+            settings_fold(ui, &p, card_cr, "Audio & Playback", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("MIDI SoundFont:").size(13.0).color(p.text_secondary));
                     let name = self.ensure_lib().and_then(|l| l.get_setting("soundfont_name")).unwrap_or_default();
@@ -6108,7 +6108,7 @@ impl PlayerApp {
             let mut do_clear_cooldowns = false;
             let mut do_restore_hidden = false;
 
-            settings_section(ui, &p, card_cr, "Equalizer", |ui| {
+            settings_fold(ui, &p, card_cr, "Equalizer", |ui| {
                 use player_core::dsp::{BANDS, PRESETS};
                 let before = self.eq;
                 let mut save = false;
@@ -6315,7 +6315,7 @@ impl PlayerApp {
                 }
             });
 
-            settings_section(ui, &p, card_cr, "Shuffle & Seasonal Rules", |ui| {
+            settings_fold(ui, &p, card_cr, "Shuffle & Seasonal Rules", |ui| {
                 // Home Assistant's holiday switch can change it behind the UI's back
                 if let Some(m) = self.ensure_lib().map(|l| l.season_mode()) {
                     self.season_mode = m;
@@ -6404,7 +6404,7 @@ impl PlayerApp {
             let mut new_snow_mode = None;
             let mut new_snow_dens = None;
             let mut new_snow_spd = None;
-            settings_section(ui, &p, card_cr, "Snowfall", |ui| {
+            settings_fold(ui, &p, card_cr, "Snowfall", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Mode:").size(13.0).color(p.text_secondary));
                     for m in [SnowMode::AlwaysOn, SnowMode::Seasonal, SnowMode::Off] {
@@ -6452,7 +6452,7 @@ impl PlayerApp {
             let mut do_export_liked = false;
             let mut do_import = None;
             let mut open_converter = false;
-            settings_section(ui, &p, card_cr, "Backup", |ui| {
+            settings_fold(ui, &p, card_cr, "Backup", |ui| {
                 ui.label(
                     RichText::new("Settings, play counts, ratings, bookmarks and the playlist list, in one file. Android also backs this up to your Google account automatically.")
                         .size(12.5)
@@ -6467,7 +6467,7 @@ impl PlayerApp {
                     }
                 });
             });
-            settings_section(ui, &p, card_cr, "Listening Stats", |ui| {
+            settings_fold(ui, &p, card_cr, "Listening Stats", |ui| {
                 if self.cached_stats.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60))
                     && let Some(lib) = self.ensure_lib()
                 {
@@ -6560,7 +6560,7 @@ impl PlayerApp {
                 }
             });
 
-            settings_section(ui, &p, card_cr, "Internet radio", |ui| {
+            settings_fold(ui, &p, card_cr, "Internet radio", |ui| {
                 // saved as lines of "name<TAB>url"
                 let saved = self.ensure_lib().and_then(|l| l.get_setting("radio")).unwrap_or_default();
                 let mut stations: Vec<(String, String)> =
@@ -6607,7 +6607,7 @@ impl PlayerApp {
                 }
             });
 
-            settings_section(ui, &p, card_cr, "Home Assistant", |ui| {
+            settings_fold(ui, &p, card_cr, "Home Assistant", |ui| {
                 ui.label(
                     RichText::new("Shows Snowbeat in Home Assistant as media_player.snowbeat (for automations), and can follow an on/off helper for holiday music. Needs a long-lived access token (your HA profile → Security). Kept in the app's private storage.")
                         .size(12.5)
@@ -6639,7 +6639,7 @@ impl PlayerApp {
                     ui.label(RichText::new(format!("Last update: {s}")).size(12.0).color(p.text_muted));
                 }
             });
-            settings_section(ui, &p, card_cr, "Kodi", |ui| {
+            settings_fold(ui, &p, card_cr, "Kodi", |ui| {
                 ui.label(
                     RichText::new("In Kodi: Settings → Services → Control → Allow remote control via HTTP. Kodi plays its own copy of each song, found by title and artist. The password is kept in the app's private storage.")
                         .size(12.5)
@@ -6681,7 +6681,7 @@ impl PlayerApp {
                     }
                 }
             });
-            settings_section(ui, &p, card_cr, "Last.fm", |ui| {
+            settings_fold(ui, &p, card_cr, "Last.fm", |ui| {
                 let lib_get = |s: &mut Self, k: &str| s.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default();
                 let session = lib_get(self, "lastfm_session");
                 if session.is_empty() {
@@ -6745,7 +6745,7 @@ impl PlayerApp {
                 }
             });
 
-            settings_section(ui, &p, card_cr, "Library & Tools", |ui| {
+            settings_fold(ui, &p, card_cr, "Library & Tools", |ui| {
                 ui.label(RichText::new("Long-press on a song shows").size(13.0).strong());
                 let cur = self.press_actions();
                 ui.horizontal_wrapped(|ui| {
@@ -7545,6 +7545,34 @@ fn settings_section(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, bo
             ui.label(RichText::new(heading).size(15.0).strong().color(pal.text_primary));
             ui.add_space(6.0);
             body(ui);
+        });
+}
+
+/// A Settings section as a card that opens when its heading is tapped, one at a time, so Settings reads as a short
+/// list of sections (#225).
+fn settings_fold(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, body: impl FnOnce(&mut Ui)) {
+    let open_id = egui::Id::unique("settings_open");
+    let open = ui.data(|d| d.get_temp::<String>(open_id)).as_deref() == Some(heading);
+    Frame::NONE
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0, pal.hairline))
+        .corner_radius(rounding)
+        .inner_margin(Margin::symmetric(14, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_max_width(ui.available_width());
+            let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+            let arrow = if open { "⏷" } else { "⏵" };
+            let color = if open { pal.text_primary } else { pal.text_secondary };
+            ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, format!("{arrow}  {heading}"), egui::FontId::proportional(15.0), color);
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.data_mut(|d| if open { d.remove_temp::<String>(open_id); } else { d.insert_temp(open_id, heading.to_string()); });
+            }
+            if open {
+                ui.add_space(4.0);
+                body(ui);
+                ui.add_space(8.0);
+            }
         });
 }
 
