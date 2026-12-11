@@ -237,7 +237,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Android Auto quality checks on the DHU**: no autoplay on connect (MA-1), response-time limits (DR-1/2/3), Gemini as the assistant *(Google)*
 - [x] ✅ **Playback resumption after reboot**: `EXTRA_RECENT` in `onGetRoot` so the player shows in the media carousel *(Google)*
 - [x] ✅ **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
-- [x] ✅ **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI
+- [x] ✅ **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI (off by default: it also offers Chromecast; Settings → Audio & Playback)
 - [ ] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*
 - [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)* — 🟡 onTrimMemory drops cover textures and thumbnails; not yet checked on the phone that it frees them while hidden
 
