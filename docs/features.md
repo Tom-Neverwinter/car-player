@@ -240,7 +240,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
 - [x] ✅ **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI (off by default: it also offers Chromecast; Settings → Audio & Playback)
 - [ ] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*
-- [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)* — 🟡 onTrimMemory drops cover textures and thumbnails; not yet checked on the phone that it frees them while hidden
+- [x] ✅ **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)* — onTrimMemory drops cover textures and thumbnails; on the Pixel, going home took the app from 133 to 83 MB
 
 ## 17. From other players (research)
 - [x] ✅ **Smart fades**: crossfade shaped by how tracks end and begin, none between tracks of the same album *(Research)*
@@ -271,7 +271,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Embedded chapters** (M4B/MP3 CHAP) *(Research)*
 - [x] ✅ **Yearly listening recap** *(Research)* · UI
 - [x] ✅ **Vocal reduction** *(Research)*
-- [ ] **Check that Gemini doesn't take over Bluetooth media buttons** (fixed in Poweramp build-1020) *(Research)*
+- [x] ✅ **Check that Gemini doesn't take over Bluetooth media buttons** (fixed in Poweramp build-1020) *(Research)* — checked on the Pixel: Snowbeat keeps the media buttons after Gemini opens
 
 ## 18. Needs your approval (outside services or beyond "local files")
 - [ ] **ListenBrainz scrobbling** *(Research)*
