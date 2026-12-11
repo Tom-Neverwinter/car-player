@@ -1295,6 +1295,8 @@ pub struct PlayerApp {
     page_swiped: bool,
     /// The library pages shown, in order ("Manage Pages").
     pages: Vec<LibPage>,
+    /// The sliding left menu is open.
+    drawer: bool,
     cached_items: Vec<Item>,
     cached_node_key: String,
     cached_rev: u64,
@@ -1510,6 +1512,7 @@ impl PlayerApp {
             search_focus: false,
             page_swiped: false,
             pages: parse_pages(cfg.get("lib_pages").map(String::as_str)),
+            drawer: false,
             cached_items: Vec::new(),
             cached_node_key: String::new(),
             cached_rev: 0,
@@ -1658,6 +1661,10 @@ impl PlayerApp {
     }
 
     fn handle_back(&mut self) -> bool {
+        if self.drawer {
+            self.drawer = false;
+            return true;
+        }
         if self.tab == Tab::Convert {
             self.tab = self.prev_tab;
             return true;
@@ -2529,6 +2536,79 @@ impl PlayerApp {
         }
     }
 
+    /// The sliding left menu: every screen and library page, and a few tools, a tap away.
+    fn draw_drawer(&mut self, ctx: &egui::Context) {
+        let t = ctx.animate_bool_with_time(egui::Id::unique("drawer_anim"), self.drawer, if self.animations { 0.18 } else { 0.0 });
+        if t <= 0.0 {
+            return;
+        }
+        let p = self.pal();
+        let screen = ctx.content_rect();
+        let w = (screen.width() * 0.78).min(300.0);
+        // the dimmed rest of the screen closes it
+        let back = egui::Area::new(egui::Id::unique("drawer_back")).order(egui::Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha((140.0 * t) as u8));
+            resp
+        });
+        if back.inner.clicked() || back.inner.drag_stopped() && back.inner.drag_delta().x < 0.0 {
+            self.drawer = false;
+        }
+        let mut go: Option<(Tab, Option<LibPage>)> = None;
+        let mut tool = "";
+        egui::Area::new(egui::Id::unique("drawer")).order(egui::Order::Tooltip).fixed_pos(screen.min + Vec2::new(-w * (1.0 - t), 0.0)).show(ctx, |ui| {
+            let r = Rect::from_min_size(ui.cursor().min, Vec2::new(w, screen.height()));
+            ui.painter().rect_filled(r, 0.0, p.bg_panel);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink2(Vec2::new(14.0, 18.0))), |ui| {
+                ui.label(RichText::new("Snowbeat").size(20.0).strong().color(p.primary));
+                ui.add_space(10.0);
+                let item = |ui: &mut Ui, label: &str, on: bool| {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
+                    if on || resp.hovered() {
+                        ui.painter().rect_filled(r, 8.0, if on { p.bg_elevated } else { p.bg_card });
+                    }
+                    let col = if on { p.primary } else { p.text_secondary };
+                    ui.painter().text(r.left_center() + Vec2::new(12.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(15.5), col);
+                    resp.clicked()
+                };
+                if item(ui, "Now Playing", self.tab == Tab::Playing) {
+                    go = Some((Tab::Playing, None));
+                }
+                for pg in self.pages.clone() {
+                    if item(ui, &title_case(pg.title()), self.tab == Tab::Library && self.page == pg) {
+                        go = Some((Tab::Library, Some(pg)));
+                    }
+                }
+                if item(ui, "Queue", self.tab == Tab::Queue) {
+                    go = Some((Tab::Queue, None));
+                }
+                ui.separator();
+                for (label, key) in [("Convert / Encode", "convert"), ("Rescan library", "rescan"), ("Settings", "settings")] {
+                    if item(ui, label, key == "settings" && self.tab == Tab::Settings) {
+                        tool = key;
+                    }
+                }
+            });
+        });
+        if let Some((tab, page)) = go {
+            self.tab = tab;
+            if let Some(pg) = page {
+                self.page = pg;
+                self.nav_stack.clear();
+            }
+            self.drawer = false;
+        }
+        match tool {
+            "convert" => self.open_converter_screen(),
+            "rescan" => self.core.trigger_scan(),
+            "settings" => self.tab = Tab::Settings,
+            _ => {}
+        }
+        if !tool.is_empty() {
+            self.drawer = false;
+        }
+    }
+
     /// What the long-press menu on a song offers, as the user picked in Settings (default: straight to selecting).
     fn press_actions(&mut self) -> Vec<&'static str> {
         let v = self.ensure_lib().and_then(|l| l.get_setting("long_press")).unwrap_or_else(|| "select".into());
@@ -2984,6 +3064,15 @@ impl PlayerApp {
                 let trail = self.nav_stack.last().map(|(_, t)| t.as_str()).unwrap_or("");
                 ui.label(RichText::new(truncate_str(trail, 28)).size(16.5).strong().color(p.text_primary));
             } else {
+                // ☰: the sliding left menu
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                for dy in [-6.0, 0.0, 6.0] {
+                    let y = r.center().y + dy;
+                    ui.painter().line_segment([Pos2::new(r.left() + 9.0, y), Pos2::new(r.right() - 9.0, y)], Stroke::new(2.0, p.text_secondary));
+                }
+                if resp.on_hover_text("Menu").clicked() {
+                    self.drawer = true;
+                }
                 let scanning = self.core.scanning.load(Ordering::Relaxed);
                 let subtitle = if scanning {
                     "Scanning...".to_string()
@@ -6614,7 +6703,7 @@ impl eframe::App for PlayerApp {
             let _ = self.handle_back();
         }
         // handle_back only declines on Now Playing; a tab change later in this frame repaints, refreshing this
-        self.core.ui_can_back.store(self.tab != Tab::Playing, Ordering::Relaxed);
+        self.core.ui_can_back.store(self.tab != Tab::Playing || self.drawer, Ordering::Relaxed);
         let want_screen_on = match self.keep_screen.as_str() {
             "1" => true,
             "playing" => self.core.engine.status().state == State::Playing,
@@ -6657,6 +6746,7 @@ impl eframe::App for PlayerApp {
         self.draw_delete_dialog(&ctx);
         self.draw_lyrics_editor(&ctx);
         self.draw_press_menu(&ctx);
+        self.draw_drawer(&ctx);
         self.draw_tag_editor(&ctx);
         self.draw_smart_editor(&ctx);
 

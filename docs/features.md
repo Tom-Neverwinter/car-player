@@ -13,7 +13,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 0. Phone screen (a prerequisite for most of BlackPlayer)
 - [x] **Phone UI in Rust (egui)**: library tabs, now playing, queue, settings. **Decided 2026-12-07:** car first, but it must also be a good player for walking. *(Plan)*
 - [x] ✅ **Swipeable library tabs (pages)**, with the order and visibility editable ("Manage Pages") *(BP)* · UI: Settings → Display & Scale → Library pages
-- [ ] **Sliding left menu** *(BP)* · UI
+- [x] ✅ **Sliding left menu** *(BP)* · UI: ☰ in the header (an edge swipe would fight Android's back gesture); Back or a tap outside closes it
 - [x] ✅ **Bottom navigation bar** (choose the number of items, show titles) *(BP)* · UI
 - [x] ✅ **Start page**: the page shown when the app opens *(BP)* · UI
 - [ ] **XMB-style "big mode"** (PSP: one axis for categories, one for items) *(Plan)* · UI
