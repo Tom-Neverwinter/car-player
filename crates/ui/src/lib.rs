@@ -7309,6 +7309,12 @@ impl PlayerApp {
                     if ui.add_enabled(!scanning, egui::Button::new("Rebuild Tags")).clicked() {
                         do_rebuild = true;
                     }
+                    // Android only shows us files it knows are audio; game music (PSF, SPC, NSF, GBS, VGM) needs all-files access
+                    if self.core.has_file_picker()
+                        && ui.button("Allow game music files…").on_hover_text("Android hides PSF, SPC, NSF, GBS and VGM files unless Snowbeat has all-files access").clicked()
+                    {
+                        self.core.platform_call("requestAllFiles", String::new());
+                    }
                     if ui.button("Convert / Encode...").clicked() {
                         open_converter = true;
                     }

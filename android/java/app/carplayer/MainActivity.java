@@ -167,6 +167,17 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    public void requestAllFiles(String unused) {
+        runOnUiThread(() -> {
+            if (android.os.Environment.isExternalStorageManager()) {
+                Native.notice("Snowbeat can already read every file; tap Rescan");
+                return;
+            }
+            Native.notice("Allow Snowbeat access to all files, come back and tap Rescan");
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
+        });
+    }
+
     /** "kind\npath": kind is ringtone, notification or alarm. */
     public void setSound(String arg) {
         String[] a = arg.split("\n", 2);
