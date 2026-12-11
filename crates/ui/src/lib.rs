@@ -1357,6 +1357,8 @@ pub struct PlayerApp {
     lyrics_offset_ms: i64,
     /// The lyrics editor: song path and the text being edited.
     lyrics_editor: Option<(String, String)>,
+    /// The long-press menu: the song's path and the list it was pressed in.
+    press_menu: Option<(String, String)>,
     /// Last.fm login form: API key, secret, user name, password (the password is never saved).
     lastfm_form: [String; 4],
     /// The tag editor: song path, each field's text as loaded, and as edited.
@@ -1545,6 +1547,7 @@ impl PlayerApp {
             lyrics_line: None,
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
+            press_menu: None,
             lastfm_form: [cfg.get("lastfm_key").cloned().unwrap_or_default(), cfg.get("lastfm_secret").cloned().unwrap_or_default(), cfg.get("lastfm_user").cloned().unwrap_or_default(), String::new()],
             tag_editor: None,
             smart_editor: None,
@@ -2514,6 +2517,68 @@ impl PlayerApp {
         ui.add_space(4.0);
         if done {
             self.selected.clear();
+        }
+    }
+
+    /// What the long-press menu on a song offers, as the user picked in Settings (default: straight to selecting).
+    fn press_actions(&mut self) -> Vec<&'static str> {
+        let v = self.ensure_lib().and_then(|l| l.get_setting("long_press")).unwrap_or_else(|| "select".into());
+        PRESS_ACTIONS.iter().map(|a| a.0).filter(|k| v.split(',').any(|x| x == *k)).collect()
+    }
+
+    fn draw_press_menu(&mut self, ctx: &egui::Context) {
+        let Some((path, node)) = self.press_menu.take() else { return };
+        let actions = self.press_actions();
+        let pls = self.core.open_lib().map(|l| l.editable_playlists()).unwrap_or_default();
+        let mut chosen: Option<(&str, String)> = None;
+        let modal = egui::Modal::new(egui::Id::unique("press_menu")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(220.0, 360.0));
+            let name = Path::new(&path).file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(RichText::new(truncate_str(&name, 40)).size(15.0).strong());
+            ui.add_space(6.0);
+            for (k, label) in PRESS_ACTIONS.iter().filter(|a| actions.contains(&a.0)) {
+                if *k == "playlist" {
+                    ui.add_enabled_ui(!pls.is_empty(), |ui| {
+                        ui.menu_button(*label, |ui| {
+                            for (pl, name) in &pls {
+                                if ui.button(truncate_str(name, 30)).clicked() {
+                                    chosen = Some(("playlist", pl.clone()));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                } else if ui.add_sized([ui.available_width(), 36.0], egui::Button::new(*label)).clicked() {
+                    chosen = Some((k, String::new()));
+                }
+            }
+        });
+        let Some((k, arg)) = chosen else {
+            if !modal.should_close() {
+                self.press_menu = Some((path, node));
+            }
+            return;
+        };
+        match k {
+            "next" | "queue" => {
+                self.core.notify_user_play();
+                self.core.engine.send(Cmd::Enqueue { path: PathBuf::from(&path), play_next: k == "next" });
+                self.show_toast(if k == "next" { "Plays next" } else { "Added to the queue" }.to_string(), None);
+            }
+            "playlist" => {
+                match self.core.open_lib().and_then(|l| l.add_to_playlist(Path::new(&arg), Path::new(&path))) {
+                    Ok(()) => self.show_toast("Added to the playlist".to_string(), None),
+                    Err(e) => self.show_toast(format!("Could not add: {}", truncate_str(&e, 40)), None),
+                }
+                self.core.bump_rev();
+            }
+            "lyrics" => self.open_lyrics_editor(path),
+            "select" => {
+                self.selected_node = node;
+                self.selected = vec![path];
+            }
+            "delete" => self.ask_delete(vec![path]),
+            _ => {}
         }
     }
 
@@ -4130,6 +4195,8 @@ impl PlayerApp {
         let mut delete_path: Option<String> = None;
         let mut first_visible_idx: usize = 0;
         let mut toggle_sel: Option<String> = None;
+        let mut press_menu: Option<String> = None;
+        let press = self.press_actions();
         let selecting = !self.selected.is_empty();
 
         let list_rect = Rect::from_min_size(outer_rect.min, Vec2::new(list_w, outer_rect.height()));
@@ -4265,7 +4332,12 @@ impl PlayerApp {
                     if can_select && selecting && row_resp.clicked() {
                         toggle_sel = Some(item_path.to_string());
                     } else if can_select && !held_on_action && (row_resp.long_touched() || row_resp.secondary_clicked()) {
-                        toggle_sel = Some(item_path.to_string()); // long-press starts picking several songs
+                        // the long-press menu, or with only "Select several" in it, start picking several songs
+                        if selecting || press == ["select"] {
+                            toggle_sel = Some(item_path.to_string());
+                        } else if !press.is_empty() {
+                            press_menu = Some(item_path.to_string());
+                        }
                     } else if held_on_action && item.playable && !item_path.is_empty() && !is_hidden_view {
                         enqueue_path = Some((item_path.to_string(), false));
                     } else if bookmark_id.is_some() && (row_resp.long_touched() || row_resp.secondary_clicked()) {
@@ -4418,6 +4490,9 @@ impl PlayerApp {
         }
         if let Some(path) = delete_path {
             self.ask_delete(vec![path]);
+        }
+        if let Some(pt) = press_menu {
+            self.press_menu = Some((pt, cur_node.clone()));
         }
         if let Some(pt) = toggle_sel {
             self.selected_node = cur_node.clone();
@@ -6042,6 +6117,19 @@ impl PlayerApp {
             });
 
             settings_section(ui, &p, card_cr, "Library & Tools", |ui| {
+                ui.label(RichText::new("Long-press on a song shows").size(13.0).strong());
+                let cur = self.press_actions();
+                ui.horizontal_wrapped(|ui| {
+                    for (k, label) in PRESS_ACTIONS {
+                        let mut on = cur.contains(&k);
+                        if ui.checkbox(&mut on, label).changed() {
+                            let v: Vec<&str> = PRESS_ACTIONS.iter().map(|a| a.0).filter(|x| if *x == k { on } else { cur.contains(x) }).collect();
+                            self.save_setting("long_press", &v.join(","));
+                        }
+                    }
+                });
+                ui.label(RichText::new("With only \"Select several\" ticked, a long-press starts selecting right away.").size(12.0).color(p.text_muted));
+                ui.add_space(8.0);
                 let msg = self.core.scan_msg.lock().unwrap().clone();
                 let (total_n, liked_n, _, _, _) = self.cached_summary;
                 ui.label(
@@ -6522,6 +6610,7 @@ impl eframe::App for PlayerApp {
         self.draw_playlist_dialog(&ctx);
         self.draw_delete_dialog(&ctx);
         self.draw_lyrics_editor(&ctx);
+        self.draw_press_menu(&ctx);
         self.draw_tag_editor(&ctx);
         self.draw_smart_editor(&ctx);
 
@@ -6726,6 +6815,16 @@ fn draw_cover_art(ui: &mut Ui, rect: Rect, art: Option<&ArtCache>, pal: &Palette
 
     p.rect_stroke(rect, rounding, Stroke::new(1.0, with_alpha(pal.primary, 18)), StrokeKind::Inside);
 }
+
+/// The long-press menu's possible entries: (setting key, label).
+const PRESS_ACTIONS: [(&str, &str); 6] = [
+    ("next", "Play next"),
+    ("queue", "Add to queue"),
+    ("playlist", "Add to playlist"),
+    ("lyrics", "Edit lyrics"),
+    ("select", "Select several"),
+    ("delete", "Delete…"),
+];
 
 fn settings_section(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, body: impl FnOnce(&mut Ui)) {
     Frame::NONE

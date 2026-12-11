@@ -22,7 +22,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Fast A–Z scroller**, localized *(PA, BP)* · UI
 - [x] ✅ **Search** across tracks, albums and artists, with category filters *(PA, BP)* · UI
 - [x] ✅ **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI
-- [ ] **Long-press menus** you can customize *(BP)* · UI
+- [x] ✅ **Long-press menus** you can customize *(BP)* · UI: Settings → Library & Tools picks the entries (play next, queue, playlist, lyrics, select several, delete)
 - [x] ✅ **Screen always on** while open *(BP)* · UI
 - [ ] **Floating remote** (a bubble over other apps) *(BP)*
 
