@@ -656,6 +656,8 @@ struct Run {
     next: VecDeque<Track>,
     /// Where to pick up after a faded pause (the fade dropped the audio decoded past it).
     resume_at: Option<u64>,
+    /// The track (index, start) whose output level is in the log (once, 3 s in: a silent build shows up in logcat).
+    level_logged: Option<(usize, u64)>,
 }
 
 /// Pause/stop fade-out, and the manual-skip blend when crossfade is off.
@@ -693,6 +695,7 @@ impl Run {
             fade_in_rem: 0,
             fade_in_total: 0,
             resume_at: None,
+            level_logged: None,
             out: None,
             dec: None,
             resamp: None,
@@ -815,7 +818,20 @@ impl Run {
             }
             if self.state == State::Playing {
                 self.pump();
+                self.log_level();
             }
+        }
+    }
+
+    fn log_level(&mut self) {
+        let (start, rate, idx) = {
+            let s = self.sh.status.lock().unwrap();
+            (s.start, s.rate as u64, s.index)
+        };
+        if self.level_logged != Some((idx, start)) && rate > 0 && self.sh.played.load(Relaxed).saturating_sub(start) > 3 * rate {
+            self.level_logged = Some((idx, start));
+            let peak = self.sh.bars_bits.iter().map(|b| f32::from_bits(b.load(Relaxed))).fold(0.0, f32::max);
+            log(&format!("level 3 s in: meter {peak:.3}, track gain {:.2}", self.cur_gain));
         }
     }
 

@@ -56,6 +56,8 @@ public class PlaybackService extends MediaBrowserService {
     private MediaSession session;
     private AudioManager audio;
     private AudioFocusRequest focus;
+    /** False once destroyed: the status thread stops, so a dead instance can't take audio focus from the live one. */
+    private volatile boolean alive = true;
     private final Handler main = new Handler(Looper.getMainLooper());
     /** Paused this long, the notification goes; the session stays, so system media controls can still resume. */
     private static final long CLEAR_PAUSED_MS = 15 * 60 * 1000;
@@ -198,7 +200,7 @@ public class PlaybackService extends MediaBrowserService {
         long seq = -1;
         long lastQueueSeq = -1;
         long lastWindowBucket = -1;
-        while (true) {
+        while (alive) {
             try {
                 final String raw = Native.waitStatus(seq);
                 if (raw == null || raw.isEmpty()) continue;
@@ -234,6 +236,7 @@ public class PlaybackService extends MediaBrowserService {
                 final String trackPath = f[5];
                 final Bitmap bmp = loadArtIfChanged(trackPath);
                 main.post(() -> {
+                    if (!alive) return;
                     try {
                         apply(f, bmp, q);
                     } catch (Throwable t) {
@@ -851,6 +854,8 @@ public class PlaybackService extends MediaBrowserService {
 
     @Override
     public void onDestroy() {
+        alive = false;
+        if (hasFocus) audio.abandonAudioFocusRequest(focus);
         unregisterReceiver(volumeReceiver);
         unregisterReceiver(headsetPlug);
         audio.unregisterAudioDeviceCallback(btAudio);
