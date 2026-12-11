@@ -230,7 +230,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Android 17 background-audio hardening**: start playback only from a user action or with the foreground service running; test with `cmd audio set-enable-hardening throw` *(Google)*
 - [x] ✅ **Start the foreground service before requesting audio focus** on every path (Android Auto starting playback in the background) *(Google)*
 - [x] ✅ **16 KB page size: check the GNU_RELRO alignment** in `build-apk.sh` and smoke-test the Pixel in 16 KB mode *(Google)*
-- [ ] **targetSdk 37 prep**: `ACCESS_LOCAL_NETWORK` permission for Kodi/Home Assistant; no `System.load` from writable paths *(Google)*
+- [x] ✅ **targetSdk 37 prep**: `ACCESS_LOCAL_NETWORK` permission for Kodi/Home Assistant; no `System.load` from writable paths *(Google)*
 - [ ] **Sideloading under developer verification (2027)**: keep ADB installs or register a free limited-distribution package *(Google)*
 - [x] ✅ **Gemini/Assistant voice (Android Auto VC-1)**: `MEDIA_PLAY_FROM_SEARCH` intent filter, `onPrepareFromSearch`, artist/album/title extras, connecting/error states *(Google)*
 - [x] ✅ **Thumbs rating by voice**: `setRatingType(RATING_THUMB_UP_DOWN)` and `onSetRating` *(Google)*
