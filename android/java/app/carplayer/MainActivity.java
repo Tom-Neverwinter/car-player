@@ -491,6 +491,13 @@ public class MainActivity extends NativeActivity {
         return super.dispatchKeyEvent(e);
     }
 
+    /** Android 18's soft memory limits: once hidden, give back the cover textures and thumbnails. */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) Native.trimMemory();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);

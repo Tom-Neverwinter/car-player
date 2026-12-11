@@ -417,6 +417,12 @@ mod jni_glue {
         .resolve::<ThrowRuntimeExAndDefault>()
     }
 
+    /// `void trimMemory()`: Android is short of memory; the UI frees its image caches.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_carplayer_Native_trimMemory<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) {
+        core().trim_memory()
+    }
+
     /// `boolean back()`: Android Back; true if the UI steps back, false if the activity should go to the background.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_app_carplayer_Native_back<'a>(_env: EnvUnowned<'a>, _c: JClass<'a>) -> jboolean {

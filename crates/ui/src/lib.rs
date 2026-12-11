@@ -49,6 +49,8 @@ pub struct CoreContext {
     /// Android Back (predictive back gives no key event): the UI can step back itself; one is waiting.
     pub ui_can_back: AtomicBool,
     pub back_pending: AtomicBool,
+    /// The system is short of memory: drop cover textures and thumbnails (they reload when shown).
+    pub trim_pending: AtomicBool,
     ui_ctx: Mutex<Option<egui::Context>>,
     /// Sleep timer: when to pause; a newer timer bumps the generation so older ones do nothing.
     sleep_at: Mutex<Option<Instant>>,
@@ -187,6 +189,7 @@ impl CoreContext {
             db_rev: AtomicU64::new(1),
             ui_can_back: AtomicBool::new(false),
             back_pending: AtomicBool::new(false),
+            trim_pending: AtomicBool::new(false),
             ui_ctx: Mutex::new(None),
             sleep_at: Mutex::new(None),
             sleep_gen: AtomicU64::new(0),
@@ -784,6 +787,12 @@ impl CoreContext {
                 me.converting.store(false, Ordering::SeqCst);
             })
             .ok();
+    }
+
+    /// Android `onTrimMemory`: free the UI's image caches on its next frame.
+    pub fn trim_memory(&self) {
+        self.trim_pending.store(true, Ordering::Relaxed);
+        self.repaint();
     }
 
     /// Android Back: true if the UI steps back itself, false if the app should go to the background.
@@ -6440,6 +6449,11 @@ impl eframe::App for PlayerApp {
         self.sync_theme(&ctx);
 
         self.core.ui_ctx.lock().unwrap().get_or_insert_with(|| ctx.clone());
+        if self.core.trim_pending.swap(false, Ordering::Relaxed) {
+            self.thumbs.clear();
+            self.art = None;
+            self.art_requested_path.clear(); // the cover decodes again when Now Playing is next drawn
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || self.core.back_pending.swap(false, Ordering::Relaxed) {
             let _ = self.handle_back();
         }

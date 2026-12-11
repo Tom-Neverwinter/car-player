@@ -239,7 +239,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
 - [x] ✅ **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI
 - [ ] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*
-- [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)*
+- [ ] **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)* — 🟡 onTrimMemory drops cover textures and thumbnails; not yet checked on the phone that it frees them while hidden
 
 ## 17. From other players (research)
 - [x] ✅ **Smart fades**: crossfade shaped by how tracks end and begin, none between tracks of the same album *(Research)*

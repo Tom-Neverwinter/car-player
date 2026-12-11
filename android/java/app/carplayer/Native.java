@@ -35,6 +35,8 @@ final class Native {
     static native boolean isAutoHideNav();
     /** Android Back: true if the UI steps back itself, false if the activity should go to the background. */
     static native boolean back();
+    /** Android is short of memory: free the UI's cover textures and thumbnails. */
+    static native void trimMemory();
     static native String setting(String key);
 
     /** The system delete dialog's answer: how many files went (0 = refused). */
