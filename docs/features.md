@@ -219,7 +219,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 15. Left out by default (tick to bring back)
 - [ ] **Chromecast / casting**: outside your allowed integrations *(PA, BP)*
-- [ ] **Podcasts and mixes** *(BP)*
+- [ ] **Podcasts and mixes** *(BP)* — out of scope for now (your call, #163)
 - [x] ❌ **Video search / web video** *(BP)* — not planned: not audio (#164)
 - [x] ✅ **Scrobbling through other apps** (Simple Last.fm Scrobbler): we scrobble directly *(PA, BP)*; option: Settings → Last.fm → "Tell scrobbler apps what's playing" (Simple Last.fm Scrobbler and Scrobble Droid broadcasts)
 - [ ] **Choice of decoder backend** (ExoPlayer/MediaPlayer): we have one engine *(BP)*
@@ -232,7 +232,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Start the foreground service before requesting audio focus** on every path (Android Auto starting playback in the background) *(Google)*
 - [x] ✅ **16 KB page size: check the GNU_RELRO alignment** in `build-apk.sh` and smoke-test the Pixel in 16 KB mode *(Google)*
 - [x] ✅ **targetSdk 37 prep**: `ACCESS_LOCAL_NETWORK` permission for Kodi/Home Assistant; no `System.load` from writable paths *(Google)*
-- [ ] **Sideloading under developer verification (2027)**: keep ADB installs or register a free limited-distribution package *(Google)*
+- [x] ✅ **Sideloading under developer verification (2027)**: keep ADB installs or register a free limited-distribution package *(Google)* — decided: keep ADB installs for now (#175)
 - [x] ✅ **Gemini/Assistant voice (Android Auto VC-1)**: `MEDIA_PLAY_FROM_SEARCH` intent filter, `onPrepareFromSearch`, artist/album/title extras, connecting/error states *(Google)*
 - [x] ✅ **Thumbs rating by voice**: `setRatingType(RATING_THUMB_UP_DOWN)` and `onSetRating` *(Google)*
 - [ ] **Android Auto quality checks on the DHU**: no autoplay on connect (MA-1), response-time limits (DR-1/2/3), Gemini as the assistant *(Google)*
