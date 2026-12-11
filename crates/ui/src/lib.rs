@@ -162,6 +162,7 @@ impl CoreContext {
         if let Some(style) = settings.get("crossfade_style").and_then(|s| s.parse::<u8>().ok()) {
             player_core::engine::CROSSFADE_STYLE.store(style.min(2), Ordering::Relaxed);
         }
+        player_core::engine::BEAT_MATCH.store(settings.get("beat_match").is_some_and(|v| v == "1"), Ordering::Relaxed);
         if let Some(xfade) = settings.get("crossfade_ms").and_then(|s| s.parse::<u32>().ok()) {
             engine.send(Cmd::SetCrossfadeMs(xfade));
         }
@@ -6026,6 +6027,14 @@ impl PlayerApp {
                             }
                         }
                     });
+                    let mut beat = player_core::engine::BEAT_MATCH.load(Ordering::Relaxed);
+                    if ui
+                        .checkbox(&mut beat, "Beat-matched: line up the beats when the tempos are close (fades of 4 s or more)")
+                        .changed()
+                    {
+                        player_core::engine::BEAT_MATCH.store(beat, Ordering::Relaxed);
+                        self.save_setting("beat_match", if beat { "1" } else { "0" });
+                    }
                 }
                 let mut xfade_s = if status.crossfade_ms < 500 {
                     0.0f32
@@ -7859,8 +7868,6 @@ fn settings_section(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, bo
         });
 }
 
-/// A Settings section as a card that opens when its heading is tapped, one at a time, so Settings reads as a short
-/// list of sections (#225).
 /// The app's version (versionName in android/AndroidManifest.xml, read by build.rs).
 pub const VERSION: &str = env!("SNOWBEAT_VERSION");
 
@@ -7878,6 +7885,8 @@ enum UpdateJob {
     Failed(String),
 }
 
+/// A Settings section as a card that opens when its heading is tapped, one at a time, so Settings reads as a short
+/// list of sections (#225).
 fn settings_fold(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, body: impl FnOnce(&mut Ui)) {
     let open_id = egui::Id::unique("settings_open");
     let open = ui.data(|d| d.get_temp::<String>(open_id)).as_deref() == Some(heading);

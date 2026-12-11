@@ -561,6 +561,8 @@ impl StereoResampler {
 /// fades out over the first half, then the new one fades in).
 pub static CROSSFADE_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub const CROSSFADE_STYLES: [&str; 3] = ["Smooth", "Linear", "Out, then in"];
+/// Beat-matched crossfades: the next song starts so its beats land on the old one's, when their tempos are close (#185).
+pub static BEAT_MATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Smart fades: drops the outgoing tail's closing silence and the incoming song's opening silence (below about
 /// -50 dB), so the crossfade overlaps music rather than a quiet ending with a quiet start.
@@ -1646,8 +1648,10 @@ impl Run {
         let mut next_rs = (next_d.rate != out_rate).then(|| StereoResampler::new(next_d.rate, out_rate));
         let next_gain = compute_gain(&next_d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
 
-        let mut incoming = Vec::with_capacity(tail.len() + 4096);
-        while incoming.len() < tail.len() {
+        // a second extra: beat matching may drop up to a beat from the start
+        let want = tail.len() + if BEAT_MATCH.load(Relaxed) { out_rate as usize * 2 } else { 0 };
+        let mut incoming = Vec::with_capacity(want + 4096);
+        while incoming.len() < want {
             let Some(raw) = next_d.next() else { break };
             let mut chunk = if let Some(rs) = &mut next_rs {
                 rs.process(&raw)
@@ -1664,6 +1668,11 @@ impl Run {
 
         // (songs from one folder never get here: they play on gaplessly)
         trim_fade_silence(&mut tail, &mut incoming);
+        if BEAT_MATCH.load(Relaxed) {
+            let d = crate::sonic::beat_offset(&tail, &incoming, out_rate);
+            log(&format!("beat match: {}", d.map_or("tempos differ or no clear beat".into(), |d| format!("next song starts {} ms in", d as u64 * 1000 / out_rate as u64))));
+            incoming.drain(..(d.unwrap_or(0) * 2).min(incoming.len()));
+        }
         let leftover = mix_crossfade_tail(&mut tail, &incoming).to_vec();
         let next_start = self.pushed;
         let t = Track::new(next_i, &self.queue[next_i], &next_d, next_start, next_gain);

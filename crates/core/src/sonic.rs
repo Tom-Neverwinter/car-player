@@ -88,16 +88,72 @@ pub fn analyze_samples(x: &[f32], rate: u32) -> Option<Features> {
     })
 }
 
-/// The tempo from the onset envelope: its autocorrelation, leaning toward 120 BPM to pick the likely octave.
-fn tempo(flux: &[f32], fps: f32) -> f32 {
-    // onsets stand out from a moving average
+/// Onsets: the flux where it stands out from its moving average.
+fn onsets(flux: &[f32]) -> Vec<f32> {
     let w = 8;
-    let o: Vec<f32> = (0..flux.len())
+    (0..flux.len())
         .map(|i| {
             let (a, b) = (i.saturating_sub(w), (i + w + 1).min(flux.len()));
             (flux[i] - flux[a..b].iter().sum::<f32>() / (b - a) as f32).max(0.0)
         })
-        .collect();
+        .collect()
+}
+
+/// Spectral flux of mono samples: 1024-sample windows, one value per `hop` samples.
+fn flux(x: &[f32], hop: usize) -> Vec<f32> {
+    const M: usize = 1024;
+    let window: Vec<f32> = (0..M).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / M as f32).cos()).collect();
+    let (mut buf, mut prev) = (vec![(0f32, 0f32); M], vec![0f32; M / 2]);
+    x.windows(M)
+        .step_by(hop)
+        .map(|frame| {
+            for (b, (s, w)) in buf.iter_mut().zip(frame.iter().zip(&window)) {
+                *b = (s * w, 0.0);
+            }
+            fft(&mut buf);
+            let mut f = 0f32;
+            for k in 1..M / 2 {
+                let lm = (1.0 + 100.0 * (buf[k].0 * buf[k].0 + buf[k].1 * buf[k].1).sqrt()).ln();
+                f += (lm - prev[k]).max(0.0);
+                prev[k] = lm;
+            }
+            f
+        })
+        .collect()
+}
+
+/// Beat-matched crossfades (#185): how many frames to drop from the start of `incoming` so its beats land on the
+/// outgoing `tail`'s beats through the fade. Both are stereo-interleaved at `rate`. None when either is under 4 s,
+/// their tempos differ by more than 4 % (half and double time count as the same), or no beat stands out.
+pub fn beat_offset(tail: &[f32], incoming: &[f32], rate: u32) -> Option<usize> {
+    let hop = (rate as usize / 100).max(1); // 10 ms steps
+    let mono = |s: &[f32]| s.chunks_exact(2).map(|c| (c[0] + c[1]) * 0.5).collect::<Vec<f32>>();
+    let (a, b) = (mono(tail), mono(incoming));
+    if a.len().min(b.len()) < rate as usize * 4 {
+        return None;
+    }
+    let fps = rate as f32 / hop as f32;
+    let (fa, fb) = (flux(&a, hop), flux(&b, hop));
+    let (ta, tb) = (tempo(&fa, fps), tempo(&fb, fps));
+    if [1.0f32, 2.0, 0.5].iter().map(|r| (ta * r / tb).ln().abs()).fold(f32::MAX, f32::min) > 1.04f32.ln() {
+        return None;
+    }
+    let (oa, ob) = (onsets(&fa), onsets(&fb));
+    // one beat of the slower reading, so a double-time reading can't land the beat on an off-beat
+    let period = ((60.0 * fps / ta.min(tb)).round() as usize).min(ob.len() / 2);
+    let score = |s: usize| {
+        let n = oa.len().min(ob.len() - s);
+        oa.iter().zip(&ob[s..]).map(|(x, y)| x * y).sum::<f32>() / n.max(1) as f32
+    };
+    let scores: Vec<f32> = (0..period.max(1)).map(score).collect();
+    let mean = scores.iter().sum::<f32>() / scores.len() as f32;
+    let (best, &top) = scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+    (top > mean * 1.2).then_some(best * hop)
+}
+
+/// The tempo from the onset envelope: its autocorrelation, leaning toward 120 BPM to pick the likely octave.
+fn tempo(flux: &[f32], fps: f32) -> f32 {
+    let o = onsets(flux);
     let ac = |lag: usize| o.iter().zip(&o[lag..]).map(|(a, b)| a * b).sum::<f32>() / (o.len() - lag) as f32;
     let (lo, hi) = ((60.0 * fps / 200.0) as usize, (60.0 * fps / 60.0).ceil() as usize);
     let score = |lag: usize| {
@@ -202,6 +258,19 @@ mod tests {
         fft(&mut a);
         let peak = (0..32).max_by(|&x, &y| a[x].0.hypot(a[x].1).total_cmp(&a[y].0.hypot(a[y].1))).unwrap();
         assert_eq!(peak, 5);
+    }
+
+    #[test]
+    fn beat_offset_lines_up_the_beats() {
+        let stereo = |m: &[f32]| m.iter().flat_map(|&s| [s, s]).collect::<Vec<f32>>();
+        // 120 BPM (a beat every 11025 samples); the incoming song's beats sit 0.2 s (4410 samples) later
+        let tail = stereo(&song(120.0, &[60, 64, 67], 1.0)[..RATE as usize * 8]);
+        let mut late = vec![0.0; 4410];
+        late.extend(song(120.0, &[57, 60, 64], 1.0));
+        let d = beat_offset(&tail, &stereo(&late), RATE).unwrap();
+        assert!(d.abs_diff(4410) <= 300, "{d}");
+        // clearly different tempos: left alone
+        assert_eq!(beat_offset(&tail, &stereo(&song(90.0, &[57, 60, 64], 1.0)), RATE), None);
     }
 
     #[test]
