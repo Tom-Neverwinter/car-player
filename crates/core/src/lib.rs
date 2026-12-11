@@ -1,5 +1,6 @@
 //! The player core: everything that is not Android glue, so it builds and tests on the desktop too.
 
+pub mod apewv;
 pub mod chapters;
 pub mod codecs;
 pub mod cue;
@@ -20,11 +21,12 @@ pub mod voice;
 
 use std::path::{Path, PathBuf};
 
-/// Extensions `decode` plays (Symphonia + pure-Rust Ogg/CAF Opus + DSF/DSDIFF/RF64/BWF/ADPCM/G.711/TTA).
+/// Extensions `decode` plays (Symphonia + pure-Rust Ogg/CAF Opus + DSF/DSDIFF/RF64/BWF/ADPCM/G.711/TTA, APE, WavPack,
+/// MIDI, tracker modules).
 /// No `mp4`: in a music folder those are music videos; audio-only MP4 is `.m4a`.
 pub const EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
-    "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it",
+    "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it", "ape", "wv",
 ];
 
 /// Every playable audio file under `root`, sorted by path; hidden folders (`.thumbnails` and the like)

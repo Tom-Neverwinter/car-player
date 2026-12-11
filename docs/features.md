@@ -74,7 +74,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 3. Formats
 - [x] **MP3, AAC/M4A, FLAC, Ogg Vorbis, ALAC, WAV, AIFF, CAF** ✅
 - [x] ✅ **Opus**: 59 files in your library are skipped today
-- [x] **APE (Monkey's Audio), WavPack** 📋
+- [x] ✅ **APE (Monkey's Audio), WavPack** 📋 (APE not yet tried on a real file)
 - [x] ✅ **DSD (DSF/DFF)** *(PA)*
 - [x] ✅ **TTA**
 - [x] ✅ **Tracker: MOD/XM/S3M/IT** 📋

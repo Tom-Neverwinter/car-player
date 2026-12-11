@@ -38,6 +38,12 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
         return None;
     }
 
+    if &head[..4] == b"MAC " {
+        return Some(crate::apewv::open_ape(path));
+    }
+    if &head[..4] == b"wvpk" {
+        return Some(crate::apewv::open_wv(path));
+    }
     if &head[..4] == b"MThd" {
         return Some(crate::midi::open(path));
     }

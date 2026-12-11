@@ -2317,3 +2317,50 @@ fn tracker_module_plays_once_and_ends() {
     assert!(d.next().is_some(), "seeking lands inside the song");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn wavpack_plays_with_its_ape_tags_and_seeks() {
+    let rate = 44_100u32;
+    let src: Vec<i32> = (0..rate as usize * 3).flat_map(|i| {
+        let t = i as f32 / rate as f32;
+        [((t * 440.0 * std::f32::consts::TAU).sin() * 12_000.0) as i32, ((t * 660.0 * std::f32::consts::TAU).sin() * 9_000.0) as i32]
+    }).collect();
+    let mut wv = wavicle::encode_int(wavicle::EncodeParams { channels: 2, sample_rate: rate, bits_per_sample: 16 }, &src).unwrap();
+    // an APEv2 tag at the end, as taggers write it
+    let mut items = Vec::new();
+    for (k, v) in [("Title", "Sine Pair"), ("Album Artist", "Lab"), ("Track", "3/9")] {
+        items.extend((v.len() as u32).to_le_bytes());
+        items.extend(0u32.to_le_bytes());
+        items.extend(k.as_bytes());
+        items.push(0);
+        items.extend(v.as_bytes());
+    }
+    let footer = |flags: u32| {
+        let mut f = b"APETAGEX".to_vec();
+        for x in [2000u32, items.len() as u32 + 32, 3, flags, 0, 0] {
+            f.extend(x.to_le_bytes());
+        }
+        f
+    };
+    wv.extend(&items);
+    wv.extend(footer(0));
+    let dir = std::env::temp_dir().join(format!("player-wv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.wv");
+    std::fs::write(&path, wv).unwrap();
+
+    let mut d = player_core::decode::Decoder::open(&path).unwrap();
+    assert_eq!((d.rate, d.frames), (rate, Some(rate as u64 * 3)));
+    assert_eq!((d.tags.title.as_str(), d.tags.album_artist.as_str(), d.tags.track), ("Sine Pair", "Lab", 3));
+    let mut pcm = Vec::new();
+    while let Some(b) = d.next() {
+        pcm.extend(b);
+    }
+    assert_eq!(pcm.len(), src.len());
+    assert!(pcm.iter().zip(&src).all(|(a, &b)| (a * 32_768.0 - b as f32).abs() < 0.5), "lossless");
+    d.seek(2_000).unwrap();
+    let after = d.next().unwrap();
+    let at = rate as usize * 2 * 2;
+    assert!((after[0] * 32_768.0 - src[at] as f32).abs() < 0.5 && (after[1] * 32_768.0 - src[at + 1] as f32).abs() < 0.5, "seek is sample-exact");
+    std::fs::remove_dir_all(&dir).ok();
+}
