@@ -1032,6 +1032,18 @@ impl CoreContext {
                         }
                     }
                 }
+                let token = get("lb_token");
+                while !token.is_empty() {
+                    let batch = lib.lb_outbox(100);
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let res = player_core::listenbrainz::submit(player_core::listenbrainz::API, &token, &batch);
+                    let _ = lib.set_setting("lb_status", res.as_ref().err().map_or("", |e| e.as_str()));
+                    if res.is_err() || lib.lb_sent(&batch.iter().map(|p| p.id).collect::<Vec<_>>()).is_err() {
+                        break;
+                    }
+                }
             }
             BUSY.store(false, Ordering::Release);
         });
@@ -1260,6 +1272,31 @@ impl CoreContext {
                         Err(e) => e,
                     },
                     Err(e) => format!("Last.fm login failed: {e}"),
+                };
+                me.notify(msg);
+                me.lastfm_flush();
+            })
+            .ok();
+    }
+
+    /// Checks a ListenBrainz token and, if it's good, keeps it and turns on sending listens.
+    pub fn listenbrainz_connect(self: &Arc<Self>, token: String) {
+        let me = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("listenbrainz-login".into())
+            .spawn(move || {
+                let token = token.trim();
+                let msg = match player_core::listenbrainz::validate(player_core::listenbrainz::API, token) {
+                    Ok(user) => match me.open_lib() {
+                        Ok(lib) => {
+                            for (k, v) in [("lb_token", token), ("lb_user", &user), ("lb_scrobble", "1")] {
+                                let _ = lib.set_setting(k, v);
+                            }
+                            format!("Connected to ListenBrainz as {user}")
+                        }
+                        Err(e) => e,
+                    },
+                    Err(e) => format!("ListenBrainz: {e}"),
                 };
                 me.notify(msg);
                 me.lastfm_flush();
@@ -1566,6 +1603,8 @@ pub struct PlayerApp {
     press_menu: Option<(String, String)>,
     /// Last.fm login form: API key, secret, user name, password (the password is never saved).
     lastfm_form: [String; 4],
+    /// The ListenBrainz token being typed in.
+    lb_form: String,
     /// The tag editor: song path, each field's text as loaded, and as edited.
     tag_editor: Option<(String, Vec<String>, Vec<String>)>,
     /// The tag editor's MusicBrainz lookup: the song, then the answer.
@@ -1773,6 +1812,7 @@ impl PlayerApp {
             update: Default::default(),
             press_menu: None,
             lastfm_form: [cfg.get("lastfm_key").cloned().unwrap_or_default(), cfg.get("lastfm_secret").cloned().unwrap_or_default(), cfg.get("lastfm_user").cloned().unwrap_or_default(), String::new()],
+            lb_form: String::new(),
             tag_editor: None,
             mb_lookup: Default::default(),
             smart_editor: None,
@@ -6982,6 +7022,44 @@ impl PlayerApp {
                     if ui.checkbox(&mut on, "Copy likes and dislikes to Kodi's ratings (10 / 1)").changed() {
                         self.save_setting("kodi_ratings", if on { "1" } else { "0" });
                     }
+                }
+            });
+            settings_fold(ui, &p, card_cr, "ListenBrainz", |ui| {
+                let lib_get = |s: &mut Self, k: &str| s.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default();
+                if lib_get(self, "lb_token").is_empty() {
+                    ui.label(
+                        RichText::new("Off. To connect, paste your user token from listenbrainz.org/settings.")
+                            .size(12.5)
+                            .color(p.text_secondary),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("User token").size(12.5));
+                        ui.add(TextEdit::singleline(&mut self.lb_form).password(true).desired_width(220.0));
+                    });
+                    if ui.add_enabled(!self.lb_form.trim().is_empty(), egui::Button::new("Connect")).clicked() {
+                        self.core.listenbrainz_connect(std::mem::take(&mut self.lb_form));
+                    }
+                } else {
+                    ui.label(format!("Connected as {}", lib_get(self, "lb_user")));
+                    let mut on = lib_get(self, "lb_scrobble") == "1";
+                    if ui.checkbox(&mut on, "Send plays as listens (same rules as Last.fm; queued while offline)").changed() {
+                        self.save_setting("lb_scrobble", if on { "1" } else { "0" });
+                    }
+                    let waiting = self.ensure_lib().map_or(0, |l| l.lb_outbox(1000).len());
+                    let status = lib_get(self, "lb_status");
+                    if waiting > 0 || !status.is_empty() {
+                        let s = if status.is_empty() { String::new() } else { format!(" · last try: {status}") };
+                        ui.label(RichText::new(format!("{waiting} waiting to send{s}")).size(12.0).color(p.text_muted));
+                    }
+                    ui.horizontal(|ui| {
+                        if waiting > 0 && ui.small_button("Send now").clicked() {
+                            self.core.lastfm_flush();
+                        }
+                        if ui.small_button("Disconnect").clicked() {
+                            self.save_setting("lb_token", "");
+                            self.save_setting("lb_scrobble", "0");
+                        }
+                    });
                 }
             });
             settings_fold(ui, &p, card_cr, "Last.fm", |ui| {

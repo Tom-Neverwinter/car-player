@@ -424,6 +424,8 @@ impl Library {
                  CREATE TABLE IF NOT EXISTS lastfm_tags(path TEXT PRIMARY KEY, tags TEXT NOT NULL, holiday INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS lastfm_outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, artist TEXT NOT NULL,
                     title TEXT NOT NULL, album TEXT NOT NULL, at INTEGER NOT NULL, dur INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS lb_outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, artist TEXT NOT NULL,
+                    title TEXT NOT NULL, album TEXT NOT NULL, at INTEGER NOT NULL, dur INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS saved_queues(name TEXT PRIMARY KEY, paths TEXT NOT NULL, idx INTEGER NOT NULL,
                     pos_ms INTEGER NOT NULL, at INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS scrobbles(
@@ -1090,12 +1092,15 @@ impl Library {
             self.db
                 .execute("INSERT INTO plays_log(path, at, ms) VALUES(?1, ?2, ?3)", params![path, now, played_ms as i64])
                 .map_err(|e| e.to_string())?;
-            // Last.fm takes songs over 30 s, stamped with when they started
-            if self.get_setting("lastfm_scrobble").as_deref() == Some("1") {
+            // Last.fm and ListenBrainz take songs over 30 s, stamped with when they started
+            for (on, table) in [("lastfm_scrobble", "lastfm_outbox"), ("lb_scrobble", "lb_outbox")] {
+                if self.get_setting(on).as_deref() != Some("1") {
+                    continue;
+                }
                 self.db
                     .execute(
                         &format!(
-                            "INSERT INTO lastfm_outbox(kind, artist, title, album, at, dur)
+                            "INSERT INTO {table}(kind, artist, title, album, at, dur)
                              SELECT 'scrobble', {WHO}, t.title, t.album, ?2, t.dur_ms / 1000 FROM tracks t
                              WHERE t.path = ?1 AND t.dur_ms > 30000 AND t.title != '' AND {WHO} != ''"
                         ),
@@ -2192,7 +2197,16 @@ impl Library {
 
     /// What's waiting to go to Last.fm, oldest first.
     pub fn lastfm_outbox(&self, limit: usize) -> Vec<crate::lastfm::Pending> {
-        let Ok(mut q) = self.db.prepare("SELECT id, kind, artist, title, album, at, dur FROM lastfm_outbox ORDER BY id LIMIT ?1") else {
+        self.outbox("lastfm_outbox", limit)
+    }
+
+    /// What's waiting to go to ListenBrainz, oldest first.
+    pub fn lb_outbox(&self, limit: usize) -> Vec<crate::lastfm::Pending> {
+        self.outbox("lb_outbox", limit)
+    }
+
+    fn outbox(&self, table: &str, limit: usize) -> Vec<crate::lastfm::Pending> {
+        let Ok(mut q) = self.db.prepare(&format!("SELECT id, kind, artist, title, album, at, dur FROM {table} ORDER BY id LIMIT ?1")) else {
             return Vec::new();
         };
         q.query_map([limit as i64], |r| {
@@ -2204,8 +2218,17 @@ impl Library {
 
     /// Takes sent items out of the outbox.
     pub fn lastfm_sent(&self, ids: &[i64]) -> Result<(), String> {
+        self.sent("lastfm_outbox", ids)
+    }
+
+    /// Takes sent items out of the ListenBrainz outbox.
+    pub fn lb_sent(&self, ids: &[i64]) -> Result<(), String> {
+        self.sent("lb_outbox", ids)
+    }
+
+    fn sent(&self, table: &str, ids: &[i64]) -> Result<(), String> {
         for id in ids {
-            self.db.execute("DELETE FROM lastfm_outbox WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+            self.db.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id]).map_err(|e| e.to_string())?;
         }
         Ok(())
     }

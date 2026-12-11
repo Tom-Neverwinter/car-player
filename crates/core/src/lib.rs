@@ -13,6 +13,7 @@ pub mod encode;
 pub mod dsp;
 pub mod engine;
 pub mod lastfm;
+pub mod listenbrainz;
 pub mod library;
 pub mod loudness;
 pub mod midi;
