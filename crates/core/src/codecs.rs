@@ -47,6 +47,9 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     if &head[..4] == b"wvpk" {
         return Some(crate::apewv::open_wv(path));
     }
+    if crate::wma::is_asf(&head) {
+        return Some(crate::wma::open(path));
+    }
     if &head[..4] == b"MThd" {
         return Some(crate::midi::open(path));
     }

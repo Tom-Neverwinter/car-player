@@ -1072,6 +1072,9 @@ pub fn art(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn embedded_art(path: &Path) -> Option<Vec<u8>> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wma")) {
+        return crate::wma::picture(path);
+    }
     if is_opus(path) {
         if let Ok(f) = File::open(path)
             && let Ok(r) = OggOpusReader::new(BufReader::new(f))

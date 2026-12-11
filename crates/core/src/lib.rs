@@ -25,15 +25,17 @@ pub mod tracker;
 pub mod update;
 pub mod voice;
 pub mod wiki;
+pub mod wma;
+mod wma_tables;
 
 use std::path::{Path, PathBuf};
 
 /// Extensions `decode` plays (Symphonia + pure-Rust Ogg/CAF Opus + DSF/DSDIFF/RF64/BWF/ADPCM/G.711/TTA, APE, WavPack,
-/// MIDI, tracker modules).
+/// MIDI, tracker modules, WMA).
 /// No `mp4`: in a music folder those are music videos; audio-only MP4 is `.m4a`.
 pub const EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
-    "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it", "ape", "wv",
+    "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it", "ape", "wv", "wma",
 ];
 
 /// Every playable audio file under `root`, sorted by path; hidden folders (`.thumbnails` and the like)
