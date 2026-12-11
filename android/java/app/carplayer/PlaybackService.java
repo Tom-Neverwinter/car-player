@@ -392,6 +392,21 @@ public class PlaybackService extends MediaBrowserService {
             .putExtra("duration", dur).putExtra("position", pos)
             .putExtra("playing", state == PlaybackState.STATE_PLAYING).putExtra("package", getPackageName());
         sendBroadcast(i);
+        if ("1".equals(Native.setting("scrobble_apps"))) broadcastToScrobblers(f, dur, newTrack);
+    }
+
+    /** Settings → Last.fm → "Tell scrobbler apps what's playing": the two scrobbler APIs, sent to each app by package
+     *  (apps don't receive custom implicit broadcasts since Android 8). */
+    private void broadcastToScrobblers(String[] f, long durMs, boolean newTrack) {
+        boolean playing = state == PlaybackState.STATE_PLAYING;
+        // Simple Last.fm Scrobbler: 0 start, 1 resume, 2 pause, 3 complete
+        int sls = newTrack ? (playing ? 0 : 2) : (playing ? 1 : 2);
+        sendBroadcast(new Intent("com.adam.aslfms.notify.playstatechanged").setPackage("com.adam.aslfms")
+            .putExtra("state", sls).putExtra("app-name", "Snowbeat").putExtra("app-package", getPackageName())
+            .putExtra("artist", f[7]).putExtra("album", f[8]).putExtra("track", f[6]).putExtra("duration", (int) (durMs / 1000)));
+        sendBroadcast(new Intent("net.jjc1138.android.scrobbler.action.MUSIC_STATUS").setPackage("net.jjc1138.android.scrobbler")
+            .putExtra("playing", playing).putExtra("artist", f[7]).putExtra("album", f[8]).putExtra("track", f[6])
+            .putExtra("secs", (int) (durMs / 1000)).putExtra("source", "P"));
     }
 
     private PlaybackState playbackState(int st, long pos, long queueId) {

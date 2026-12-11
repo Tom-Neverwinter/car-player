@@ -6835,6 +6835,16 @@ impl PlayerApp {
             });
             settings_fold(ui, &p, card_cr, "Last.fm", |ui| {
                 let lib_get = |s: &mut Self, k: &str| s.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default();
+                if cfg!(target_os = "android") {
+                    let mut on = lib_get(self, "scrobble_apps") == "1";
+                    if ui
+                        .checkbox(&mut on, "Tell scrobbler apps what's playing (Simple Last.fm Scrobbler, Scrobble Droid)")
+                        .on_hover_text("For scrobbling through one of those apps instead; with both on, a song may be scrobbled twice")
+                        .changed()
+                    {
+                        self.save_setting("scrobble_apps", if on { "1" } else { "0" });
+                    }
+                }
                 let session = lib_get(self, "lastfm_session");
                 if session.is_empty() {
                     ui.label(

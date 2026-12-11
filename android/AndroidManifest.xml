@@ -20,6 +20,12 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <!-- Settings → About & updates: installing a release downloaded from GitHub (the system asks first) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Settings → Last.fm → "Tell scrobbler apps what's playing": the apps the broadcasts go to -->
+    <queries>
+        <package android:name="com.adam.aslfms" />
+        <package android:name="net.jjc1138.android.scrobbler" />
+    </queries>
+
     <application
         android:label="Snowbeat"
         android:icon="@mipmap/ic_launcher"
