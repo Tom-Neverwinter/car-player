@@ -1184,6 +1184,33 @@ impl CoreContext {
         });
     }
 
+    /// The artist's Wikipedia photo, kept in the app's covers folder (an empty file: there's none); None until it's
+    /// fetched, once a run, in the background.
+    pub fn artist_image(self: &Arc<Self>, artist: &str) -> Option<PathBuf> {
+        static ASKED: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+        // FNV-1a: a name that stays the same across Rust versions
+        let h = artist.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        let file = self.db_path.with_file_name("covers").join(format!("artist-{h:016x}.img"));
+        if let Ok(m) = std::fs::metadata(&file) {
+            return (m.len() > 0).then_some(file);
+        }
+        if !ASKED.lock().unwrap().insert(artist.to_string()) {
+            return None;
+        }
+        let (me, name) = (Arc::clone(self), artist.to_string());
+        let _ = std::thread::Builder::new().name("artist-image".into()).spawn(move || {
+            // offline: left unwritten, so the next run tries again
+            if let Ok(bytes) = player_core::wiki::artist_image(player_core::wiki::WIKIPEDIA, &name) {
+                let bytes = bytes.filter(|b| image::guess_format(b).is_ok()).unwrap_or_default();
+                let _ = std::fs::create_dir_all(file.parent().unwrap());
+                if std::fs::write(&file, bytes).is_ok() {
+                    me.repaint();
+                }
+            }
+        });
+        None
+    }
+
     /// An artist's bio: from the library, else fetched once in the background from Wikipedia (no key needed), then
     /// Last.fm (with an API key set). Wikipedia's are kept as "W\u{1f}text". None until it's known; Some("") when none.
     pub fn artist_bio(self: &Arc<Self>, artist: &str) -> Option<String> {
@@ -4628,9 +4655,27 @@ impl PlayerApp {
             egui::CollapsingHeader::new(RichText::new(format!("About {}", truncate_str(artist, 30))).size(13.0).color(p.text_secondary))
                 .id_salt("artist_bio")
                 .show(ui, |ui| {
+                    let photo = self.core.artist_image(artist).and_then(|f| {
+                        let id = egui::Id::unique(("artist_photo", &f));
+                        ui.ctx().data_mut(|d| d.get_temp::<Option<egui::TextureHandle>>(id)).unwrap_or_else(|| {
+                            let tex = std::fs::read(&f).ok().and_then(|b| image::load_from_memory(&b).ok()).map(|i| {
+                                let t = i.thumbnail(320, 320).to_rgba8();
+                                let img = egui::ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw());
+                                ui.ctx().load_texture(format!("artist_photo:{artist}"), img, TextureOptions::LINEAR)
+                            });
+                            ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
+                            tex
+                        })
+                    });
+                    if let Some(tex) = &photo {
+                        ui.add(egui::Image::new(tex).max_size(Vec2::splat(160.0)).corner_radius(8.0));
+                    }
                     let (text, source) = bio.strip_prefix("W\u{1f}").map_or((bio.as_str(), "Last.fm"), |t| (t, "Wikipedia"));
                     ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.text_secondary)).wrap());
                     ui.label(RichText::new(format!("From {source} (CC BY-SA)")).size(11.0).color(p.text_muted));
+                    if photo.is_some() {
+                        ui.label(RichText::new("Photo from Wikipedia; its licence is on the artist's page there").size(11.0).color(p.text_muted));
+                    }
                 });
         }
         let has_playable = self.cached_items.iter().any(|i| i.playable);

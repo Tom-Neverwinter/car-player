@@ -1,4 +1,4 @@
-//! Artist bios from Wikipedia's page summaries: free, no key or account. Text is CC BY-SA, credited where shown.
+//! Artist bios and photos from Wikipedia's page summaries: free, no key or account. Text is CC BY-SA, credited where shown.
 
 /// English Wikipedia. shortcut: English only; use the phone's language's Wikipedia if people ask.
 pub const WIKIPEDIA: &str = "https://en.wikipedia.org";
@@ -12,6 +12,21 @@ const MUSIC: [&str; 15] = [
 /// The first paragraph of the artist's Wikipedia page, as plain text; `Ok(None)` when no page about a musician is
 /// found. Tries the name, then "(band)", "(musician)", "(singer)", "(rapper)" for names shared with other things.
 pub fn artist_bio(base: &str, artist: &str) -> Result<Option<String>, String> {
+    Ok(summary(base, artist)?.and_then(|body| crate::lastfm::json_str(&body, "extract")).filter(|t| !t.trim().is_empty()))
+}
+
+/// The picture on the artist's Wikipedia page (its ~330 px thumbnail), as image bytes; `Ok(None)` when there's none.
+pub fn artist_image(base: &str, artist: &str) -> Result<Option<Vec<u8>>, String> {
+    // "source" first appears under "thumbnail"
+    let Some(url) = summary(base, artist)?.and_then(|body| crate::lastfm::json_str(&body, "source")).filter(|u| u.starts_with("http")) else {
+        return Ok(None);
+    };
+    let mut img = crate::net::agent().get(&url).call().map_err(|e| crate::net::error_text(&e))?;
+    img.body_mut().with_config().limit(10 << 20).read_to_vec().map(Some).map_err(|e| crate::net::error_text(&e))
+}
+
+/// The summary JSON of the artist's page about music, trying the name and then the suffixed titles.
+fn summary(base: &str, artist: &str) -> Result<Option<String>, String> {
     for suffix in ["", " (band)", " (musician)", " (singer)", " (rapper)"] {
         let title = format!("{artist}{suffix}").replace(' ', "_");
         let mut res = crate::net::agent()
@@ -24,26 +39,22 @@ pub fn artist_bio(base: &str, artist: &str) -> Result<Option<String>, String> {
             c => return Err(format!("HTTP {c}")),
         }
         let body = res.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| crate::net::error_text(&e))?;
-        if let Some(text) = musical_extract(&body) {
-            return Ok(Some(text));
+        if is_musical(&body) {
+            return Ok(Some(body));
         }
     }
     Ok(None)
 }
 
-/// The summary's text, if the page is an ordinary one about music.
-fn musical_extract(body: &str) -> Option<String> {
+/// Whether the summary is of an ordinary page about music.
+fn is_musical(body: &str) -> bool {
     if crate::lastfm::json_str(body, "type").as_deref() != Some("standard") {
-        return None;
+        return false;
     }
-    let desc = crate::lastfm::json_str(body, "description")?.to_lowercase();
-    let musical = desc.split(|c: char| !c.is_alphanumeric()).any(|w| MUSIC.iter().any(|m| !m.contains(' ') && w == *m))
+    let Some(desc) = crate::lastfm::json_str(body, "description").map(|d| d.to_lowercase()) else { return false };
+    desc.split(|c: char| !c.is_alphanumeric()).any(|w| MUSIC.iter().any(|m| !m.contains(' ') && w == *m))
         || MUSIC.iter().any(|m| m.contains(' ') && desc.contains(m))
-        || desc.contains("singer-songwriter");
-    if !musical {
-        return None;
-    }
-    crate::lastfm::json_str(body, "extract").filter(|t| !t.trim().is_empty())
+        || desc.contains("singer-songwriter")
 }
 
 /// A page title for a URL path: letters, digits and `_-.()` as they are, the rest as %XX UTF-8 bytes.
@@ -66,11 +77,11 @@ mod tests {
     #[test]
     fn only_music_pages_count() {
         let page = |t: &str, d: &str| format!(r#"{{"type":"{t}","description":"{d}","extract":"About them."}}"#);
-        assert_eq!(musical_extract(&page("standard", "British rock band")).as_deref(), Some("About them."));
-        assert_eq!(musical_extract(&page("standard", "English singer-songwriter (born 1988)")).as_deref(), Some("About them."));
-        assert_eq!(musical_extract(&page("standard", "Liberation from repeated rebirth")), None);
-        assert_eq!(musical_extract(&page("disambiguation", "Topics referred to by the same term")), None);
-        assert_eq!(musical_extract(&page("standard", "Grouping of stars")), None, "whole words only");
+        assert!(is_musical(&page("standard", "British rock band")));
+        assert!(is_musical(&page("standard", "English singer-songwriter (born 1988)")));
+        assert!(!is_musical(&page("standard", "Liberation from repeated rebirth")));
+        assert!(!is_musical(&page("disambiguation", "Topics referred to by the same term")));
+        assert!(!is_musical(&page("standard", "Grouping of stars")), "whole words only");
         assert_eq!(encode("Sigur Rós (band)"), "Sigur%20R%C3%B3s%20(band)");
     }
 
@@ -98,5 +109,30 @@ mod tests {
         });
         assert_eq!(artist_bio(&base, "Nirvana").unwrap().as_deref(), Some("Nirvana was a band."));
         assert_eq!(server.join().unwrap(), ["/api/rest_v1/page/summary/Nirvana", "/api/rest_v1/page/summary/Nirvana_(band)"]);
+    }
+
+    #[test]
+    fn fetches_the_page_picture() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let summary = format!(
+            r#"{{"type":"standard","description":"English rock band","thumbnail":{{"source":"{base}/img.jpg","width":330}},"originalimage":{{"source":"{base}/big.jpg"}}}}"#
+        );
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..2 {
+                let (mut c, _) = l.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap();
+                let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap().to_string();
+                let body = if path == "/img.jpg" { "JPEG" } else { summary.as_str() };
+                write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+        assert_eq!(artist_image(&base, "Muse").unwrap().as_deref(), Some(&b"JPEG"[..]));
+        assert_eq!(server.join().unwrap(), ["/api/rest_v1/page/summary/Muse", "/img.jpg"]);
     }
 }
