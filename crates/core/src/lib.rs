@@ -22,6 +22,7 @@ pub mod playlist;
 pub mod tagwrite;
 pub mod tracker;
 pub mod voice;
+pub mod wiki;
 
 use std::path::{Path, PathBuf};
 

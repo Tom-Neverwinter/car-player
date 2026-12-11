@@ -1177,8 +1177,8 @@ impl CoreContext {
         });
     }
 
-    /// An artist's Last.fm bio: from the library, else fetched once in the background (with an API key set).
-    /// None until it's known; Some("") when there is none.
+    /// An artist's bio: from the library, else fetched once in the background from Wikipedia (no key needed), then
+    /// Last.fm (with an API key set). Wikipedia's are kept as "W\u{1f}text". None until it's known; Some("") when none.
     pub fn artist_bio(self: &Arc<Self>, artist: &str) -> Option<String> {
         static BIOS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Option<String>>>> = std::sync::LazyLock::new(Default::default);
         if let Some(known) = BIOS.lock().unwrap().get(artist) {
@@ -1186,11 +1186,16 @@ impl CoreContext {
         }
         BIOS.lock().unwrap().insert(artist.to_string(), None);
         let (me, name) = (Arc::clone(self), artist.to_string());
-        let _ = std::thread::Builder::new().name("lastfm-bio".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("artist-bio".into()).spawn(move || {
             let Ok(lib) = me.open_lib() else { return };
             let bio = lib.artist_bio(&name).or_else(|| {
-                let key = lib.get_setting("lastfm_key").filter(|k| !k.is_empty())?;
-                let bio = player_core::lastfm::artist_bio(player_core::lastfm::API, &key, &name).ok()?.unwrap_or_default();
+                let wiki = player_core::wiki::artist_bio(player_core::wiki::WIKIPEDIA, &name);
+                let bio = match (wiki, lib.get_setting("lastfm_key").filter(|k| !k.is_empty())) {
+                    (Ok(Some(text)), _) => format!("W\u{1f}{text}"),
+                    (_, Some(key)) => player_core::lastfm::artist_bio(player_core::lastfm::API, &key, &name).ok()?.unwrap_or_default(),
+                    (Ok(None), None) => String::new(),
+                    (Err(_), None) => return None, // offline: try again next time
+                };
                 let _ = lib.set_artist_bio(&name, &bio);
                 Some(bio)
             });
@@ -4532,8 +4537,9 @@ impl PlayerApp {
             egui::CollapsingHeader::new(RichText::new(format!("About {}", truncate_str(artist, 30))).size(13.0).color(p.text_secondary))
                 .id_salt("artist_bio")
                 .show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&bio).size(12.5).color(p.text_secondary)).wrap());
-                    ui.label(RichText::new("From Last.fm (CC BY-SA)").size(11.0).color(p.text_muted));
+                    let (text, source) = bio.strip_prefix("W\u{1f}").map_or((bio.as_str(), "Last.fm"), |t| (t, "Wikipedia"));
+                    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.text_secondary)).wrap());
+                    ui.label(RichText::new(format!("From {source} (CC BY-SA)")).size(11.0).color(p.text_muted));
                 });
         }
         let has_playable = self.cached_items.iter().any(|i| i.playable);
