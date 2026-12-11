@@ -220,7 +220,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 ## 15. Left out by default (tick to bring back)
 - [ ] **Chromecast / casting**: outside your allowed integrations *(PA, BP)*
 - [ ] **Podcasts and mixes** *(BP)*
-- [ ] **Video search / web video** *(BP)*
+- [x] ❌ **Video search / web video** *(BP)* — not planned: not audio (#164)
 - [x] ✅ **Scrobbling through other apps** (Simple Last.fm Scrobbler): we scrobble directly *(PA, BP)*; option: Settings → Last.fm → "Tell scrobbler apps what's playing" (Simple Last.fm Scrobbler and Scrobble Droid broadcasts)
 - [ ] **Choice of decoder backend** (ExoPlayer/MediaPlayer): we have one engine *(BP)*
 - [ ] **Shizuku / root tweaks, direct volume control hacks** *(PA)*
@@ -249,7 +249,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Automatic track/album ReplayGain** (album gain when a whole album plays in order) *(Research)*
 - [x] ✅ **ReplayGain 2.0 and R128 tags** (`R128_TRACK_GAIN` in Opus, -18 LUFS reference) *(Research)*
 - [x] ✅ **On-device sonic analysis** (BPM, key, energy, similarity), check model licenses first *(Research)*: plain DSP, no model (so no model licence): Settings → Library & Tools → Measure songs
-- [ ] **Sonically similar radio and Guest DJ modes** *(Research)* — 🟡 "Songs like this" radio done (tap the BPM on Now Playing, or long-press); Guest DJ not yet
+- [x] ✅ **Sonically similar radio** *(Research)*: "Songs like this" (tap the BPM on Now Playing, or long-press); Guest DJ dropped (#190)
 - [x] ✅ **Sonic Adventure**: a playlist that travels from one track to another *(Research)*: long-press a song → Sonic Adventure to this song
 - [x] ✅ **Time-of-day and weekday mixes** (daylist style, from our play log) *(Research)*
 - [x] ✅ **"On this day" and co-listening mixes** from the play log and Last.fm history *(Research)*
@@ -277,7 +277,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **ListenBrainz scrobbling** *(Research)*
 - [ ] **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)* 🟡 MusicBrainz lookup from Edit tags is in (by title, artist and length; no key). Fingerprinting (AcoustID) not yet: needs a free AcoustID application key
 - [x] ✅ **LRCLIB synced-lyrics download** *(Research)*: synced first, plain if that is all there is; only when you ask
-- [ ] **Wear OS companion** (controls and a tile) *(Research)* — 🟡 the watch's own media controls already drive Snowbeat; tile (prev / play-pause / next / 👍) built and its buttons work, showing the song is still to be confirmed on the watch
+- [ ] **Wear OS companion** (controls and a tile) *(Research)* — 🟡 the watch's own media controls drive Snowbeat; the tile's buttons work; the song on the tile needs a watch whose Play services accepts phone-to-watch data (the test Pixel Watch 2's doesn't)
 - [ ] **OpenSubsonic / Navidrome / Jellyfin client** *(Research)*
 - [ ] **DLNA/UPnP and SMB/WebDAV network shares** *(Research)*
 - [ ] **LLM for free-form voice requests** ("play something upbeat") *(Research)*

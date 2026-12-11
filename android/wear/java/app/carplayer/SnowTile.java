@@ -34,18 +34,13 @@ public class SnowTile extends TileService {
     private static final String RES = "1";
     private static final int TEXT = 0xFFFFFFFF, DIM = 0xFFAAB4C8, BUTTON = 0xFF24324A;
 
-    private static long lastAsk;
-
     @Override
     protected ListenableFuture<TileBuilders.Tile> onTileRequest(RequestBuilders.TileRequest req) {
         String click = req.getCurrentState().getLastClickableId();
         if (!click.isEmpty()) send(this, "/snowbeat/cmd", click);
-        // ask the phone for what's playing; its answer redraws the tile, so at most every 10 s or that would loop
-        long t = android.os.SystemClock.elapsedRealtime();
-        if (click.isEmpty() && t - lastAsk > 10_000) {
-            lastAsk = t;
-            send(this, "/snowbeat/ask", "");
-        }
+        // ask the phone what's playing (after a button, give it a moment to act); the tile only redraws when the
+        // answer differs from what it shows, so asking on every draw can't loop
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> ask(this), click.isEmpty() ? 0 : 700);
         String[] now = getSharedPreferences("now", MODE_PRIVATE).getString("now", "0\nSnowbeat\non your phone").split("\n", 3);
         boolean playing = "1".equals(now[0]);
         if ("toggle".equals(click)) playing = !playing; // until the phone's own update arrives
@@ -71,6 +66,21 @@ public class SnowTile extends TileService {
         ResolvableFuture<ResourceBuilders.Resources> f = ResolvableFuture.create();
         f.set(r.build());
         return f;
+    }
+
+    /** Requests "1\ntitle\nartist" from the phone (WearListener.onRequest); a new answer redraws the tile. */
+    static void ask(Context c) {
+        Wearable.getNodeClient(c).getConnectedNodes().addOnSuccessListener(nodes -> {
+            for (com.google.android.gms.wearable.Node n : nodes) {
+                Wearable.getMessageClient(c).sendRequest(n.getId(), "/snowbeat/ask", new byte[0]).addOnSuccessListener(b -> {
+                    String now = new String(b, StandardCharsets.UTF_8);
+                    android.content.SharedPreferences p = c.getSharedPreferences("now", MODE_PRIVATE);
+                    if (now.isEmpty() || now.equals(p.getString("now", ""))) return;
+                    p.edit().putString("now", now).apply();
+                    TileService.getUpdater(c).requestUpdate(SnowTile.class);
+                });
+            }
+        });
     }
 
     /** A message to every connected phone: a button's id ("toggle", "next", "prev", "like") on /snowbeat/cmd. */
