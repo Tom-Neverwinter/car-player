@@ -10,3 +10,4 @@ lastfm_export/
 Screenshot_*.png
 docs/specs/pixel9proxl/*
 !docs/specs/pixel9proxl/README.md
+desktop/out/

@@ -44,6 +44,8 @@ The full checklist, with what's done and what's planned, is in [`docs/features.m
 
 Ready-built APKs are on the [Releases](../../releases) page. They're debug-signed test builds: Android asks you to allow installs from unknown sources, and you can't update over a copy you built yourself without uninstalling it first.
 
+Releases also carry a Windows build, `Snowbeat-…-windows-x64.exe`: the same screen in a window, playing your Music folder. It's a single unsigned program, so Windows SmartScreen may warn before the first start ("More info" → "Run anyway"). Its library and settings live in `%APPDATA%\Snowbeat`. Phone-only parts (Android Auto, the notification, widgets) aren't there.
+
 ## Building
 
 The APK is built without Gradle, using only the Android SDK's own tools. The script runs in Git Bash on Windows; it uses the NDK's Windows toolchain paths.
@@ -61,6 +63,7 @@ The same screen also runs as a desktop window, which is handy for working on the
 
 ```sh
 cargo run -p player-ui       # plays ~/Music, or test-fixtures/ if that's empty
+sh desktop/build-windows.sh  # writes desktop/out/Snowbeat.exe, the release Windows build
 ```
 
 Tests:

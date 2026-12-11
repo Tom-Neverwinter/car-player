@@ -1,5 +1,7 @@
 //! Desktop runner for Car Player (`cargo run -p player-ui`): opens the exact same Rust `egui` UI
 //! and Antigravity snow effect in a phone-proportioned resizable window on Windows/Linux/macOS.
+// a released Snowbeat.exe opens without a console window beside it
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 
@@ -7,15 +9,21 @@ use player_ui::{CoreContext, PlayerApp};
 
 fn main() -> eframe::Result {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let data_dir = cwd.join("target").join("desktop-data");
+    // run from the repo (cargo run): keep data under target/; a downloaded build: the user's app-data folder
+    let in_repo = cwd.join("Cargo.toml").is_file() && cwd.join("crates").is_dir();
+    let data_dir = if in_repo {
+        cwd.join("target").join("desktop-data")
+    } else if let Some(appdata) = std::env::var_os("APPDATA") {
+        PathBuf::from(appdata).join("Snowbeat")
+    } else {
+        std::env::var_os("HOME").map_or_else(|| cwd.join("snowbeat-data"), |h| PathBuf::from(h).join(".local/share/snowbeat"))
+    };
 
     // Default to user's Music directory if it exists and has audio, otherwise fall back to `test-fixtures`
     // so launching straight from the repo works out of the box.
-    let user_music = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(|h| PathBuf::from(h).join("Music"))
-        .filter(|p| p.is_dir() && !player_core::scan(p).is_empty());
-    let default_music = user_music.unwrap_or_else(|| cwd.join("test-fixtures"));
+    let music = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| PathBuf::from(h).join("Music"));
+    let user_music = music.clone().filter(|p| p.is_dir() && (!in_repo || !player_core::scan(p).is_empty()));
+    let default_music = user_music.or(if in_repo { Some(cwd.join("test-fixtures")) } else { music }).unwrap_or_else(|| cwd.clone());
 
     let lastfm_dir = Some(cwd.join("lastfm_export")).filter(|p| p.is_dir());
     let core = CoreContext::new(data_dir, default_music, lastfm_dir);
@@ -40,7 +48,7 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Player")
+            .with_title("Snowbeat")
             .with_icon(std::sync::Arc::new(icon))
             .with_inner_size(size)
             .with_min_inner_size([340.0, 300.0]),
@@ -48,7 +56,7 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "Player",
+        "Snowbeat",
         options,
         Box::new(move |_cc| {
             let app = PlayerApp::new(core);
