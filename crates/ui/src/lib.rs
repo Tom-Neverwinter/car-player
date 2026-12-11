@@ -1158,6 +1158,12 @@ const LIB_PAGES: [LibPage; 6] = [
     LibPage::Playlists,
 ];
 
+/// The library pages shown, in order (setting `lib_pages`: their nodes, comma-separated). None set or none left: all.
+fn parse_pages(v: Option<&str>) -> Vec<LibPage> {
+    let pages: Vec<LibPage> = v.unwrap_or("").split(',').filter_map(|n| LIB_PAGES.into_iter().find(|p| p.node() == n)).collect();
+    if pages.is_empty() { LIB_PAGES.to_vec() } else { pages }
+}
+
 /// The screen to open on (setting `start_page`): "playing", "queue" or a library page's node ("all", "albums"…).
 fn start_tab(v: &str) -> (Tab, LibPage) {
     match v {
@@ -1287,6 +1293,8 @@ pub struct PlayerApp {
     search_focus: bool,
     /// the page changed by a swipe: scroll its tab into view
     page_swiped: bool,
+    /// The library pages shown, in order ("Manage Pages").
+    pages: Vec<LibPage>,
     cached_items: Vec<Item>,
     cached_node_key: String,
     cached_rev: u64,
@@ -1501,6 +1509,7 @@ impl PlayerApp {
             search_query: String::new(),
             search_focus: false,
             page_swiped: false,
+            pages: parse_pages(cfg.get("lib_pages").map(String::as_str)),
             cached_items: Vec::new(),
             cached_node_key: String::new(),
             cached_rev: 0,
@@ -3932,7 +3941,7 @@ impl PlayerApp {
             ScrollArea::horizontal().id_salt("bp_tabs").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 18.0;
-                    for pg in LIB_PAGES {
+                    for pg in self.pages.clone() {
                         let active = self.page == pg;
                         let font = FontId::new(13.5, fam.clone());
                         let text_w = pg.title().len() as f32 * 8.4 + 8.0;
@@ -3975,10 +3984,10 @@ impl PlayerApp {
                 (i.pointer.any_released() && list.contains(from) && d.x.abs() > 80.0 && d.x.abs() > d.y.abs() * 2.0).then_some(d.x)
             });
             if let Some(dx) = swipe
-                && let Some(at) = LIB_PAGES.iter().position(|&pg| pg == self.page)
+                && let Some(at) = self.pages.iter().position(|&pg| pg == self.page)
             {
                 let next = if dx < 0.0 { at + 1 } else { at.wrapping_sub(1) };
-                if let Some(&pg) = LIB_PAGES.get(next) {
+                if let Some(&pg) = self.pages.get(next) {
                     self.page = pg;
                     self.page_swiped = true;
                 }
@@ -4820,6 +4829,43 @@ impl PlayerApp {
             let mut reset_insets = false;
 
             settings_section(ui, &p, card_cr, "Display & Scale", |ui| {
+                // Manage Pages: which library pages show, and their order
+                ui.label(RichText::new("Library pages").size(13.0).strong());
+                let mut pages = self.pages.clone();
+                let mut changed = false;
+                let hidden: Vec<LibPage> = LIB_PAGES.into_iter().filter(|pg| !pages.contains(pg)).collect();
+                for (i, pg) in pages.clone().iter().chain(&hidden).enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut on = i < pages.len();
+                        if ui.checkbox(&mut on, title_case(pg.title())).changed() {
+                            if on {
+                                pages.push(*pg);
+                            } else if pages.len() > 1 {
+                                pages.retain(|x| x != pg);
+                            }
+                            changed = true;
+                        }
+                        if i < pages.len() {
+                            if ui.add_enabled(i > 0, egui::Button::new("⬆")).clicked() {
+                                pages.swap(i, i - 1);
+                                changed = true;
+                            }
+                            if ui.add_enabled(i + 1 < pages.len(), egui::Button::new("⬇")).clicked() {
+                                pages.swap(i, i + 1);
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+                if changed {
+                    let v: Vec<&str> = pages.iter().map(|pg| pg.node()).collect();
+                    self.save_setting("lib_pages", &v.join(","));
+                    if !pages.contains(&self.page) {
+                        self.page = pages[0];
+                    }
+                    self.pages = pages;
+                }
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Open on:").size(13.5).color(p.text_secondary));
                     let cur = self.ensure_lib().and_then(|l| l.get_setting("start_page")).unwrap_or_default();
@@ -6989,6 +7035,18 @@ pub fn generate_app_icon_rgba(size: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    #[test]
+    fn library_pages_follow_the_setting() {
+        assert_eq!(parse_pages(None), LIB_PAGES.to_vec());
+        assert_eq!(parse_pages(Some("folders,all,bogus")), [LibPage::Folders, LibPage::Tracks]);
+        assert_eq!(parse_pages(Some("bogus")), LIB_PAGES.to_vec());
+    }
 }
 
 #[cfg(test)]
