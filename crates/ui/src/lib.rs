@@ -3243,6 +3243,30 @@ impl PlayerApp {
                         ctx.request_repaint();
                     });
                 }
+                if !searching
+                    && !env!("ACOUSTID_KEY").is_empty()
+                    && ui.button("Identify by sound (AcoustID)").on_hover_text("For songs with wrong or missing tags: matches the sound itself").clicked()
+                {
+                    *self.mb_lookup.lock().unwrap() = Some((path.clone(), None));
+                    let (job, p, ctx) = (self.mb_lookup.clone(), path.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let answer = player_core::acoustid::fingerprint(Path::new(&p))
+                            .ok_or_else(|| "couldn't read the song (or it's under 10 s)".to_string())
+                            .and_then(|(fp, secs)| player_core::acoustid::lookup(player_core::acoustid::API, env!("ACOUSTID_KEY"), &fp, secs).map(|ids| (ids, secs)))
+                            .and_then(|(ids, secs)| {
+                                let ids: Vec<String> = ids.into_iter().filter(|(_, score)| *score >= 0.5).map(|(id, _)| id).collect();
+                                if ids.is_empty() {
+                                    return Err("AcoustID doesn't know this recording".into());
+                                }
+                                player_core::musicbrainz::by_ids(player_core::musicbrainz::MUSICBRAINZ, VERSION, &ids, secs * 1000)
+                            });
+                        let mut j = job.lock().unwrap();
+                        if j.as_ref().is_some_and(|(q, _)| *q == p) {
+                            *j = Some((p, Some(answer)));
+                        }
+                        ctx.request_repaint();
+                    });
+                }
                 for (f, v) in Field::ALL.iter().zip(vals.iter_mut()) {
                     ui.label(RichText::new(f.label()).size(12.5));
                     ui.add(TextEdit::singleline(v).desired_width(f32::INFINITY));

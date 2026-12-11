@@ -275,7 +275,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 18. Needs your approval (outside services or beyond "local files")
 - [x] ✅ **ListenBrainz scrobbling** *(Research)* · UI (Settings → ListenBrainz: user token; plays queued offline, same rules as Last.fm). Not done: likes as ListenBrainz feedback (needs MusicBrainz IDs)
-- [ ] **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)* 🟡 MusicBrainz lookup from Edit tags is in (by title, artist and length; no key). Fingerprinting (AcoustID) not yet: needs a free AcoustID application key
+- [x] ✅ **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)* · UI (Edit tags: Look up on MusicBrainz, and Identify by sound). Chromaprint's algorithm in our own Rust; the app key comes from the untracked .env at build time
 - [x] ✅ **LRCLIB synced-lyrics download** *(Research)*: synced first, plain if that is all there is; only when you ask
 - [ ] **Wear OS companion** (controls and a tile) *(Research)* — 🟡 the watch's own media controls drive Snowbeat; the tile's buttons work; the song on the tile needs a watch whose Play services accepts phone-to-watch data (the test Pixel Watch 2's doesn't)
 - [ ] **OpenSubsonic / Navidrome / Jellyfin client** *(Research)*

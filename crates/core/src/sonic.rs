@@ -203,7 +203,7 @@ pub fn distance(a: &Features, b: &Features) -> f32 {
 }
 
 /// In-place radix-2 FFT of (re, im) pairs; the length is a power of two.
-fn fft(a: &mut [(f32, f32)]) {
+pub(crate) fn fft(a: &mut [(f32, f32)]) {
     let n = a.len();
     let mut j = 0;
     for i in 1..n {

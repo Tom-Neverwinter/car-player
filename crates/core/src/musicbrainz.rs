@@ -65,12 +65,24 @@ fn search_once(base: &str, version: &str, title: &str, artist: &str, length_ms: 
     if q.is_empty() {
         return Err("needs a title or an artist".into());
     }
-    let query = q.join(" AND ");
+    request(base, version, &q.join(" AND "), length_ms)
+}
+
+/// The recordings with these MusicBrainz IDs (from AcoustID), as tags, closest length first.
+pub fn by_ids(base: &str, version: &str, ids: &[String], length_ms: u64) -> Result<Vec<Match>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let q: Vec<String> = ids.iter().take(10).map(|id| format!("rid:{id}")).collect();
+    request(base, version, &q.join(" OR "), length_ms)
+}
+
+fn request(base: &str, version: &str, query: &str, length_ms: u64) -> Result<Vec<Match>, String> {
     let mut tries = 0;
     let mut res = loop {
         let res = crate::net::agent()
             .get(format!("{base}/ws/2/recording"))
-            .query("query", &query)
+            .query("query", query)
             .query("fmt", "json")
             .query("limit", "15")
             .header("User-Agent", format!("Snowbeat/{version} ( https://github.com/Tom-Neverwinter/snowbeat )"))
