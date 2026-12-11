@@ -5424,7 +5424,7 @@ impl PlayerApp {
                     }
                 });
                 let mut pct = (self.ui_scale * 100.0).round();
-                let s_resp = ui.add(egui::Slider::new(&mut pct, 85.0..=160.0).step_by(5.0).suffix("%"));
+                let s_resp = guarded(ui, &mut pct, false, |ui, v| ui.add(egui::Slider::new(v, 85.0..=160.0).step_by(5.0).suffix("%")));
                 if s_resp.drag_stopped() || (!s_resp.dragged() && s_resp.changed()) {
                     commit_scale = Some((pct / 100.0).clamp(0.85, 1.60));
                 }
@@ -5567,14 +5567,14 @@ impl PlayerApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Top offset").size(12.5).color(p.text_muted));
                     ui.end_row();
-                    if ui.add(egui::Slider::new(&mut self.top_inset, -20.0..=40.0).suffix(" pt")).changed() {
+                    if guarded(ui, &mut self.top_inset, false, |ui, v| ui.add(egui::Slider::new(v, -20.0..=40.0).suffix(" pt"))).changed() {
                         new_top = Some(self.top_inset);
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Bottom offset").size(12.5).color(p.text_muted));
                     ui.end_row();
-                    if ui.add(egui::Slider::new(&mut self.bottom_inset, -12.0..=48.0).suffix(" pt")).changed() {
+                    if guarded(ui, &mut self.bottom_inset, false, |ui, v| ui.add(egui::Slider::new(v, -12.0..=48.0).suffix(" pt"))).changed() {
                         new_bot = Some(self.bottom_inset);
                     }
                     if ui.small_button("Reset").clicked() {
@@ -5745,13 +5745,14 @@ impl PlayerApp {
                 } else {
                     status.crossfade_ms as f32 / 1000.0
                 };
-                if ui
-                    .add(
-                        egui::Slider::new(&mut xfade_s, 0.0..=12.0)
+                if guarded(ui, &mut xfade_s, false, |ui, v| {
+                    ui.add(
+                        egui::Slider::new(v, 0.0..=12.0)
                             .step_by(0.5)
                             .custom_formatter(|v, _| if v < 0.4 { "Off".to_string() } else { format!("{v:.1} s") }),
                     )
-                    .changed()
+                })
+                .changed()
                 {
                     new_xfade_ms = Some(if xfade_s < 0.5 { 0 } else { (xfade_s * 1000.0).round() as u32 });
                 }
@@ -5776,7 +5777,7 @@ impl PlayerApp {
                         ui.label(RichText::new("Files without ReplayGain tags:").size(13.0).color(p.text_secondary));
                         ui.end_row();
                         let mut db = status.untagged_db;
-                        if ui.add(egui::Slider::new(&mut db, -12.0..=6.0).step_by(0.5).suffix(" dB")).changed() {
+                        if guarded(ui, &mut db, false, |ui, v| ui.add(egui::Slider::new(v, -12.0..=6.0).step_by(0.5).suffix(" dB"))).changed() {
                             new_untagged = Some(db);
                         }
                     });
@@ -5793,9 +5794,7 @@ impl PlayerApp {
                     ui.label(RichText::new("Preamp:").size(13.0).color(p.text_secondary));
                     ui.end_row();
                     let mut db = status.preamp_db;
-                    if ui
-                        .add(egui::Slider::new(&mut db, -12.0..=6.0).step_by(0.5).suffix(" dB"))
-                        .changed()
+                    if guarded(ui, &mut db, false, |ui, v| ui.add(egui::Slider::new(v, -12.0..=6.0).step_by(0.5).suffix(" dB"))).changed()
                     {
                         new_preamp = Some(db);
                     }
@@ -5886,11 +5885,7 @@ impl PlayerApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Balance:").size(13.0).color(p.text_secondary));
                     ui.end_row();
-                    let r = ui.add(
-                        egui::Slider::new(&mut self.balance, -1.0..=1.0)
-                            .show_value(false)
-                            .step_by(0.05),
-                    );
+                    let r = guarded(ui, &mut self.balance, false, |ui, v| ui.add(egui::Slider::new(v, -1.0..=1.0).show_value(false).step_by(0.05)));
                     let pct = (self.balance.abs() * 100.0).round() as i32;
                     let side = if pct == 0 { "Centre".to_string() } else if self.balance < 0.0 { format!("L {pct}%") } else { format!("R {pct}%") };
                     ui.label(RichText::new(side).size(13.0).color(p.text_muted));
@@ -6259,7 +6254,7 @@ impl PlayerApp {
                             for (f, g) in c.freqs().into_iter().zip(c.gains.iter_mut()) {
                                 ui.allocate_ui_with_layout(Vec2::new(w, 160.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                                     ui.label(RichText::new(format!("{:+.0}", g)).size(10.5).color(p.text_muted));
-                                    let r = ui.add(egui::Slider::new(g, -12.0..=12.0).vertical().show_value(false).step_by(0.5));
+                                    let r = guarded(ui, g, true, |ui, v| ui.add(egui::Slider::new(v, -12.0..=12.0).vertical().show_value(false).step_by(0.5)));
                                     custom_save |= r.drag_stopped() || (r.changed() && !r.dragged());
                                     let lbl = if f >= 1000.0 { format!("{:.1}k", f / 1000.0) } else { format!("{f:.0}") };
                                     ui.label(RichText::new(lbl).size(10.0).color(p.text_secondary));
@@ -6290,7 +6285,7 @@ impl PlayerApp {
                                 ui.painter().rect_filled(bar, 3.0, with_alpha(p.ice, 40));
                                 ui.label(RichText::new(format!("{:+.0}", self.eq.gains[i])).size(11.0).color(p.text_muted));
                                 ui.spacing_mut().slider_width = 120.0;
-                                let r = ui.add(egui::Slider::new(&mut self.eq.gains[i], -12.0..=12.0).vertical().show_value(false).step_by(0.5));
+                                let r = guarded(ui, &mut self.eq.gains[i], true, |ui, v| ui.add(egui::Slider::new(v, -12.0..=12.0).vertical().show_value(false).step_by(0.5)));
                                 save |= r.drag_stopped() || (r.changed() && !r.dragged());
                                 let lbl = if *f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f}") };
                                 ui.label(RichText::new(lbl).size(11.0).color(p.text_secondary));
@@ -6301,7 +6296,7 @@ impl PlayerApp {
                     for (name, v) in [("Bass", &mut self.eq.bass), ("Treble", &mut self.eq.treble)] {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(format!("{name}:")).size(13.0).color(p.text_secondary));
-                            let r = ui.add(egui::Slider::new(v, -12.0..=12.0).step_by(0.5).suffix(" dB"));
+                            let r = guarded(ui, v, false, |ui, v| ui.add(egui::Slider::new(v, -12.0..=12.0).step_by(0.5).suffix(" dB")));
                             save |= r.drag_stopped() || (r.changed() && !r.dragged());
                         });
                     }
@@ -7186,6 +7181,41 @@ impl PlayerApp {
     }
 }
 
+/// A slider that ignores touches that aren't a deliberate slide along it (#225): it keeps its value until the finger
+/// has moved 6 pt, and more along the slider than across. A scroll swipe that starts on it, or a stray tap, changes
+/// nothing. `vertical` for sliders that run up and down.
+fn guarded<T: Copy + Send + Sync + 'static>(ui: &mut Ui, v: &mut T, vertical: bool, add: impl FnOnce(&mut Ui, &mut T) -> egui::Response) -> egui::Response {
+    let mut r = add(ui, v);
+    let (key, ok_key) = (r.id.with("guard"), r.id.with("guard_ok"));
+    let pressing = r.is_pointer_button_down_on();
+    // the slider also applies the finger's spot on the frame it lifts
+    let lifting = !pressing && r.interact_pointer_pos().is_some();
+    if !pressing && !lifting {
+        ui.data_mut(|d| {
+            d.insert_temp(key, *v); // the value before any press
+            d.remove_temp::<bool>(ok_key);
+        });
+        return r;
+    }
+    let ok = if pressing {
+        let moved = ui.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?)).unwrap_or_default();
+        let (along, across) = if vertical { (moved.y.abs(), moved.x.abs()) } else { (moved.x.abs(), moved.y.abs()) };
+        // once a slide has started it stays a slide, even if the finger then wanders
+        let ok = ui.data(|d| d.get_temp::<bool>(ok_key)).unwrap_or(false) || (along >= 6.0 && along > across);
+        ui.data_mut(|d| d.insert_temp(ok_key, ok));
+        ok
+    } else {
+        ui.data_mut(|d| d.remove_temp::<bool>(ok_key).unwrap_or(false))
+    };
+    if !ok
+        && let Some(before) = ui.data(|d| d.get_temp::<T>(key))
+    {
+        *v = before;
+        r.flags.remove(egui::response::Flags::CHANGED);
+    }
+    r
+}
+
 impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
@@ -7800,5 +7830,63 @@ mod import_tests {
         assert_eq!(std::fs::read_dir(music.join("Playlists")).unwrap().count(), 1, "no duplicate");
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod slider_guard_tests {
+    use super::guarded;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
+
+    /// Runs frames with these pointer events (one list per frame) over a 200 pt slider; the value after.
+    fn drive(frames: &[Vec<Event>]) -> f32 {
+        let ctx = egui::Context::default();
+        let mut v = 5.0f32;
+        let mut rect = Rect::NOTHING;
+        let mut frame = |events: Vec<Event>, v: &mut f32, rect: &mut Rect| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                ui.spacing_mut().slider_width = 200.0;
+                *rect = guarded(ui, v, false, |ui, v| ui.add(egui::Slider::new(v, 0.0..=10.0))).rect;
+            })
+            .textures_delta
+            .clear();
+        };
+        frame(vec![], &mut v, &mut rect);
+        for evs in frames {
+            frame(evs.clone(), &mut v, &mut rect);
+        }
+        frame(vec![], &mut v, &mut rect);
+        v
+    }
+
+    fn at(x: f32, y: f32) -> Pos2 {
+        Pos2::new(x, y)
+    }
+
+    fn press(p: Pos2, down: bool) -> Event {
+        Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Default::default() }
+    }
+
+    #[test]
+    fn swipes_across_and_taps_leave_it_alone_slides_along_move_it() {
+        // the slider's track starts near x=8 and is 200 wide, centred on y≈10
+        let y = 10.0;
+        let swipe_down = vec![
+            vec![Event::PointerMoved(at(30.0, y)), press(at(30.0, y), true)],
+            vec![Event::PointerMoved(at(32.0, y + 40.0))],
+            vec![Event::PointerMoved(at(33.0, y + 120.0))],
+            vec![press(at(33.0, y + 120.0), false)],
+        ];
+        assert_eq!(drive(&swipe_down), 5.0, "a scroll swipe starting on it");
+        let tap = vec![vec![Event::PointerMoved(at(30.0, y)), press(at(30.0, y), true)], vec![press(at(30.0, y), false)]];
+        assert_eq!(drive(&tap), 5.0, "a stray tap");
+        let slide = vec![
+            vec![Event::PointerMoved(at(108.0, y)), press(at(108.0, y), true)],
+            vec![Event::PointerMoved(at(150.0, y + 2.0))],
+            vec![Event::PointerMoved(at(190.0, y + 3.0))],
+            vec![press(at(190.0, y + 3.0), false)],
+        ];
+        assert!(drive(&slide) > 8.0, "a slide along it moves it");
     }
 }
