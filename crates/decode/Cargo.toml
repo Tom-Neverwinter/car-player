@@ -2,10 +2,10 @@
 name = "player-decode"
 version = "0.1.0"
 edition = "2024"
-description = "Audio file decoders (Symphonia formats, Opus, WMA, HE-AAC ADTS, APE, WavPack, DSD, RF64, ADPCM/G.711, TTA, PSF, cue sheets), loudness and output DSP; shared by Snowbeat and dsd-rst"
+description = "Audio file decoders (Symphonia formats, Opus, WMA, HE-AAC ADTS, APE, WavPack, DSD, RF64, ADPCM/G.711, TTA, PSF, SPC, cue sheets), loudness and output DSP; shared by Snowbeat and dsd-rst"
 
 [features]
-default = ["net", "midi", "tracker", "psf"]
+default = ["net", "midi", "tracker", "psf", "spc"]
 # internet radio (http/https URLs): ureq on rustls with pure-Rust crypto
 net = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto", "dep:rustls-graviola"]
 # .mid/.midi through a SoundFont synth
@@ -14,6 +14,8 @@ midi = ["dep:rustysynth"]
 tracker = ["dep:xmrs", "dep:xmrsplayer"]
 # PSF/MiniPSF PlayStation sound rips, on our own PS1 emulator
 psf = ["dep:miniz_oxide"]
+# SPC SNES sound snapshots, on our own SPC700 + S-DSP
+spc = []
 
 [dependencies]
 ape-decoder = "=0.3.2"

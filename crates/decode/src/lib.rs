@@ -17,6 +17,8 @@ pub mod midi;
 pub mod net;
 #[cfg(feature = "psf")]
 pub mod psf;
+#[cfg(feature = "spc")]
+pub mod spc;
 #[cfg(feature = "tracker")]
 pub mod tracker;
 pub mod wma;
