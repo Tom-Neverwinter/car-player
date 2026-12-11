@@ -388,6 +388,7 @@ impl Dsp {
             r.process(o);
         }
         self.process_stereo(o);
+        self.process_limit(o);
         if self.asked.is_some_and(|t| t.elapsed().as_secs_f32() < 1.0) {
             self.analyze(o);
         }
@@ -462,8 +463,7 @@ impl Dsp {
             Stereo::Wide => {
                 for fr in o.as_chunks_mut::<2>().0 {
                     let (m, side) = ((fr[0] + fr[1]) * 0.5, (fr[0] - fr[1]) * 0.5 * 1.6);
-                    fr[0] = (m + side).clamp(-1.0, 1.0);
-                    fr[1] = (m - side).clamp(-1.0, 1.0);
+                    (fr[0], fr[1]) = (m + side, m - side);
                 }
             }
             Stereo::VocalCut => {
@@ -471,8 +471,7 @@ impl Dsp {
                 for fr in o.as_chunks_mut::<2>().0 {
                     let (m, side) = ((fr[0] + fr[1]) * 0.5, (fr[0] - fr[1]) * 0.5);
                     self.lp[0] += c * (m - self.lp[0]);
-                    fr[0] = (self.lp[0] + side).clamp(-1.0, 1.0);
-                    fr[1] = (self.lp[0] - side).clamp(-1.0, 1.0);
+                    (fr[0], fr[1]) = (self.lp[0] + side, self.lp[0] - side);
                 }
             }
         }
@@ -483,19 +482,37 @@ impl Dsp {
         if !self.settings.on || self.filters.is_empty() {
             return;
         }
-        // release: about 150 ms back to unity
-        let release = 1.0 - (-1.0 / (0.15 * self.rate as f32)).exp();
         for fr in o.as_chunks_mut::<2>().0 {
             let (mut l, mut r) = (fr[0], fr[1]);
             for f in &mut self.filters {
                 l = f.run(0, l);
                 r = f.run(1, r);
             }
-            let peak = l.abs().max(r.abs());
-            let target = if peak > 0.98 { 0.98 / peak } else { 1.0 };
-            self.lim_gain = if target < self.lim_gain { target } else { self.lim_gain + (target - self.lim_gain) * release };
-            fr[0] = (l * self.lim_gain).clamp(-1.0, 1.0);
-            fr[1] = (r * self.lim_gain).clamp(-1.0, 1.0);
+            (fr[0], fr[1]) = (l, r);
+        }
+    }
+
+    /// The peak limiter, last in the chain and always on: whatever raised the level (ReplayGain or the app's own
+    /// loudness boost, EQ, compression, reverb, wide stereo) is brought down instead of hard-clipping in Android's
+    /// mixer. A 1 ms gain follower (150 ms release) holds peaks near 0.95; a soft ceiling bends anything over 0.9
+    /// smoothly toward 1.0 while the gain catches up, so even the first transient has no flat top. Under 0.9 it
+    /// changes nothing.
+    fn process_limit(&mut self, o: &mut [f32]) {
+        let rate = self.rate.max(1) as f32;
+        let attack = 1.0 - (-1.0 / (0.001 * rate)).exp();
+        let release = 1.0 - (-1.0 / (0.15 * rate)).exp();
+        let soft = |y: f32| {
+            let a = y.abs();
+            if a <= 0.9 { y } else { y.signum() * (0.9 + 0.1 * ((a - 0.9) / 0.1).tanh()) }
+        };
+        for fr in o.as_chunks_mut::<2>().0 {
+            let peak = fr[0].abs().max(fr[1].abs());
+            let target = if peak > 0.95 { 0.95 / peak } else { 1.0 };
+            self.lim_gain += (target - self.lim_gain) * if target < self.lim_gain { attack } else { release };
+            if self.lim_gain < 1.0 || peak > 0.9 {
+                fr[0] = soft(fr[0] * self.lim_gain);
+                fr[1] = soft(fr[1] * self.lim_gain);
+            }
         }
     }
 }
@@ -515,6 +532,20 @@ mod tests {
     /// Peak of the second half (after the filters settle).
     fn peak(v: &[f32]) -> f32 {
         v[v.len() / 2..].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+    }
+
+    #[test]
+    fn a_boosted_song_is_limited_not_clipped_with_the_eq_off() {
+        // +3 dB of loudness boost on a song that already peaks at 0.95: 1.34 into the chain, EQ off
+        let mut d = Dsp::default();
+        d.set_rate(48_000);
+        let mut v = sine(1000.0, 1.34, 48_000, 1.0);
+        d.process(&mut v);
+        let p = peak(&v);
+        assert!(p < 1.0 && p > 0.85, "held under full scale: {p}");
+        // no flat tops: a limited sine is still a sine, so no run of equal samples at the peak
+        let flat = v.windows(4).filter(|w| w.iter().all(|x| (x.abs() - p).abs() < 1e-6)).count();
+        assert_eq!(flat, 0, "hard-clipped samples");
     }
 
     fn eq(gains: [f32; 10], bass: f32, treble: f32) -> Dsp {

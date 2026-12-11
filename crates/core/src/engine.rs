@@ -441,6 +441,9 @@ impl Track {
     }
 }
 
+/// Normalised songs play at -14 LUFS instead of ReplayGain's -18.
+pub const NORMALISED_LIFT_DB: f32 = 4.0;
+
 fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_clipping: bool, preamp_db: f32, untagged_db: f32) -> f32 {
     let preamp_lin = 10f32.powf(preamp_db.clamp(-18.0, 12.0) / 20.0);
     let use_album = match rg_mode {
@@ -456,7 +459,9 @@ fn compute_gain(d: &Decoder, rg_mode: ReplayGainMode, album_ctx: bool, prevent_c
         (t.rg_track.or(t.rg_album), t.rg_track_peak.or(t.rg_album_peak))
     };
     // untagged: the app's own loudness measurement if it has one, else the "untagged" setting
-    let base_db = g.or(d.gain_note.scanned_db).unwrap_or(untagged_db) + d.gain_note.user_db;
+    // ReplayGain and our own scan aim at -18 LUFS, 8-10 dB under today's masters and other players, and quiet
+    // sounds thin; +4 dB brings normalised songs to -14 LUFS (Spotify, YouTube). The output limiter takes the peaks.
+    let base_db = g.or(d.gain_note.scanned_db).map_or(untagged_db, |db| db + NORMALISED_LIFT_DB) + d.gain_note.user_db;
     let lin = 10f32.powf(base_db / 20.0) * preamp_lin;
     if prevent_clipping {
         peak.filter(|&p| p > 0.0).map_or(lin, |p| lin.min(1.0 / p))
@@ -2007,12 +2012,12 @@ mod tests {
         assert!((db(untagged) + 6.0).abs() < 0.01, "untagged file gets the untagged gain");
         assert!((db(compute_gain(&d, ReplayGainMode::Off, false, false, 2.0, -6.0)) - 2.0).abs() < 0.01, "RG off: preamp only");
         d.tags.rg_track = Some(-3.0);
-        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) + 2.0).abs() < 0.01, "tagged: tag + preamp");
+        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) - (-2.0 + NORMALISED_LIFT_DB)).abs() < 0.01, "tagged: tag + lift + preamp");
         d.gain_note.user_db = 3.0;
-        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) - 1.0).abs() < 0.01, "plus the song's own offset");
+        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 1.0, -6.0)) - (1.0 + NORMALISED_LIFT_DB)).abs() < 0.01, "plus the song's own offset");
         assert!((db(compute_gain(&d, ReplayGainMode::Off, false, false, 0.0, -6.0)) - 3.0).abs() < 0.01, "even with ReplayGain off");
         d.tags.rg_track = None;
         d.gain_note = crate::decode::GainNote { user_db: 0.0, scanned_db: Some(-4.0), speed: 0.0 };
-        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 0.0, -6.0)) + 4.0).abs() < 0.01, "scanned gain beats the untagged default");
+        assert!((db(compute_gain(&d, ReplayGainMode::Track, false, false, 0.0, -6.0)) - (-4.0 + NORMALISED_LIFT_DB)).abs() < 0.01, "scanned gain beats the untagged default");
     }
 }
