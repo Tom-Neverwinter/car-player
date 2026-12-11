@@ -168,7 +168,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Voice search for a song, artist or album** ("play Skyfall on Car Player") ✅ *(BP "Voice Play")*
 - [x] ✅ **Bluetooth gesture fallback** (double-tap = 👍, next twice = 👎, prev→next = undo) 📋 *(Plan)*
 - [x] ✅ **Headset button presses**: double/triple for next/previous, long press *(PA, BP)*
-- [ ] **Long-press volume keys to change track** *(PA)*
+- [x] ✅ **Long-press volume keys to change track** *(PA)*: setting, while the app is on screen (Android gives apps no volume keys with the screen off)
 - [x] ✅ **Auto-play when Android Auto or Bluetooth connects** *(BP "Bluetooth Connected Start", Plan)*
 - [x] ✅ **Auto-play when a wired headset is plugged in** *(BP "Analog Connected Start")*
 - [x] ✅ **Spoken confirmation** of 👍/👎 ("liked", "resting for a month") 📋 *(Plan)*

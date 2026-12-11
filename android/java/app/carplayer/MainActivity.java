@@ -453,6 +453,44 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    /** Long-press volume keys: the press being held, and whether it already skipped. */
+    private boolean volHeld, volSkipped;
+
+    /** With "vol_skip" on: a long press of volume up/down skips to the next/previous song, a short press
+     * changes the volume as usual. Only while the app is on screen: Android gives apps no volume keys otherwise. */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        int k = e.getKeyCode();
+        if (k != android.view.KeyEvent.KEYCODE_VOLUME_UP && k != android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return super.dispatchKeyEvent(e);
+        }
+        boolean up = k == android.view.KeyEvent.KEYCODE_VOLUME_UP;
+        if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            if (e.getRepeatCount() == 0) {
+                volHeld = "1".equals(Native.setting("vol_skip"));
+                volSkipped = false;
+            }
+            if (!volHeld) return super.dispatchKeyEvent(e);
+            if (!volSkipped && e.getEventTime() - e.getDownTime() >= android.view.ViewConfiguration.getLongPressTimeout()) {
+                volSkipped = true;
+                Native.cmd(up ? Native.NEXT : Native.PREV, 0);
+                getWindow().getDecorView().performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            }
+            return true;
+        }
+        if (e.getAction() == android.view.KeyEvent.ACTION_UP && volHeld) {
+            volHeld = false;
+            if (!volSkipped) {
+                android.media.AudioManager am = getSystemService(android.media.AudioManager.class);
+                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                        up ? android.media.AudioManager.ADJUST_RAISE : android.media.AudioManager.ADJUST_LOWER,
+                        android.media.AudioManager.FLAG_SHOW_UI);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);

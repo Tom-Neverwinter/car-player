@@ -5213,6 +5213,7 @@ impl PlayerApp {
                         ),
                         ("keep_over_others", "Keep playing when another app plays sound (don't pause for navigation, calls or other players)"),
                         ("no_duck", "Don't lower the music for notifications and navigation prompts"),
+                        ("vol_skip", "Hold volume up/down to skip to the next/previous song (while the app is on screen)"),
                     ] {
                         let mut on = self.ensure_lib().and_then(|l| l.get_setting(key)).is_some_and(|v| v == "1");
                         if ui.checkbox(&mut on, label).changed() {
