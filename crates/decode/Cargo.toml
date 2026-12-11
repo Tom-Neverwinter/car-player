@@ -2,10 +2,10 @@
 name = "player-decode"
 version = "0.1.0"
 edition = "2024"
-description = "Audio file decoders (Symphonia formats, Opus, WMA, HE-AAC ADTS, APE, WavPack, DSD, RF64, ADPCM/G.711, TTA, PSF, SPC, NSF, GBS, cue sheets), loudness and output DSP; shared by Snowbeat and dsd-rst"
+description = "Audio file decoders (Symphonia formats, Opus, WMA, HE-AAC ADTS, APE, WavPack, DSD, RF64, ADPCM/G.711, TTA, PSF, SPC, NSF, GBS, VGM, cue sheets), loudness and output DSP; shared by Snowbeat and dsd-rst"
 
 [features]
-default = ["net", "midi", "tracker", "psf", "spc", "nsf", "gbs"]
+default = ["net", "midi", "tracker", "psf", "spc", "nsf", "gbs", "vgm"]
 # internet radio (http/https URLs): ureq on rustls with pure-Rust crypto
 net = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto", "dep:rustls-graviola"]
 # .mid/.midi through a SoundFont synth
@@ -20,6 +20,8 @@ spc = []
 nsf = []
 # GBS Game Boy music rips, on our own LR35902 + Game Boy APU
 gbs = []
+# VGM/VGZ sound-chip logs, on our own chip emulators
+vgm = ["dep:miniz_oxide"]
 
 [dependencies]
 ape-decoder = "=0.3.2"

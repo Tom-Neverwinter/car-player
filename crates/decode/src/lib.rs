@@ -23,6 +23,8 @@ pub mod spc;
 pub mod nsf;
 #[cfg(feature = "gbs")]
 pub mod gbs;
+#[cfg(feature = "vgm")]
+pub mod vgm;
 #[cfg(feature = "tracker")]
 pub mod tracker;
 pub mod wma;

@@ -112,6 +112,11 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     if crate::gbs::is_gbs(&head) {
         return Some(crate::gbs::open(path));
     }
+    // VGZ is gzip, so it goes by extension; plain VGM by its magic
+    #[cfg(feature = "vgm")]
+    if head.starts_with(b"Vgm ") || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vgz")) {
+        return Some(crate::vgm::open(path));
+    }
     #[cfg(feature = "midi")]
     if &head[..4] == b"MThd" {
         return Some(crate::midi::open(path));
