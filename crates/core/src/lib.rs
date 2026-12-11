@@ -1,34 +1,26 @@
 //! The player core: everything that is not Android glue, so it builds and tests on the desktop too.
 
-pub mod adts;
-pub mod apewv;
+// The decoders, loudness meter, output DSP and HTTPS are the player-decode crate (crates/decode), shared with
+// dsd-rst; re-exported here so `player_core::decode` and the other old paths keep working.
+pub use player_decode::{adts, apewv, codecs, cue, decode, dsp, loudness, midi, net, tracker, wma};
+
 pub mod ha;
 pub mod kodi;
 pub mod sonic;
 pub mod chapters;
-pub mod codecs;
-pub mod cue;
-pub mod decode;
 pub mod encode;
-pub mod dsp;
 pub mod engine;
 pub mod acoustid;
 pub mod lastfm;
 pub mod listenbrainz;
 pub mod library;
-pub mod loudness;
-pub mod midi;
 pub mod lyrics;
 pub mod musicbrainz;
-pub mod net;
 pub mod playlist;
 pub mod tagwrite;
-pub mod tracker;
 pub mod update;
 pub mod voice;
 pub mod wiki;
-pub mod wma;
-mod wma_tables;
 
 use std::path::{Path, PathBuf};
 

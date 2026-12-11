@@ -48,7 +48,7 @@ impl TrackerDecoder {
             let module: &'static Module = match map.get(&self.path) {
                 Some(m) => m,
                 None => {
-                    let m = Box::leak(Box::new(load(&self.path).inspect_err(|e| crate::engine::log(e)).ok()?));
+                    let m = Box::leak(Box::new(load(&self.path).inspect_err(|e| crate::log(e)).ok()?));
                     map.insert(self.path.clone(), m);
                     m
                 }

@@ -2323,25 +2323,35 @@ dependencies = [
 name = "player-core"
 version = "0.1.0"
 dependencies = [
- "aac-decoder",
- "ape-decoder",
  "base64 0.22.1",
  "chelys-aac",
  "chelys-mp4",
  "cpal",
- "encoding_rs",
  "md-5",
  "ndk",
- "opus-pure",
+ "player-decode",
  "player-encode",
  "roxmltree",
  "rusqlite",
+ "serde_json",
+ "sha2",
+ "wavicle",
+]
+
+[[package]]
+name = "player-decode"
+version = "0.1.0"
+dependencies = [
+ "aac-decoder",
+ "ape-decoder",
+ "base64 0.22.1",
+ "encoding_rs",
+ "opus-pure",
+ "player-encode",
  "rustls",
  "rustls-graviola",
  "rustls-rustcrypto",
  "rustysynth",
- "serde_json",
- "sha2",
  "symphonia",
  "ureq",
  "wavicle",

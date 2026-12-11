@@ -280,18 +280,8 @@ impl Default for Shared {
     }
 }
 
-static LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
-
-/// Where the engine reports what it does (logcat on Android); nothing is logged until set.
-pub fn set_log(f: fn(&str)) {
-    let _ = LOG.set(f);
-}
-
-pub(crate) fn log(m: &str) {
-    if let Some(f) = LOG.get() {
-        f(m);
-    }
-}
+// the log hook lives in player-decode, so the decoders and the engine share it
+pub use player_decode::{log, set_log};
 
 pub struct Engine {
     tx: Sender<Cmd>,

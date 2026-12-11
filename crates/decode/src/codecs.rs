@@ -28,6 +28,7 @@ pub struct OpenedCustom {
 /// Inspects magic bytes at the start of `path` (skipping leading ID3v2 if present) to dispatch custom decoders.
 pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     // MOD has no magic at the start: tracker modules go by extension
+    #[cfg(feature = "tracker")]
     if path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::tracker::EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())) {
         return Some(crate::tracker::open(path));
     }
@@ -50,6 +51,7 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     if crate::wma::is_asf(&head) {
         return Some(crate::wma::open(path));
     }
+    #[cfg(feature = "midi")]
     if &head[..4] == b"MThd" {
         return Some(crate::midi::open(path));
     }
@@ -1018,7 +1020,7 @@ impl FormatDecoder for TtaDecoder {
 // Shared ID3v2 / RIFF INFO metadata readers for custom containers
 // =============================================================================
 
-pub(crate) fn synchsafe_u32(b: &[u8]) -> u32 {
+pub fn synchsafe_u32(b: &[u8]) -> u32 {
     ((b[0] as u32 & 0x7F) << 21) | ((b[1] as u32 & 0x7F) << 14) | ((b[2] as u32 & 0x7F) << 7) | (b[3] as u32 & 0x7F)
 }
 

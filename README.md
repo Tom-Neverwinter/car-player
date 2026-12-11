@@ -87,9 +87,20 @@ cargo test -p player-core --test core -- --ignored --test-threads=1   # plays re
 
 | Path | What's there |
 |---|---|
-| `crates/core` | engine, decoders, DSP, library (SQLite), CUE/chapters, Last.fm |
+| `crates/core` | engine, library (SQLite), chapters, Last.fm and the other integrations |
+| `crates/decode` | `player-decode`: the file decoders, CUE sheets, loudness, EQ/limiter and HTTPS (shared, see below) |
 | `crates/encode` | the encoders used by the converter |
 | `crates/ui` | the egui screen, shared by the phone and the desktop runner |
 | `crates/android` | the JNI bridge |
 | `android/` | the Java host (activity, playback service, widgets, tile), resources and the build script |
 | `docs/` | the feature checklist and research notes |
+
+### Shared with dsd-rst
+
+`crates/decode` (`player-decode`) is also used by dsd-rst (DSD RST), the owner's
+digital-voice radio decoder, to read recorded calls in any of these formats. dsd-rst pins a commit of this
+repo and builds it with `default-features = false` (no streaming, MIDI or tracker modules). So:
+
+- a decoder fix here reaches both programs once dsd-rst moves its pin;
+- keep `player-decode` free of player state and of C code (dsd-rst builds pure Rust only);
+- run `cargo build -p player-decode --no-default-features` before changing its public API.

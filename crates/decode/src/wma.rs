@@ -1264,7 +1264,7 @@ impl FormatDecoder for WmaDecoder {
             };
             let mut out = Vec::new();
             if self.wma.decode_superframe(&sf, &mut out).is_err() {
-                crate::engine::log("WMA: bad superframe skipped");
+                crate::log("WMA: bad superframe skipped");
             }
             let drop = (self.skip as usize * 2).min(out.len());
             self.skip -= drop as u64 / 2;

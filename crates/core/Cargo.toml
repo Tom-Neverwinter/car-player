@@ -5,31 +5,17 @@ edition = "2024"
 description = "The player engine: decoding, the output stream and the play queue (media-player-plan.md section 9)"
 
 [dependencies]
-rustysynth = "=1.3.8"
-xmrsplayer = "=0.15.0"
-xmrs = "=0.15.2"
-ape-decoder = "=0.3.2"
-aac-decoder = "=0.0.3"
 roxmltree = "=0.21.2"
 wavicle = { version = "=0.2.0", default-features = false, features = ["decode"] }
 base64 = "=0.22.1"
-# already in the tree through symphonia-metadata: old ID3 tags in local code pages
-encoding_rs = "=0.8.44"
-opus-pure = "=0.2.6"
 player-encode = { path = "../encode" }
+# decoders, loudness, output DSP and HTTPS live in player-decode (also used by dsd-rst: see crates/decode)
+player-decode = { path = "../decode" }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 sha2 = "=0.11.3"
 serde_json = "=1.0.157"
-# Last.fm (optional, off by default): ureq on rustls with a pure-Rust crypto provider (graviola where the CPU has
-# its extensions, else RustCrypto's), as in dsd-fme-rs's https.rs; md-5 (already in the tree) for request signing
+# Last.fm request signing (HTTPS itself is player-decode's net module)
 md-5 = "=0.10.6"
-rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
-rustls-rustcrypto = "=0.1.0-pre.0"
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-symphonia = { version = "=0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "vorbis", "aac", "alac", "isomp4", "aiff", "caf", "wav", "pcm"] }
-
-[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
-rustls-graviola = "=0.4.0"
 
 # the desktop output (tests, a Windows build later)
 [target.'cfg(not(target_os = "android"))'.dependencies]

@@ -68,7 +68,7 @@ impl MidiDecoder {
                 Some(seq)
             }
             Err(e) => {
-                crate::engine::log(&e);
+                crate::log(&e);
                 None
             }
         }

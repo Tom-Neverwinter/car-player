@@ -467,12 +467,14 @@ pub fn is_url(path: &Path) -> bool {
 
 /// A stream's bytes, read off the network by their own thread so a stalled connection can't hang the player:
 /// a read waits at most 15 s, then fails.
+#[cfg(feature = "net")]
 struct NetReader {
     rx: std::sync::Mutex<std::sync::mpsc::Receiver<Vec<u8>>>,
     buf: Vec<u8>,
     pos: usize,
 }
 
+#[cfg(feature = "net")]
 impl NetReader {
     fn new(mut body: impl Read + Send + 'static) -> Self {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
@@ -489,6 +491,7 @@ impl NetReader {
     }
 }
 
+#[cfg(feature = "net")]
 impl Read for NetReader {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if self.pos >= self.buf.len() {
@@ -524,7 +527,10 @@ impl Decoder {
     /// `verify`: have the decoder check the file's own checksum (FLAC's MD5), read back by [`Decoder::verify`].
     pub fn open_with(path: &Path, verify: bool) -> Result<Self, String> {
         if is_url(path) {
+            #[cfg(feature = "net")]
             return Self::open_stream(path);
+            #[cfg(not(feature = "net"))]
+            return Err(format!("{}: streams need player-decode's `net` feature", path.display()));
         }
         if let Some((sheet, n)) = crate::cue::split(path) {
             return Self::open_cue_track(path, &sheet, n, verify);
@@ -593,6 +599,7 @@ impl Decoder {
     }
 
     /// Internet radio: MP3, AAC, Ogg Vorbis or FLAC over HTTP(S), not seekable, no length.
+    #[cfg(feature = "net")]
     fn open_stream(path: &Path) -> Result<Self, String> {
         let url = path.to_string_lossy().into_owned();
         let res = crate::net::stream_agent().get(&url).call().map_err(|e| format!("{url}: {}", crate::net::error_text(&e)))?;

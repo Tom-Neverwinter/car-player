@@ -63,7 +63,7 @@ impl FormatDecoder for ApeDec {
         if self.frame >= frames {
             return None;
         }
-        let bytes = self.dec.decode_frame(self.frame).map_err(|e| crate::engine::log(&e.to_string())).ok()?;
+        let bytes = self.dec.decode_frame(self.frame).map_err(|e| crate::log(&e.to_string())).ok()?;
         self.frame += 1;
         let width = (bits as usize).div_ceil(8);
         let pcm: Vec<i32> = bytes
@@ -128,7 +128,7 @@ impl FormatDecoder for WvDec {
     fn next_stereo(&mut self) -> Option<Vec<f32>> {
         let &(off, len, _, _) = self.blocks.get(self.next)?;
         self.next += 1;
-        let d = wavicle::decode_stream(&self.bytes[off..off + len]).map_err(|e| crate::engine::log(&e.to_string())).ok()?;
+        let d = wavicle::decode_stream(&self.bytes[off..off + len]).map_err(|e| crate::log(&e.to_string())).ok()?;
         let mut out = to_stereo(&d.samples, d.channels as usize, d.bits_per_sample, d.is_float);
         let drop = (std::mem::take(&mut self.skip) * 2).min(out.len());
         out.drain(..drop);
