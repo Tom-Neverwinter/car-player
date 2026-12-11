@@ -276,7 +276,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **ListenBrainz scrobbling** *(Research)*
 - [ ] **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)* 🟡 MusicBrainz lookup from Edit tags is in (by title, artist and length; no key). Fingerprinting (AcoustID) not yet: needs a free AcoustID application key
 - [x] ✅ **LRCLIB synced-lyrics download** *(Research)*: synced first, plain if that is all there is; only when you ask
-- [ ] **Wear OS companion** (controls and a tile) *(Research)*
+- [ ] **Wear OS companion** (controls and a tile) *(Research)* — 🟡 the watch's own media controls already drive Snowbeat; tile (prev / play-pause / next / 👍) built and its buttons work, showing the song is still to be confirmed on the watch
 - [ ] **OpenSubsonic / Navidrome / Jellyfin client** *(Research)*
 - [ ] **DLNA/UPnP and SMB/WebDAV network shares** *(Research)*
 - [ ] **LLM for free-form voice requests** ("play something upbeat") *(Research)*

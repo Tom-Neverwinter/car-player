@@ -61,6 +61,7 @@ The APK is built without Gradle, using only the Android SDK's own tools. The scr
 
 ```sh
 sh android/build-apk.sh      # writes android/out/carplayer.apk (debug-signed, arm64)
+sh android/build-wear.sh     # writes android/out/snowbeat-wear.apk, the Wear OS tile (same signing key)
 ```
 
 You need:

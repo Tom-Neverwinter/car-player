@@ -319,6 +319,16 @@ public class PlaybackService extends MediaBrowserService {
         return out;
     }
 
+    /** A button on the watch tile, sent by WearListener on the main thread. */
+    void watchCommand(String c) {
+        if ("toggle".equals(c)) {
+            if (state == PlaybackState.STATE_PLAYING) callback.onPause();
+            else callback.onPlay();
+        } else if ("next".equals(c)) callback.onSkipToNext();
+        else if ("prev".equals(c)) callback.onSkipToPrevious();
+        else if ("like".equals(c)) callback.onCustomAction(LIKE, null);
+    }
+
     /** The floating remote shows while a song is loaded (playing or paused), the setting is on and Snowbeat isn't in front. */
     void updateRemote() {
         if (MainActivity.inFront) remote.dismissed = false;
@@ -362,6 +372,7 @@ public class PlaybackService extends MediaBrowserService {
         lastQueueId = qLenActive;
         showingError = false;
         session.setPlaybackState(playbackState(state, pos, qLenActive));
+        if (state != was || !f[5].equals(lastTrackPath)) WearListener.publish(this, f[6], f[7], state == PlaybackState.STATE_PLAYING);
         if (state != was || !f[5].equals(lastTrackPath) || bmp != null) PlayerWidget.show(this, f[6], f[7], state == PlaybackState.STATE_PLAYING, bmp != null ? bmp : f[5].equals(lastTrackPath) ? widgetArt : null);
         if (bmp != null || !f[5].equals(lastTrackPath)) widgetArt = bmp;
         if (state != was || !f[5].equals(lastTrackPath)) broadcastNowPlaying(f, pos, dur, !f[5].equals(lastTrackPath));

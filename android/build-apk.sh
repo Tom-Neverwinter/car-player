@@ -39,9 +39,17 @@ W=targets/android/apk; rm -rf $W; mkdir -p $W/lib $W/gen $W/classes $W/dex andro
 "$BIN/llvm-readelf" -lW $W/lib/libplayer_android.so | python -I android/check-16k.py
 # resources (drawables for Like/Dislike, the Android Auto declaration) and the R class the Java code uses
 "$BT/aapt2.exe" compile --dir android/res -o $W/res.zip
-"$BT/aapt2.exe" link -o $W/base.apk --manifest android/AndroidManifest.xml -I "$JAR" --java $W/gen --debug-mode $W/res.zip
-javac -source 17 -target 17 -nowarn -Xlint:-options -classpath "$JAR" -d $W/classes $(find android/java $W/gen -name '*.java')
-"$BT/d8.bat" --release --min-api 34 --lib "$JAR" --output $W/dex $(find $W/classes -name '*.class')
+# Google's Wearable Data Layer for the watch tile (#216): fetched once into targets/phone-deps, resources linked
+# with ours (the R classes of each library come from --extra-packages), classes dexed with ours
+D=targets/phone-deps
+python -I android/fetch-aars.py $D com.google.android.gms:play-services-wearable:20.0.1 >/dev/null
+LIBRES=""
+for r in $D/res/*/; do n=$(basename "$r"); "$BT/aapt2.exe" compile --dir "$r" -o $W/lib-$n.zip; LIBRES="$LIBRES $W/lib-$n.zip"; done
+"$BT/aapt2.exe" link -o $W/base.apk --manifest android/AndroidManifest.xml -I "$JAR" --java $W/gen --debug-mode \
+    --extra-packages "$(cat $D/packages.txt)" $LIBRES -R $W/res.zip --auto-add-overlay
+LIBJARS=$(ls $D/jars/*.jar)
+javac -source 17 -target 17 -nowarn -Xlint:-options -classpath "$JAR;$(echo $LIBJARS | tr ' ' ';')" -d $W/classes $(find android/java $W/gen -name '*.java')
+"$BT/d8.bat" --release --min-api 34 --lib "$JAR" --output $W/dex $(find $W/classes -name '*.class') $LIBJARS
 # classes.dex (deflated) and libplayer_android.so (ZIP_STORED uncompressed for 16 KB direct mmap)
 python -I -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'a'); z.write(sys.argv[2],'classes.dex',zipfile.ZIP_DEFLATED); z.write(sys.argv[3],'lib/arm64-v8a/libplayer_android.so',zipfile.ZIP_STORED); z.close()" $W/base.apk $W/dex/classes.dex $W/lib/libplayer_android.so
 "$BT/zipalign.exe" -f -P 16 4 $W/base.apk $W/aligned.apk
