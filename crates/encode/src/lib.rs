@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use flacenc::component::BitRepr;
 use flacenc::error::Verify;
+#[cfg(feature = "mp3")]
 use mp3lame_encoder::{Bitrate, Builder as LameBuilder, DualPcm, FlushGap, Quality};
 use opus_pure::{
     Application, CafOpusWriter, MAX_PACKET_BYTES, OggOpusWriter, OpusEncoder, OpusHead, OpusTags,
@@ -167,7 +168,10 @@ pub fn encode_pcm_with_progress(
 
     let tmp = dst.with_extension(format!("{}.part", fmt.extension()));
     let res = match fmt {
+        #[cfg(feature = "mp3")]
         EncodeFormat::Mp3 { kbps } => encode_mp3(samples_stereo, rate, tags, &tmp, kbps, progress),
+        #[cfg(not(feature = "mp3"))]
+        EncodeFormat::Mp3 { .. } => Err("MP3 encoding needs player-encode's `mp3` feature (LAME)".to_string()),
         EncodeFormat::M4aAlac => encode_m4a_alac(samples_stereo, rate, tags, &tmp, progress),
         EncodeFormat::Flac => encode_flac(samples_stereo, rate, tags, &tmp, progress),
         EncodeFormat::Opus { kbps } | EncodeFormat::OggOpus { kbps } => {
@@ -362,6 +366,7 @@ fn build_id3v23(tags: &Tags) -> Vec<u8> {
 // 1. MP3 Encoder (`mp3lame-encoder` + ID3v2.3 + LAME Gapless Frame)
 // =============================================================================
 
+#[cfg(feature = "mp3")]
 fn nearest_mp3_rate(rate: u32) -> u32 {
     const VALID: [u32; 9] = [8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000];
     if VALID.contains(&rate) {
@@ -373,6 +378,7 @@ fn nearest_mp3_rate(rate: u32) -> u32 {
     }
 }
 
+#[cfg(feature = "mp3")]
 fn encode_mp3(
     samples: &[f32],
     rate: u32,
