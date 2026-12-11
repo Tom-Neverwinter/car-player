@@ -1,5 +1,14 @@
 # Snowbeat
 
+[![tests](https://github.com/Tom-Neverwinter/snowbeat/actions/workflows/tests.yml/badge.svg)](https://github.com/Tom-Neverwinter/snowbeat/actions/workflows/tests.yml)
+[![latest release](https://img.shields.io/github/v/release/Tom-Neverwinter/snowbeat?include_prereleases&label=release)](https://github.com/Tom-Neverwinter/snowbeat/releases)
+[![downloads](https://img.shields.io/github/downloads/Tom-Neverwinter/snowbeat/total)](https://github.com/Tom-Neverwinter/snowbeat/releases)
+[![open issues](https://img.shields.io/github/issues/Tom-Neverwinter/snowbeat)](https://github.com/Tom-Neverwinter/snowbeat/issues)
+[![closed issues](https://img.shields.io/github/issues-closed/Tom-Neverwinter/snowbeat)](https://github.com/Tom-Neverwinter/snowbeat/issues?q=is%3Aissue+is%3Aclosed)
+[![last commit](https://img.shields.io/github/last-commit/Tom-Neverwinter/snowbeat)](https://github.com/Tom-Neverwinter/snowbeat/commits/main)
+[![commit activity](https://img.shields.io/github/commit-activity/m/Tom-Neverwinter/snowbeat)](https://github.com/Tom-Neverwinter/snowbeat/commits/main)
+[![top language](https://img.shields.io/github/languages/top/Tom-Neverwinter/snowbeat)](https://github.com/Tom-Neverwinter/snowbeat)
+
 A music player for Android that plays the files on your phone. It's built for the car first (Android Auto, big buttons, steering-wheel controls) and works as an everyday player too. It's written in Rust: the audio engine, the library and the phone screen (egui) are all Rust, with a small Java layer for the Android parts.
 
 There are no ads, accounts or cloud library. Nothing leaves the phone unless you turn on one of the optional integrations, such as Last.fm scrobbling.
