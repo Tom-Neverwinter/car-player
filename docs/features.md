@@ -256,7 +256,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Multiple saved queues**, each resuming where it left off *(Research)*
 - [x] ✅ **Ordered "play next"** (keeps the order you tapped) *(Research)*
 - [ ] **Android Auto custom browse actions** (Play next, Add to Car Keepers on list items) *(Research)*
-- [ ] **Android Auto configurable tabs/rows and A–Z splits** for long lists *(Research)*
+- [x] ✅ **Android Auto configurable tabs/rows and A–Z splits** for long lists *(Research)*: tabs setting (Home + first 3 Manage Pages pages); lists over 150 split into A–Z folders. Grid rows not done (items have no artwork)
 - [x] ✅ **Spoken track announcements** on track change *(Research)*
 - [x] ✅ **Word-synced lyrics** (enhanced LRC, TTML, SYLT) and a sync editor *(Research)* · UI: song.ttml beside the song, ID3 SYLT, and Stamp next line / Undo stamp in the lyrics editor
 - [x] ✅ **Waveform seekbar** *(Research)* · UI

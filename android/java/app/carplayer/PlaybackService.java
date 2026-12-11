@@ -47,7 +47,10 @@ public class PlaybackService extends MediaBrowserService {
         STOP = "app.carplayer.STOP";
     private static final String TAG = "Snowbeat", CHANNEL = "playback", ROOT = "root", SHUFFLE = "shuffle";
     /** After a reboot the system asks for the most recent item (EXTRA_RECENT) to show the player in its carousel. */
-    private static final String RECENT_ROOT = "recent", RESUME = "resume";
+    // "_recent": the library's "recent" node is Recently Added
+    private static final String RECENT_ROOT = "_recent", RESUME = "resume", TABS_ROOT = "_tabs", AZ = "\u001faz\u001f";
+    /** A list longer than this opens as letter folders in the car. */
+    private static final int AZ_SPLIT = 150;
     static final String MEDIA_BUTTON = "app.carplayer.MEDIA_BUTTON";
 
     private MediaSession session;
@@ -566,7 +569,7 @@ public class PlaybackService extends MediaBrowserService {
             extras.putBoolean(BrowserRoot.EXTRA_RECENT, true);
             return new BrowserRoot(RECENT_ROOT, extras);
         }
-        return new BrowserRoot(ROOT, null);
+        return new BrowserRoot("1".equals(Native.setting("car_tabs")) ? TABS_ROOT : ROOT, null);
     }
 
     @Override
@@ -590,7 +593,53 @@ public class PlaybackService extends MediaBrowserService {
         new Thread(() -> result.sendResult(browse(parent == null ? ROOT : parent)), "browse").start();
     }
 
+    /** A node's items, with three changes for the car: the tabs root, letter folders for long lists, and their contents. */
     private static List<MediaItem> browse(String node) {
+        if (TABS_ROOT.equals(node)) {
+            // Android Auto shows a root of folders as tabs (up to four): Home, then the first library pages
+            List<MediaItem> tabs = new ArrayList<>();
+            tabs.add(item(ROOT, "Home", null, MediaItem.FLAG_BROWSABLE));
+            String pages = Native.setting("lib_pages");
+            if (pages.isEmpty()) pages = "all,albums,artists,folders,genres,playlists";
+            for (String pg : pages.split(",")) {
+                if (tabs.size() == 4) break;
+                String title = PAGE_TITLES.get(pg);
+                if (title != null) tabs.add(item(pg, title, null, MediaItem.FLAG_BROWSABLE));
+            }
+            return tabs;
+        }
+        int az = node.indexOf(AZ);
+        if (az >= 0) {
+            String letter = node.substring(az + AZ.length());
+            List<MediaItem> in = new ArrayList<>();
+            for (MediaItem it : rawBrowse(node.substring(0, az))) {
+                if (letter.equals(letterOf(it.getDescription().getTitle()))) in.add(it);
+            }
+            return in;
+        }
+        List<MediaItem> items = rawBrowse(node);
+        if (ROOT.equals(node) || items.size() <= AZ_SPLIT) return items;
+        java.util.TreeMap<String, Integer> letters = new java.util.TreeMap<>();
+        for (MediaItem it : items) letters.merge(letterOf(it.getDescription().getTitle()), 1, Integer::sum);
+        List<MediaItem> groups = new ArrayList<>();
+        for (java.util.Map.Entry<String, Integer> e : letters.entrySet()) {
+            groups.add(item(node + AZ + e.getKey(), e.getKey(), e.getValue() + (e.getValue() == 1 ? " item" : " items"), MediaItem.FLAG_BROWSABLE));
+        }
+        return groups;
+    }
+
+    private static final java.util.Map<String, String> PAGE_TITLES = java.util.Map.of(
+        "all", "Tracks", "albums", "Albums", "artists", "Artists", "folders", "Folders", "genres", "Genres", "playlists", "Playlists");
+
+    /** The letter folder a title goes in: its first letter, or "#" for digits and symbols ("#" sorts first). */
+    private static String letterOf(CharSequence title) {
+        String t = title == null ? "" : title.toString().trim();
+        if (t.isEmpty() || !Character.isLetter(t.codePointAt(0))) return "#";
+        String first = java.text.Normalizer.normalize(new String(Character.toChars(t.codePointAt(0))), java.text.Normalizer.Form.NFD);
+        return first.substring(0, Character.charCount(first.codePointAt(0))).toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static List<MediaItem> rawBrowse(String node) {
         List<MediaItem> items = new ArrayList<>();
         String raw = Native.browse(node);
         if (raw.isEmpty()) return items;
