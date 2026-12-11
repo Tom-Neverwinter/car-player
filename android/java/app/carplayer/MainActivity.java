@@ -36,6 +36,8 @@ public class MainActivity extends NativeActivity {
     private Intent pendingSearch;
 
     private static volatile WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
+    /** Between onResume and onPause: the floating remote hides and the lock-screen pop-up isn't needed. */
+    static volatile boolean inFront;
 
     private static final int REQ_DELETE = 41;
     /** How many files the open delete dialog covers. */
@@ -137,6 +139,20 @@ public class MainActivity extends NativeActivity {
             } catch (Exception e) {
                 Native.notice("Update failed: " + e.getMessage());
             }
+        });
+    }
+
+    /** Shown over the lock screen: "Show over the lock screen" or "Pop up over the lock screen". */
+    private static boolean overLock() {
+        return "1".equals(Native.setting("lock_player")) || "1".equals(Native.setting("lock_popup"));
+    }
+
+    /** The floating remote and the lock-screen pop-up need "Display over other apps": its settings page, if not yet allowed. */
+    public void requestOverlay(String unused) {
+        runOnUiThread(() -> {
+            if (android.provider.Settings.canDrawOverlays(this)) return;
+            Native.notice("Find Snowbeat in the list, allow it to display over other apps, then come back");
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
         });
     }
 
@@ -578,7 +594,9 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onPause() {
         super.onPause();
-        setShowWhenLocked("1".equals(Native.setting("lock_player"))); // the screen going off pauses first
+        inFront = false;
+        if (PlaybackService.live != null) PlaybackService.live.updateRemote();
+        setShowWhenLocked(overLock()); // the screen going off pauses first
     }
 
     @Override
@@ -587,8 +605,10 @@ public class MainActivity extends NativeActivity {
         activeInstance = new WeakReference<>(this);
         applyNavMode(Native.isAutoHideNav());
         if (pendingUpdate != null && getPackageManager().canRequestPackageInstalls()) installUpdate(pendingUpdate);
+        inFront = true;
+        if (PlaybackService.live != null) PlaybackService.live.updateRemote();
         // "Show over the lock screen": waking the phone shows Snowbeat instead of the lock screen (unlocking stays the system's)
-        setShowWhenLocked("1".equals(Native.setting("lock_player")));
+        setShowWhenLocked(overLock());
         String rot = Native.setting("rotation");
         setRotation(rot == null ? "" : rot);
         reportNight(getResources().getConfiguration());

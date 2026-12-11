@@ -6026,11 +6026,17 @@ impl PlayerApp {
                         ("no_duck", "Don't lower the music for notifications and navigation prompts"),
                         ("vol_skip", "Hold volume up/down to skip to the next/previous song (while the app is on screen)"),
                         ("lock_player", "Show over the lock screen: if Snowbeat was open when the screen went off, waking the phone shows it"),
+                        ("lock_popup", "Pop up over the lock screen: the screen going off while music plays brings Snowbeat up, whatever app was open"),
+                        ("float_remote", "Floating remote over other apps while music is loaded (drag it by the Snowbeat icon)"),
                         ("car_tabs", "Android Auto: tabs (Home, then your first three library pages from Manage Pages)"),
                     ] {
                         let mut on = self.ensure_lib().and_then(|l| l.get_setting(key)).is_some_and(|v| v == "1");
                         if ui.checkbox(&mut on, label).changed() {
                             self.save_setting(key, if on { "1" } else { "0" });
+                            // both need "Display over other apps"; Android shows its page if it isn't allowed yet
+                            if on && (key == "lock_popup" || key == "float_remote") {
+                                self.core.platform_call("requestOverlay", String::new());
+                            }
                         }
                     }
                 }

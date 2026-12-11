@@ -24,7 +24,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Swipe left/right** on now playing to change track; swipe to open the queue *(BP)* · UI
 - [x] ✅ **Long-press menus** you can customize *(BP)* · UI: Settings → Library & Tools picks the entries (play next, queue, playlist, lyrics, select several, delete)
 - [x] ✅ **Screen always on** while open *(BP)* · UI
-- [ ] **Floating remote** (a bubble over other apps) *(BP)*
+- [x] ✅ **Floating remote** (a bubble over other apps) *(BP)*: a bar with previous / play-pause / next / close, dragged by the Snowbeat icon (Settings → Audio & Playback)
 
 ## 1. Playback engine
 - [x] **Gapless playback** (same sample rate) ✅ *(PA, BP)*
@@ -179,7 +179,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Choose the notification buttons** (up to 6) *(PA)*
 - [x] ✅ **Colorized notification** from the album art *(PA)*
 - [x] ✅ **Remove the notification when paused** for a while, or keep it *(PA, BP)*
-- [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)* — 🟡 setting: Snowbeat shows over the lock screen if it was open; popping up from the background needs the overlay permission (not added)
+- [x] ✅ **Own lock-screen player** (instead of Android's) *(PA, BP)*: "Show over the lock screen", plus "Pop up over the lock screen" (the screen going off while playing brings Snowbeat up from any app; uses Display over other apps)
 - [x] ✅ **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)*
 - [x] ✅ **Quick Settings tile** *(New)*
 - [x] ✅ **App shortcuts** (long-press the icon: shuffle, Car Keepers) *(BP "Create Shortcut")*
@@ -220,7 +220,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Chromecast / casting**: outside your allowed integrations *(PA, BP)*
 - [ ] **Podcasts and mixes** *(BP)*
 - [ ] **Video search / web video** *(BP)*
-- [ ] **Scrobbling through other apps** (Simple Last.fm Scrobbler): we scrobble directly *(PA, BP)*
+- [x] ✅ **Scrobbling through other apps** (Simple Last.fm Scrobbler): we scrobble directly *(PA, BP)*; option: Settings → Last.fm → "Tell scrobbler apps what's playing" (Simple Last.fm Scrobbler and Scrobble Droid broadcasts)
 - [ ] **Choice of decoder backend** (ExoPlayer/MediaPlayer): we have one engine *(BP)*
 - [ ] **Shizuku / root tweaks, direct volume control hacks** *(PA)*
 - [ ] **Loading custom native libraries** *(PA)*

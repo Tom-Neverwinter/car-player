@@ -136,6 +136,24 @@ public class PlaybackService extends MediaBrowserService {
     }
 
     /** Car mode (Android Auto connected) on and off, for the car profile. */
+    /** Settings → Audio & Playback → "Floating remote" (needs "Display over other apps"). */
+    private FloatingRemote remote;
+
+    /** "Pop up over the lock screen": the screen going off while playing brings Snowbeat up over the lock screen
+     *  (starting a screen from the background needs "Display over other apps"). */
+    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            if (state != PlaybackState.STATE_PLAYING || MainActivity.inFront || !"1".equals(Native.setting("lock_popup"))
+                    || !android.provider.Settings.canDrawOverlays(PlaybackService.this)) return;
+            try {
+                startActivity(new Intent(PlaybackService.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException e) {
+                Log.w(TAG, "lock-screen pop-up: " + e.getMessage());
+            }
+        }
+    };
+
     private final BroadcastReceiver carMode = new BroadcastReceiver() {
         @Override
         public void onReceive(android.content.Context c, Intent i) {
@@ -163,9 +181,13 @@ public class PlaybackService extends MediaBrowserService {
         }
     };
 
+    /** The running service, for MainActivity to refresh the floating remote when it comes and goes (main thread). */
+    static PlaybackService live;
+
     @Override
     public void onCreate() {
         super.onCreate();
+        live = this;
         String music = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getPath();
         Native.init(getFilesDir().getPath(), music);
         audio = getSystemService(AudioManager.class);
@@ -173,6 +195,7 @@ public class PlaybackService extends MediaBrowserService {
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW));
         session = new MediaSession(this, TAG);
         session.setCallback(callback);
+        remote = new FloatingRemote(this, session.getController());
         // a Bluetooth/car play button reaches us even after our process has died
         session.setMediaButtonBroadcastReceiver(new android.content.ComponentName(this, MediaButtonReceiver.class));
         session.setRatingType(Rating.RATING_THUMB_UP_DOWN); // "thumbs up" by voice, next to the custom actions
@@ -185,6 +208,7 @@ public class PlaybackService extends MediaBrowserService {
         IntentFilter car = new IntentFilter(android.app.UiModeManager.ACTION_ENTER_CAR_MODE);
         car.addAction(android.app.UiModeManager.ACTION_EXIT_CAR_MODE);
         registerReceiver(carMode, car, RECEIVER_NOT_EXPORTED);
+        registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED);
         android.app.UiModeManager ui = getSystemService(android.app.UiModeManager.class);
         if (ui != null && ui.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_CAR) Native.setCarMode(true);
         btWatchFrom = SystemClock.elapsedRealtime() + 2000;
@@ -295,6 +319,13 @@ public class PlaybackService extends MediaBrowserService {
         return out;
     }
 
+    /** The floating remote shows while a song is loaded (playing or paused), the setting is on and Snowbeat isn't in front. */
+    void updateRemote() {
+        if (MainActivity.inFront) remote.dismissed = false;
+        remote.update("1".equals(Native.setting("float_remote")) && !MainActivity.inFront && state != PlaybackState.STATE_STOPPED,
+            state == PlaybackState.STATE_PLAYING);
+    }
+
     private void apply(String[] f, Bitmap bmp, List<MediaSession.QueueItem> queue) {
         int st = Integer.parseInt(f[1]);
         long idx = Long.parseLong(f[2]);
@@ -307,6 +338,7 @@ public class PlaybackService extends MediaBrowserService {
             lastState = state;
             android.service.quicksettings.TileService.requestListeningState(this, new android.content.ComponentName(this, PlayerTile.class));
         }
+        updateRemote(); // every status update: also follows Snowbeat going to the background and back
 
         MediaMetadata.Builder mb = new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, f[5])
@@ -870,11 +902,14 @@ public class PlaybackService extends MediaBrowserService {
     @Override
     public void onDestroy() {
         alive = false;
+        if (live == this) live = null;
         if (hasFocus) audio.abandonAudioFocusRequest(focus);
         unregisterReceiver(volumeReceiver);
         unregisterReceiver(headsetPlug);
         audio.unregisterAudioDeviceCallback(btAudio);
         unregisterReceiver(carMode);
+        unregisterReceiver(screenOff);
+        remote.remove();
         getContentResolver().unregisterContentObserver(mediaChanged);
         main.removeCallbacks(rescan);
         Native.cmd(Native.STOP, 0);
