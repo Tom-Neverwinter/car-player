@@ -146,7 +146,11 @@ pub struct Status {
     pub error: String,
     start: u64,
     base_ms: u64,
+    /// The output's rate.
     pub rate: u32,
+    /// The playing file's own sample rate and channel count (0 = not known).
+    pub src_rate: u32,
+    pub src_channels: u16,
 }
 
 pub enum Cmd {
@@ -427,6 +431,8 @@ struct Track {
     dur_ms: u64,
     gain_lin: f32,
     song_speed: f32,
+    src_rate: u32,
+    src_channels: u16,
 }
 
 impl Track {
@@ -440,6 +446,8 @@ impl Track {
             dur_ms,
             gain_lin,
             song_speed: d.gain_note.speed,
+            src_rate: d.rate,
+            src_channels: d.channels,
         }
     }
 }
@@ -1803,6 +1811,7 @@ impl Run {
         let mut s = self.sh.status.lock().unwrap();
         let gain_db = if t.gain_lin > 0.0 { 20.0 * t.gain_lin.log10() } else { 0.0 };
         (s.index, s.path, s.tags, s.dur_ms, s.start, s.base_ms, s.state) = (t.index, t.path, t.tags, t.dur_ms, t.start, 0, self.state);
+        (s.src_rate, s.src_channels) = (t.src_rate, t.src_channels);
         s.queue_len = self.queue.len();
         s.queue_seq = self.queue_seq;
         s.repeat = self.repeat;

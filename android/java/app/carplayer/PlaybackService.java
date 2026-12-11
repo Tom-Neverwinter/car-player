@@ -119,21 +119,113 @@ public class PlaybackService extends MediaBrowserService {
         }
     };
 
-    /** Tells the app where the sound goes now (media follows Bluetooth, then wired/USB headphones, then the speaker). */
-    private void reportOutput() {
-        String kind = "speaker";
+    /** Tells the app where the sound goes now (media follows Bluetooth, then wired/USB headphones, then the speaker):
+     *  "kind|description", the description for the format line ("Space A40 · LDAC 96 kHz/24-bit 990 kbps"). */
+    void reportOutput() {
+        String kind = "speaker", name = "Phone speaker";
         for (android.media.AudioDeviceInfo d : audio.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
             int t = d.getType();
             if (t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
                     || t == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER) {
                 kind = "bt";
+                name = String.valueOf(d.getProductName());
                 break;
             }
-            if (t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
-                    || t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) kind = "wired";
+            if (t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+                kind = "wired";
+                name = "Headphones";
+            } else if (t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || t == android.media.AudioDeviceInfo.TYPE_USB_DEVICE) {
+                kind = "wired";
+                name = "USB " + d.getProductName();
+            }
         }
-        Native.setOutput(kind);
+        if ("bt".equals(kind)) {
+            String c = btCodec();
+            name += c.isEmpty() ? " · Bluetooth" : " · " + c;
+        }
+        Native.setOutput(kind + "|" + name);
     }
+
+    // The Bluetooth codec Android negotiated: only with the "Nearby devices" permission, and getCodecStatus isn't in
+    // the public SDK, so it's looked up by name; if Android refuses, the line just says "Bluetooth".
+    private android.bluetooth.BluetoothA2dp a2dp;
+    private boolean a2dpAsked;
+
+    private String btCodec() {
+        if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) return "";
+        if (a2dp == null) {
+            android.bluetooth.BluetoothManager bm = getSystemService(android.bluetooth.BluetoothManager.class);
+            if (!a2dpAsked && bm != null && bm.getAdapter() != null) {
+                a2dpAsked = true;
+                bm.getAdapter().getProfileProxy(this, new android.bluetooth.BluetoothProfile.ServiceListener() {
+                    @Override
+                    public void onServiceConnected(int profile, android.bluetooth.BluetoothProfile proxy) {
+                        a2dp = (android.bluetooth.BluetoothA2dp) proxy;
+                        reportOutput();
+                    }
+
+                    @Override
+                    public void onServiceDisconnected(int profile) {
+                        a2dp = null;
+                        a2dpAsked = false;
+                    }
+                }, android.bluetooth.BluetoothProfile.A2DP);
+            }
+            return "";
+        }
+        try {
+            android.bluetooth.BluetoothDevice dev = null;
+            for (android.bluetooth.BluetoothDevice d : a2dp.getConnectedDevices()) {
+                if (dev == null || a2dp.isA2dpPlaying(d)) dev = d;
+            }
+            if (dev == null) return "";
+            Object st = android.bluetooth.BluetoothA2dp.class.getMethod("getCodecStatus", android.bluetooth.BluetoothDevice.class).invoke(a2dp, dev);
+            return st == null ? "" : codecText(((android.bluetooth.BluetoothCodecStatus) st).getCodecConfig());
+        } catch (Throwable t) {
+            Log.i(TAG, "Bluetooth codec: " + t);
+            return "";
+        }
+    }
+
+    static String codecText(android.bluetooth.BluetoothCodecConfig c) {
+        if (c == null) return "";
+        String s;
+        switch (c.getCodecType()) {
+            case android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC: s = "SBC"; break;
+            case android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC: s = "AAC"; break;
+            case android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_APTX: s = "aptX"; break;
+            case android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_APTX_HD: s = "aptX HD"; break;
+            case android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC: s = "LDAC"; break;
+            case android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_LC3: s = "LC3"; break;
+            case android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_OPUS: s = "Opus"; break;
+            default: s = "Bluetooth"; // LHDC and other vendor codecs
+        }
+        int r = c.getSampleRate();
+        String rate = r == android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_44100 ? "44.1"
+            : r == android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_48000 ? "48"
+            : r == android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_88200 ? "88.2"
+            : r == android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_96000 ? "96"
+            : r == android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_176400 ? "176.4"
+            : r == android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_192000 ? "192" : "";
+        int b = c.getBitsPerSample();
+        String bits = b == android.bluetooth.BluetoothCodecConfig.BITS_PER_SAMPLE_24 ? "/24-bit"
+            : b == android.bluetooth.BluetoothCodecConfig.BITS_PER_SAMPLE_32 ? "/32-bit" : "";
+        if (!rate.isEmpty()) s += " " + rate + " kHz" + bits;
+        if (c.getCodecType() == android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC) {
+            long q = c.getCodecSpecific1(); // LDAC's quality mode
+            s += q == 1000 ? " 990 kbps" : q == 1001 ? " 660 kbps" : q == 1002 ? " 330 kbps" : " adaptive";
+        }
+        if (c.getChannelMode() == android.bluetooth.BluetoothCodecConfig.CHANNEL_MODE_MONO) s += " mono";
+        return s;
+    }
+
+    /** The headset or car switched codec (or its quality): redo the format line. */
+    private final BroadcastReceiver codecChanged = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            reportOutput();
+        }
+    };
 
     /** Car mode (Android Auto connected) on and off, for the car profile. */
     /** Settings → Audio & Playback → "Floating remote" (needs "Display over other apps"). */
@@ -209,6 +301,7 @@ public class PlaybackService extends MediaBrowserService {
         car.addAction(android.app.UiModeManager.ACTION_EXIT_CAR_MODE);
         registerReceiver(carMode, car, RECEIVER_NOT_EXPORTED);
         registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED);
+        registerReceiver(codecChanged, new IntentFilter("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED"), RECEIVER_NOT_EXPORTED);
         android.app.UiModeManager ui = getSystemService(android.app.UiModeManager.class);
         if (ui != null && ui.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_CAR) Native.setCarMode(true);
         btWatchFrom = SystemClock.elapsedRealtime() + 2000;
@@ -920,6 +1013,8 @@ public class PlaybackService extends MediaBrowserService {
         audio.unregisterAudioDeviceCallback(btAudio);
         unregisterReceiver(carMode);
         unregisterReceiver(screenOff);
+        unregisterReceiver(codecChanged);
+        if (a2dp != null) getSystemService(android.bluetooth.BluetoothManager.class).getAdapter().closeProfileProxy(android.bluetooth.BluetoothProfile.A2DP, a2dp);
         remote.remove();
         getContentResolver().unregisterContentObserver(mediaChanged);
         main.removeCallbacks(rescan);

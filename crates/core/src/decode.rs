@@ -301,6 +301,8 @@ fn aac_decoder_for(config: &(Option<Box<[u8]>>, u32, u8)) -> Result<aac_decoder:
 pub struct Decoder {
     inner: Inner,
     pub rate: u32,
+    /// The file's own channel count (it plays as stereo; more are mixed down); 0 = not known.
+    pub channels: u16,
     /// Length in frames, when the container says (gapless-trimmed for MP3 LAME, M4A `iTunSMPB`, and Ogg/CAF Opus).
     pub frames: Option<u64>,
     pub tags: Tags,
@@ -532,6 +534,7 @@ impl Decoder {
             Decoder {
                 inner: Inner::Custom(c.dec),
                 rate: c.rate,
+                channels: 0,
                 frames: c.frames,
                 tags: c.tags,
                 skip: 0,
@@ -662,7 +665,7 @@ impl Decoder {
             buf: None,
             gapless_lead,
         };
-        Ok(Decoder { inner, rate, frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default(), cue: None, cue_left: None })
+        Ok(Decoder { inner, rate, channels: cp.channels.map_or(0, |c| c.count() as u16), frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default(), cue: None, cue_left: None })
     }
 
     /// AAC through aac-decoder. The first block is decoded now: HE-AAC sounds at twice the rate the container gives.
@@ -704,6 +707,7 @@ impl Decoder {
         Ok(Decoder {
             inner: Inner::Aac(Box::new(st)),
             rate,
+            channels: ch as u16,
             frames,
             tags,
             skip: gapless_lead,
@@ -741,7 +745,7 @@ impl Decoder {
         let trim = Trim::new(head, OPUS_RATE, ch).map_err(err)?;
         let frames = probe_ogg_opus_final_granule(path).map(|gp| gp.saturating_sub(pre_skip));
         let inner = Inner::Opus(Box::new(OpusState { r, dec, trim, ch, block: vec![0.0; MAX_PACKET_SAMPLES * ch] }));
-        Ok(Decoder { inner, rate: OPUS_RATE as u32, frames, tags, skip: 0, remaining_valid: None, gain_note: GainNote::default(), cue: None, cue_left: None })
+        Ok(Decoder { inner, rate: OPUS_RATE as u32, channels: ch as u16, frames, tags, skip: 0, remaining_valid: None, gain_note: GainNote::default(), cue: None, cue_left: None })
     }
 
     fn open_caf_opus(path: &Path) -> Result<Self, String> {
@@ -764,6 +768,7 @@ impl Decoder {
         Ok(Decoder {
             inner,
             rate: OPUS_RATE as u32,
+            channels: ch as u16,
             frames,
             tags: Tags::default(),
             skip: 0,

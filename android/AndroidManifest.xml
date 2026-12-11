@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- the floating remote and the lock-screen pop-up ("Display over other apps", granted on its settings page) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- "Nearby devices": the Bluetooth codec on the format line (#234), asked only when that option is turned on -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Settings → Last.fm → "Tell scrobbler apps what's playing": the apps the broadcasts go to -->
     <queries>
         <package android:name="com.adam.aslfms" />

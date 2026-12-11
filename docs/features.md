@@ -34,6 +34,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] **Audio focus**: pause for calls and navigation, resume afterwards ✅ *(PA, BP)*
 - [x] **Pause when headphones or Bluetooth disconnect** ✅ *(PA)*
 - [x] ✅ **Gapless across a sample-rate change** (one 44.1 kHz and one 48 kHz track) *(PA "Prefer No Gap")*
+- [ ] **Format & output line** (codec, kbps, kHz, channels; where the sound goes and the Bluetooth codec) *(#234)* — 🟡 Settings → Display & Scale → "Format & output"; file and speaker lines checked on the phone, the Bluetooth codec still to see with headphones
 - [x] ✅ **Crossfade**: length, style, and a separate short crossfade for manual skips *(PA, BP)*
 - [x] ✅ **Fade on play/pause/stop** and on seek, with lengths *(PA, BP)*
 - [x] ✅ **Silence between tracks** (adjustable) *(PA)*

@@ -148,6 +148,17 @@ public class MainActivity extends NativeActivity {
     }
 
     /** The floating remote and the lock-screen pop-up need "Display over other apps": its settings page, if not yet allowed. */
+    private static final int BT_PERMISSION = 77;
+
+    /** The format line wants the Bluetooth codec, which Android only tells apps with "Nearby devices". */
+    public void requestBluetooth(String unused) {
+        runOnUiThread(() -> {
+            if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[] {android.Manifest.permission.BLUETOOTH_CONNECT}, BT_PERMISSION);
+            }
+        });
+    }
+
     public void requestOverlay(String unused) {
         runOnUiThread(() -> {
             if (android.provider.Settings.canDrawOverlays(this)) return;
@@ -625,6 +636,10 @@ public class MainActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == BT_PERMISSION) { // the format line's Bluetooth codec, not the music folder
+            if (PlaybackService.live != null) PlaybackService.live.reportOutput();
+            return;
+        }
         for (int r : results) {
             if (r == PackageManager.PERMISSION_GRANTED) {
                 Native.rescan();

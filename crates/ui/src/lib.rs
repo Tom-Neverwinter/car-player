@@ -70,6 +70,8 @@ pub struct CoreContext {
     last_rating: Mutex<Option<(String, [i64; 6])>>,
     /// The car profile is in use (car mode on and the setting enabled).
     pub car_profile_active: AtomicBool,
+    /// Where the sound goes, for the format line: device, and for Bluetooth the codec (from Android).
+    pub output_desc: Mutex<String>,
     /// Bumped when a cover changes by hand, so the UI reloads the one it shows.
     art_epoch: AtomicU64,
     /// A message for the UI's toast from another thread (e.g. the result of a delete).
@@ -201,6 +203,7 @@ impl CoreContext {
             system_night: std::sync::atomic::AtomicI8::new(-1),
             art_epoch: AtomicU64::new(0),
             car_profile_active: AtomicBool::new(false),
+            output_desc: Mutex::new(String::new()),
             last_rating: Mutex::new(None),
             notice: Mutex::new(None),
         });
@@ -481,8 +484,12 @@ impl CoreContext {
         }
     }
 
-    /// The sound moved to another output ("bt", "wired", "speaker"): re-picks the EQ if that output has a preset.
-    pub fn set_output(&self, kind: &str) {
+    /// The sound moved to another output ("bt", "wired", "speaker", then optionally "|" and a description for the
+    /// format line): re-picks the EQ if that output has a preset.
+    pub fn set_output(&self, kind_desc: &str) {
+        let (kind, desc) = kind_desc.split_once('|').unwrap_or((kind_desc, ""));
+        *self.output_desc.lock().unwrap() = desc.to_string();
+        self.bump_rev();
         *player_core::library::OUTPUT.lock().unwrap() = kind.to_string();
         let path = self.engine.status().path;
         if !path.is_empty() && !self.car_profile_active.load(Ordering::Relaxed)
@@ -4075,11 +4082,17 @@ impl PlayerApp {
                         .and_then(|e| e.to_str())
                         .map(|e| e.to_ascii_uppercase())
                         .unwrap_or_default();
-                    if !ext.is_empty() && status.rate > 0 {
-                        format!("{ext} {:.1} kHz", status.rate as f32 / 1000.0)
-                    } else {
-                        ext
+                    let mut f = ext;
+                    if let Some(kbps) = kbps(&status.path, status.dur_ms) {
+                        f += &format!(" {kbps} kbps");
                     }
+                    if status.src_rate > 0 {
+                        f += &format!(" {} kHz", khz(status.src_rate));
+                    }
+                    if let Some(c) = channels_name(status.src_channels) {
+                        f += &format!(" {c}");
+                    }
+                    f.trim().to_string()
                 } else {
                     String::new()
                 };
@@ -4126,6 +4139,19 @@ impl PlayerApp {
                             }
                         }
                     });
+                }
+                if self.show_format {
+                    // where it goes: Android's device and Bluetooth codec, our output rate, and a downmix if there is one
+                    let mut out = self.core.output_desc.lock().unwrap().clone();
+                    if status.rate > 0 && !out.contains("kHz") {
+                        out = format!("{out} {} kHz", khz(status.rate)).trim().to_string();
+                    }
+                    if status.src_channels > 2 {
+                        out += " · mixed to stereo";
+                    }
+                    if !out.is_empty() {
+                        ui.vertical_centered(|ui| ui.label(RichText::new(format!("→ {out}")).size(12.0).color(p.text_muted)));
+                    }
                 }
 
                 ui.add_space(16.0);
@@ -5546,8 +5572,12 @@ impl PlayerApp {
                         self.save_setting("show_genre", if g { "1" } else { "0" });
                     }
                     let mut f = self.show_format;
-                    if ui.checkbox(&mut f, "File format & sample rate").changed() {
+                    if ui.checkbox(&mut f, "Format & output (codec, kbps, kHz, channels; Bluetooth codec)").changed() {
                         self.show_format = f;
+                        if f {
+                            // Android only tells apps the Bluetooth codec with the "Nearby devices" permission
+                            self.core.platform_call("requestBluetooth", String::new());
+                        }
                         self.save_setting("show_format", if f { "1" } else { "0" });
                     }
                 });
@@ -8109,5 +8139,54 @@ mod slider_guard_tests {
             vec![press(at(190.0, y + 3.0), false)],
         ];
         assert!(drive(&slide) > 8.0, "a slide along it moves it");
+    }
+}
+
+/// "44.1" / "48" / "96"
+fn khz(rate: u32) -> String {
+    let k = rate as f32 / 1000.0;
+    if k.fract() == 0.0 { format!("{k:.0}") } else { format!("{k:.1}") }
+}
+
+/// The file's average bitrate from its size and length (tags and art included, so a little high for small files).
+fn kbps(path: &str, dur_ms: u64) -> Option<u64> {
+    if dur_ms < 1000 || path.contains("://") {
+        return None;
+    }
+    // once per song: the line redraws every frame and a file lookup on Android's shared storage is slow
+    thread_local!(static LAST: std::cell::RefCell<(String, Option<u64>)> = Default::default());
+    LAST.with_borrow_mut(|(p, size)| {
+        if p != path {
+            *p = path.to_string();
+            *size = std::fs::metadata(path).ok().map(|m| m.len());
+        }
+        size.map(|b| b * 8 / dur_ms)
+    })
+}
+
+/// 1 mono, 2 stereo, 6 "5.1", 8 "7.1", others "N ch"; 0 = not known.
+fn channels_name(n: u16) -> Option<String> {
+    Some(match n {
+        0 => return None,
+        1 => "mono".into(),
+        2 => "stereo".into(),
+        3 => "3.0".into(),
+        6 => "5.1".into(),
+        8 => "7.1".into(),
+        n => format!("{n} ch"),
+    })
+}
+
+#[cfg(test)]
+mod format_line_tests {
+    use super::*;
+
+    #[test]
+    fn names_rates_and_channels() {
+        assert_eq!(khz(44_100), "44.1");
+        assert_eq!(khz(48_000), "48");
+        assert_eq!(channels_name(6).as_deref(), Some("5.1"));
+        assert_eq!(channels_name(0), None);
+        assert_eq!(kbps("nope.mp3", 500), None);
     }
 }
