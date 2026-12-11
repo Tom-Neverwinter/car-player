@@ -98,12 +98,145 @@ impl Lyrics {
     }
 }
 
-/// The lyrics as written (LRC or plain): `song.lrc` beside the song, else its tags.
+/// The lyrics as written (LRC or plain): `song.lrc` or `song.ttml` beside the song, else synced ID3 lyrics
+/// (SYLT), else its tags. TTML and SYLT come back as LRC.
 pub fn raw_text(song: &Path) -> Option<String> {
     std::fs::read(song.with_extension("lrc"))
         .ok()
         .map(|b| String::from_utf8(b.clone()).unwrap_or_else(|_| b.iter().map(|&c| c as char).collect()))
+        .or_else(|| ttml_to_lrc(&std::fs::read_to_string(song.with_extension("ttml")).ok()?))
+        .or_else(|| sylt(song))
         .or_else(|| crate::decode::embedded_lyrics(song))
+}
+
+/// Sync editor: the first line that has text and no `[…]` tag yet gets `[mm:ss.xxx]` at `ms`. None: all are stamped.
+pub fn stamp_next_line(text: &str, ms: u64) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let next = lines.iter().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('['))?;
+    lines[next] = format!("[{}]{}", lrc_stamp(ms), lines[next].trim_start());
+    Some(lines.join("\n"))
+}
+
+/// Sync editor: takes the time stamp off the last stamped line (to redo it). None: no line has one.
+pub fn unstamp_last_line(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let stamped = |l: &str| l.strip_prefix('[').and_then(|r| r.split_once(']')).is_some_and(|(t, _)| parse_stamp(t).is_some());
+    let last = lines.iter().rposition(|l| stamped(l))?;
+    lines[last] = lines[last].split_once(']').map(|(_, rest)| rest.to_string()).unwrap_or_default();
+    Some(lines.join("\n"))
+}
+
+fn lrc_stamp(ms: u64) -> String {
+    format!("{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
+/// TTML lyrics (`<p begin="…">`, with `<span begin="…">` for words) as LRC.
+fn ttml_to_lrc(xml: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let begin = |n: roxmltree::Node| n.attribute("begin").and_then(ttml_time);
+    let mut out = String::new();
+    for p in doc.descendants().filter(|n| n.has_tag_name("p")) {
+        let Some(at) = begin(p) else { continue };
+        out += &format!("[{}]", lrc_stamp(at));
+        for c in p.children() {
+            let text: String = c.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect();
+            match begin(c).filter(|_| c.has_tag_name("span")) {
+                Some(w) => out += &format!("<{}>{}", lrc_stamp(w), text),
+                None => out += &text.replace(['\n', '\r'], " "),
+            }
+        }
+        out.push('\n');
+    }
+    Some(out).filter(|o| !o.is_empty())
+}
+
+/// TTML clock times: `hh:mm:ss.fff`, `mm:ss.fff`, `ss.fff`, or offsets `12.5s` / `1500ms`.
+fn ttml_time(t: &str) -> Option<u64> {
+    let t = t.trim();
+    if let Some(ms) = t.strip_suffix("ms") {
+        return ms.parse::<f64>().ok().map(|v| v as u64);
+    }
+    if let Some(s) = t.strip_suffix('s') {
+        return s.parse::<f64>().ok().map(|v| (v * 1000.0).round() as u64);
+    }
+    let mut secs = 0.0;
+    for part in t.split(':') {
+        secs = secs * 60.0 + part.parse::<f64>().ok()?;
+    }
+    Some((secs * 1000.0).round() as u64)
+}
+
+/// An ID3v2.3/2.4 `SYLT` frame (millisecond stamps) as LRC. Entries that start with a line break begin a
+/// line and the rest are its words; with no line breaks at all, every entry is a line.
+// shortcut: no unsynchronised or compressed tags, and no MPEG-frame stamps; add them if real files need them
+fn sylt(song: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(song).ok()?;
+    let mut head = [0u8; 10];
+    f.read_exact(&mut head).ok()?;
+    if &head[..3] != b"ID3" || !(3..=4).contains(&head[3]) || head[5] & 0x80 != 0 {
+        return None;
+    }
+    let len = crate::codecs::synchsafe_u32(&head[6..10]) as usize;
+    let mut tag = vec![0u8; len];
+    f.read_exact(&mut tag).ok()?;
+    let mut pos = 0;
+    while pos + 10 <= tag.len() && tag[pos] != 0 {
+        let raw = tag[pos + 4..pos + 8].try_into().unwrap();
+        let size = if head[3] == 4 { crate::codecs::synchsafe_u32(&tag[pos + 4..pos + 8]) as usize } else { u32::from_be_bytes(raw) as usize };
+        let body = tag.get(pos + 10..pos + 10 + size)?;
+        if &tag[pos..pos + 4] == b"SYLT" && body.len() > 6 && body[4] == 2 {
+            return sylt_to_lrc(body);
+        }
+        pos += 10 + size;
+    }
+    None
+}
+
+/// The body of a SYLT frame: encoding, language, stamp format, content type, descriptor, then (text, u32 ms)...
+fn sylt_to_lrc(body: &[u8]) -> Option<String> {
+    let enc = body[0];
+    let wide = enc == 1 || enc == 2;
+    // one string up to its terminator, and the bytes after it
+    let take = |b: &[u8]| -> (String, usize) {
+        let end = if wide { (0..b.len() / 2).map(|i| i * 2).find(|&i| b[i] == 0 && b[i + 1] == 0) } else { b.iter().position(|&c| c == 0) };
+        let end = end.unwrap_or(b.len());
+        let s = &b[..end];
+        let text = match enc {
+            0 => s.iter().map(|&c| c as char).collect(),
+            3 => String::from_utf8_lossy(s).into_owned(),
+            _ => {
+                let be = enc == 2 || s.starts_with(&[0xFE, 0xFF]);
+                let units: Vec<u16> = s.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+                String::from_utf16_lossy(&units).trim_start_matches('\u{feff}').to_string()
+            }
+        };
+        (text, (end + if wide { 2 } else { 1 }).min(b.len()))
+    };
+    let mut rest = &body[6..];
+    rest = &rest[take(rest).1..]; // the descriptor
+    let mut entries = Vec::new();
+    while !rest.is_empty() {
+        let (text, n) = take(rest);
+        let Some(ms) = rest.get(n..n + 4) else { break };
+        entries.push((text, u32::from_be_bytes(ms.try_into().unwrap()) as u64));
+        rest = &rest[n + 4..];
+    }
+    let stamp = lrc_stamp;
+    let breaks = entries.iter().any(|(t, _)| t.contains(['\n', '\r']));
+    let mut out = String::new();
+    for (i, (text, ms)) in entries.iter().enumerate() {
+        let word = text.trim_start_matches(['\n', '\r']);
+        if !breaks {
+            out += &format!("[{}]{}\n", stamp(*ms), word.trim());
+        } else {
+            if i == 0 || word.len() != text.len() {
+                out += &format!("\n[{}]", stamp(*ms));
+            }
+            out += &format!("<{}>{}", stamp(*ms), word);
+        }
+    }
+    Some(out).filter(|o| !o.trim().is_empty())
 }
 
 /// Removes `<mm:ss.xx>` word stamps from a line: the plain text, and each stamped word's (start, end byte in text).
@@ -179,6 +312,87 @@ mod tests {
         assert_eq!(l.sung_len(0, 11_200), Some("Hello bright ".len()));
         assert_eq!(l.sung_len(0, 20_000), Some("Hello bright world".len()));
         assert_eq!(Lyrics::parse("[00:01.00]plain <b>").sung_len(0, 5000), None);
+    }
+
+    /// An ID3v2.4 tag holding one SYLT frame, as a song file starts.
+    fn tag_with_sylt(enc: u8, entries: &[(&str, u32)]) -> Vec<u8> {
+        let s = |t: &str| -> Vec<u8> {
+            if enc == 1 {
+                let mut v = vec![0xFF, 0xFE];
+                v.extend(t.encode_utf16().flat_map(u16::to_le_bytes));
+                v.extend([0, 0]);
+                v
+            } else {
+                let mut v = t.as_bytes().to_vec();
+                v.push(0);
+                v
+            }
+        };
+        let mut body = vec![enc, b'e', b'n', b'g', 2, 1];
+        body.extend(s(""));
+        for (t, ms) in entries {
+            body.extend(s(t));
+            body.extend(ms.to_be_bytes());
+        }
+        let ss = |n: usize| [(n >> 21) as u8 & 0x7f, (n >> 14) as u8 & 0x7f, (n >> 7) as u8 & 0x7f, n as u8 & 0x7f];
+        let mut frame = b"SYLT".to_vec();
+        frame.extend(ss(body.len()));
+        frame.extend([0, 0]);
+        frame.extend(body);
+        let mut tag = b"ID3\x04\x00\x00".to_vec();
+        tag.extend(ss(frame.len()));
+        tag.extend(frame);
+        tag.extend([0xFF, 0xFB, 0x90, 0x00]); // where the audio would start
+        tag
+    }
+
+    #[test]
+    fn sylt_lines_and_words_become_synced_lyrics() {
+        let dir = std::env::temp_dir().join(format!("sylt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // one entry per line, UTF-8
+        let p = dir.join("lines.mp3");
+        std::fs::write(&p, tag_with_sylt(3, &[("First line", 1000), ("Second", 4500)])).unwrap();
+        let l = Lyrics::load(&p).unwrap();
+        let got: Vec<_> = l.lines.iter().map(|x| (x.at_ms.unwrap(), x.text.as_str())).collect();
+        assert_eq!(got, [(1000, "First line"), (4500, "Second")]);
+        // one entry per word, line breaks starting lines, UTF-16
+        let p = dir.join("words.mp3");
+        std::fs::write(&p, tag_with_sylt(1, &[("Hello ", 1000), ("world", 1500), ("\nNext ", 3000), ("one", 3400)])).unwrap();
+        let l = Lyrics::load(&p).unwrap();
+        assert_eq!(l.lines.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["Hello world", "Next one"]);
+        assert_eq!(l.lines[1].at_ms, Some(3000));
+        assert_eq!(l.sung_len(0, 1200), Some("Hello ".len()));
+        assert_eq!(l.sung_len(1, 3500), Some("Next one".len()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ttml_lines_and_word_spans_become_synced_lyrics() {
+        let xml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+            <p begin="00:01.000" end="00:03.000">Plain line</p>
+            <p begin="0:00:04.5"><span begin="4.5s">Hello</span> <span begin="00:05.250">world</span></p>
+            <p>no time</p>
+        </div></body></tt>"#;
+        let l = Lyrics::parse(&ttml_to_lrc(xml).unwrap());
+        let got: Vec<_> = l.lines.iter().map(|x| (x.at_ms.unwrap(), x.text.as_str())).collect();
+        assert_eq!(got, [(1000, "Plain line"), (4500, "Hello world")]);
+        assert_eq!(l.sung_len(1, 4600), Some("Hello ".len()));
+        assert_eq!(l.sung_len(1, 6000), Some("Hello world".len()));
+        assert_eq!(ttml_time("1500ms"), Some(1500));
+        assert_eq!(ttml_time("01:02:03.5"), Some(3_723_500));
+    }
+
+    #[test]
+    fn sync_editor_stamps_lines_in_order_and_takes_the_last_back() {
+        let t = "[ti:Song]\nFirst\n\nSecond";
+        let t = stamp_next_line(t, 1_250).unwrap();
+        let t = stamp_next_line(&t, 65_000).unwrap();
+        assert_eq!(t, "[ti:Song]\n[00:01.250]First\n\n[01:05.000]Second");
+        assert_eq!(stamp_next_line(&t, 70_000), None);
+        let t = unstamp_last_line(&t).unwrap();
+        assert_eq!(t, "[ti:Song]\n[00:01.250]First\n\nSecond");
+        assert_eq!(unstamp_last_line("[ti:Song]\nplain"), None);
     }
 
     #[test]

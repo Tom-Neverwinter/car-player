@@ -10,6 +10,7 @@ xmrsplayer = "=0.15.0"
 xmrs = "=0.15.2"
 ape-decoder = "=0.3.2"
 aac-decoder = "=0.0.3"
+roxmltree = "=0.21.2"
 wavicle = { version = "=0.2.0", default-features = false, features = ["decode"] }
 base64 = "=0.22.1"
 # already in the tree through symphonia-metadata: old ID3 tags in local code pages

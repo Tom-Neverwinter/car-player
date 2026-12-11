@@ -2713,6 +2713,28 @@ impl PlayerApp {
             let name = Path::new(&path).file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             ui.label(RichText::new(format!("Lyrics: {name}")).size(16.0).strong());
             ui.label(RichText::new("One line each. Add [mm:ss.xx] before a line to sync it.").size(12.0));
+            // sync while the song plays: each tap stamps the next line with where the song is
+            let st = self.core.engine.status();
+            if st.path == path {
+                ui.horizontal_wrapped(|ui| {
+                    let playing = st.state == State::Playing;
+                    if ui.button(if playing { "⏸ Pause" } else { "▶ Play" }).clicked() {
+                        self.core.engine.send(if playing { Cmd::Pause } else { Cmd::Play });
+                    }
+                    ui.label(fmt_ms(st.pos_ms));
+                    if ui.button("Stamp next line").on_hover_text("Tap as each line starts").clicked()
+                        && let Some(t) = player_core::lyrics::stamp_next_line(&text, st.pos_ms)
+                    {
+                        text = t;
+                    }
+                    if ui.button("Undo stamp").clicked()
+                        && let Some(t) = player_core::lyrics::unstamp_last_line(&text)
+                    {
+                        text = t;
+                    }
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
             ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(ui, |ui| {
                 ui.add(TextEdit::multiline(&mut text).desired_rows(12).desired_width(f32::INFINITY));
             });
