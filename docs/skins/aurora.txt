@@ -1,0 +1,13 @@
+# Snowbeat skin pack: Settings → Display & Scale → Skin → Load skin file…
+# One colour per line as #RRGGBB (or #RGB, #RRGGBBAA). Leave a line out to keep the theme's colour.
+name = Aurora
+bg_base = #07131a
+bg_panel = #0c1d26
+bg_card = #112833
+bg_elevated = #163542
+hairline = #1f4552
+text_primary = #e6fbf4
+text_secondary = #a8d8cc
+text_muted = #6f9c95
+primary = #7af2c8
+ice = #b28dff

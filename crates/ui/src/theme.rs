@@ -68,6 +68,44 @@ impl UiStyle {
     }
 }
 
+/// A skin pack: a text file of `key = #RRGGBB` lines (`#` starts a comment, `name = …` names it) over the
+/// palette's colours. Keys it leaves out keep the theme's colour.
+pub fn parse_skin(text: &str) -> (String, Vec<(String, Color32)>) {
+    let mut name = String::new();
+    let mut colours = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(['=', ':']) else { continue };
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().trim_matches(['"', '\'', ',', ';']).trim());
+        if k == "name" {
+            name = v.to_string();
+        } else if SKIN_KEYS.contains(&k.as_str())
+            && let Some(c) = hex_colour(v)
+        {
+            colours.push((k, c));
+        }
+    }
+    (name, colours)
+}
+
+pub const SKIN_KEYS: [&str; 10] =
+    ["bg_base", "bg_panel", "bg_card", "bg_elevated", "hairline", "text_primary", "text_secondary", "text_muted", "primary", "ice"];
+
+/// `#RGB`, `#RRGGBB` or `#RRGGBBAA`.
+fn hex_colour(v: &str) -> Option<Color32> {
+    let h = v.strip_prefix('#')?;
+    let n = |s: &str| u8::from_str_radix(s, 16).ok();
+    match h.len() {
+        3 => Some(Color32::from_rgb(n(&h[0..1])? * 17, n(&h[1..2])? * 17, n(&h[2..3])? * 17)),
+        6 => Some(Color32::from_rgb(n(&h[0..2])?, n(&h[2..4])?, n(&h[4..6])?)),
+        8 => Some(Color32::from_rgba_unmultiplied(n(&h[0..2])?, n(&h[2..4])?, n(&h[4..6])?, n(&h[6..8])?)),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub bg_base: Color32,
@@ -82,6 +120,47 @@ pub struct Palette {
     pub primary: Color32,
     /// Subtle crystalline secondary tint (pale glacier blue in Crystal).
     pub ice: Color32,
+}
+
+impl Palette {
+    /// This palette with a skin's colours over it.
+    pub fn with_skin(mut self, skin: &[(String, Color32)]) -> Palette {
+        for (k, c) in skin {
+            let slot = match k.as_str() {
+                "bg_base" => &mut self.bg_base,
+                "bg_panel" => &mut self.bg_panel,
+                "bg_card" => &mut self.bg_card,
+                "bg_elevated" => &mut self.bg_elevated,
+                "hairline" => &mut self.hairline,
+                "text_primary" => &mut self.text_primary,
+                "text_secondary" => &mut self.text_secondary,
+                "text_muted" => &mut self.text_muted,
+                "primary" => &mut self.primary,
+                "ice" => &mut self.ice,
+                _ => continue,
+            };
+            *slot = *c;
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod skin_tests {
+    use super::*;
+
+    #[test]
+    fn skin_files_override_only_what_they_name() {
+        let (name, skin) = parse_skin("# Aurora skin\nname = Aurora\nbg_base = #102030\nPrimary: \"#fff\"\nice = #00ff0080\nbogus = #123456\ntext_muted = red\n");
+        assert_eq!(name, "Aurora");
+        assert_eq!(skin.len(), 3);
+        let base = AppTheme::default().palette();
+        let p = base.with_skin(&skin);
+        assert_eq!(p.bg_base, Color32::from_rgb(0x10, 0x20, 0x30));
+        assert_eq!(p.primary, Color32::WHITE);
+        assert_eq!(p.ice, Color32::from_rgba_unmultiplied(0, 255, 0, 0x80));
+        assert_eq!(p.text_muted, base.text_muted, "a colour it can't read keeps the theme's");
+    }
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -142,7 +221,7 @@ impl AppTheme {
 
     /// The theme's colors with the user's accent (setting `accent`) in place of its own.
     pub fn palette(self) -> Palette {
-        let mut p = self.base_palette();
+        let mut p = self.base_palette().with_skin(&SKIN.read().unwrap().1);
         let a = ACCENT.load(std::sync::atomic::Ordering::Relaxed);
         if a != 0 {
             let [r, g, b, _] = a.to_be_bytes();
@@ -275,6 +354,19 @@ impl AppTheme {
             },
         }
     }
+}
+
+/// The loaded skin pack (name, colours) over every theme; the accent still wins. Changes bump [`SKIN_REV`].
+pub static SKIN: std::sync::RwLock<(String, Vec<(String, Color32)>)> = std::sync::RwLock::new((String::new(), Vec::new()));
+pub static SKIN_REV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Loads a skin file's text ("" for none); the number of colours it set.
+pub fn set_skin(text: &str) -> usize {
+    let s = parse_skin(text);
+    let n = s.1.len();
+    *SKIN.write().unwrap() = s;
+    SKIN_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    n
 }
 
 /// The user's accent as 0xRRGGBBFF, or 0 for the theme's own.

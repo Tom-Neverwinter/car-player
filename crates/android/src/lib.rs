@@ -340,8 +340,10 @@ mod jni_glue {
         text: JString<'a>,
     ) {
         env.with_env(|env| -> Result<(), Error> {
-            if kind.try_to_string(env)? == "peq" {
-                core().load_parametric(&name.try_to_string(env)?, &text.try_to_string(env)?);
+            match kind.try_to_string(env)?.as_str() {
+                "peq" => core().load_parametric(&name.try_to_string(env)?, &text.try_to_string(env)?),
+                "skin" => core().load_skin(&name.try_to_string(env)?, &text.try_to_string(env)?),
+                _ => {}
             }
             Ok(())
         })

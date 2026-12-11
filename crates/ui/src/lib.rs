@@ -511,6 +511,21 @@ impl CoreContext {
     }
 
     /// An AutoEQ / Equalizer APO `ParametricEQ.txt` as headphone correction (saved for next time).
+    /// A skin pack picked by the user: its colours over the theme, kept for next time.
+    pub fn load_skin(&self, file_name: &str, text: &str) {
+        let n = theme::set_skin(text);
+        if n == 0 {
+            theme::set_skin("");
+            return self.notify(format!("{file_name} has no skin colours (lines like  primary = #a0d8ff)"));
+        }
+        if let Ok(lib) = self.open_lib() {
+            let _ = lib.set_setting("skin", text);
+        }
+        let name = theme::SKIN.read().unwrap().0.clone();
+        self.notify(format!("Skin {}: {n} colours", if name.is_empty() { file_name } else { &name }));
+        self.repaint();
+    }
+
     pub fn load_parametric(&self, file_name: &str, text: &str) {
         let name = file_name.trim_end_matches(".txt").trim_end_matches("ParametricEQ").trim_end_matches([' ', '-', '_']);
         let name = if name.is_empty() { "Headphone correction" } else { name };
@@ -1581,6 +1596,7 @@ impl PlayerApp {
         let cfg = core.initial_settings.lock().unwrap().clone();
         player_core::decode::FOLDER_ART_FIRST.store(cfg.get("art_folder_first").is_some_and(|v| v == "1"), Ordering::Relaxed);
         theme::ACCENT.store(cfg.get("accent").and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0), Ordering::Relaxed);
+        theme::set_skin(cfg.get("skin").map_or("", String::as_str));
         let theme = cfg.get("theme").map(|s| AppTheme::parse(s)).unwrap_or_default();
         let ui_style = cfg.get("ui_style").map(|s| UiStyle::parse(s)).unwrap_or_default();
         let default_scale = if cfg!(target_os = "android") { 1.25 } else { 1.05 };
@@ -1787,7 +1803,8 @@ impl PlayerApp {
                 _ => self.theme,
             };
         }
-        let want = (self.shown_theme, self.ui_style, scale_key ^ theme::ACCENT.load(Ordering::Relaxed)); // re-applies on an accent change too
+        // re-applies on an accent or skin change too
+        let want = (self.shown_theme, self.ui_style, scale_key ^ theme::ACCENT.load(Ordering::Relaxed) ^ theme::SKIN_REV.load(Ordering::Relaxed).rotate_left(16));
         if self.applied_theme != Some(want) {
             theme::apply_theme(ctx, self.shown_theme, self.ui_style, self.ui_scale);
             self.applied_theme = Some(want);
@@ -5424,6 +5441,28 @@ impl PlayerApp {
                             theme::ACCENT.store(v, Ordering::Relaxed);
                             self.save_setting("accent", &format!("{v:08x}"));
                         }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Skin:").size(13.0).color(p.text_secondary));
+                    let (name, n) = { let s = theme::SKIN.read().unwrap(); (s.0.clone(), s.1.len()) };
+                    ui.label(if n == 0 { "None".to_string() } else if name.is_empty() { format!("{n} colours") } else { name });
+                    if ui
+                        .small_button("Load skin file…")
+                        .on_hover_text("A text file of  key = #RRGGBB  lines: bg_base, bg_panel, bg_card, bg_elevated, hairline, text_primary, text_secondary, text_muted, primary, ice (and name = …)")
+                        .clicked()
+                        && !self.core.platform_call("pickText", "skin".into())
+                    {
+                        // desktop: the file next to the music
+                        let f = self.core.music_dir.lock().unwrap().join("skin.txt");
+                        match std::fs::read_to_string(&f) {
+                            Ok(t) => self.core.load_skin("skin.txt", &t),
+                            Err(e) => self.show_toast(format!("Put it at {} ({e})", f.display()), None),
+                        }
+                    }
+                    if n > 0 && ui.small_button("Off").clicked() {
+                        theme::set_skin("");
+                        self.save_setting("skin", "");
                     }
                 });
                 let mut tint = self.album_tint;

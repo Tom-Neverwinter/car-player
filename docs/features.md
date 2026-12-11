@@ -191,7 +191,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Blurred album-art background** *(PA, BP)*
 - [x] ✅ **Custom font** and font sizes *(BP)*
 - [x] ✅ **Animations and page transitions** *(BP)*
-- [ ] **Third-party skin packs** *(PA)*
+- [x] ✅ **Third-party skin packs** *(PA)*: Settings → Display & Scale → Skin → Load skin file (key = #RRGGBB lines; example in docs/skins/aurora.txt)
 
 ## 12. Visualizer
 - [x] **Milkdrop visualizer (projectM)** 📋 *(PA, Plan)*
