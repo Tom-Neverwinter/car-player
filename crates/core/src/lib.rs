@@ -2,6 +2,7 @@
 
 pub mod adts;
 pub mod apewv;
+pub mod ha;
 pub mod kodi;
 pub mod sonic;
 pub mod chapters;

@@ -258,8 +258,12 @@ impl CoreContext {
                 continue;
             }
             let new_track = st.path != path;
+            let state_changed = st.state != state;
             (path, state, saved_at) = (st.path.clone(), st.state, Instant::now());
             let Ok(lib) = self.open_lib() else { continue };
+            if new_track || state_changed {
+                self.ha_sync(&lib, &st, new_track);
+            }
             if new_track && !self.car_profile_active.load(Ordering::Relaxed) {
                 self.apply_eq_for(&lib, &st.path);
             }
@@ -897,6 +901,42 @@ impl CoreContext {
         Some((st.path, stats))
     }
 
+    /// Home Assistant, if set up: updates `media_player.snowbeat`, and on a new song follows the holiday switch.
+    fn ha_sync(&self, lib: &Library, st: &Status, new_track: bool) {
+        let get = |k: &str| lib.get_setting(k).unwrap_or_default();
+        let (url, token, holiday) = (get("ha_url"), get("ha_token"), get("ha_holiday"));
+        if url.trim().is_empty() || token.trim().is_empty() {
+            return;
+        }
+        let state = match st.state {
+            State::Playing => "playing",
+            State::Paused => "paused",
+            _ => "idle",
+        };
+        let (t, db) = (st.tags.clone(), self.db_path.clone());
+        let (pos_ms, dur_ms) = (st.pos_ms, st.dur_ms);
+        let _ = std::thread::Builder::new().name("ha".into()).spawn(move || {
+            let ha = player_core::ha::Ha::new(&url, &token);
+            let p = player_core::ha::Playing { state, title: &t.title, artist: &t.artist, album: &t.album, pos_ms, dur_ms };
+            let mut status = ha.push(&p).err().unwrap_or_else(|| "Connected".into());
+            if new_track && !holiday.trim().is_empty() {
+                match ha.is_on(&holiday) {
+                    Ok(Some(on)) => {
+                        let mode = if on { SeasonMode::AllowAll } else { SeasonMode::HideHoliday };
+                        if let Ok(lib) = Library::open(&db) {
+                            let _ = lib.set_season_mode(mode);
+                        }
+                    }
+                    Ok(None) => status = format!("Home Assistant has no {holiday}"),
+                    Err(e) => status = e,
+                }
+            }
+            if let Ok(lib) = Library::open(&db) {
+                let _ = lib.set_setting("ha_status", &status);
+            }
+        });
+    }
+
     /// Kodi as set up in Settings, if it is.
     pub fn kodi(&self) -> Option<player_core::kodi::Kodi> {
         let lib = self.open_lib().ok()?;
@@ -1423,6 +1463,8 @@ pub struct PlayerApp {
     radio_new: (String, String),
     /// Kodi's address, user and password as typed (loaded from settings when first shown).
     kodi_form: Option<[String; 3]>,
+    /// Home Assistant's address, token and holiday switch as typed.
+    ha_form: Option<[String; 3]>,
     /// Multi-select: the songs picked (paths) and the list they were picked in.
     selected: Vec<String>,
     selected_node: String,
@@ -1622,6 +1664,7 @@ impl PlayerApp {
             selected_node: String::new(),
             radio_new: Default::default(),
             kodi_form: None,
+            ha_form: None,
             album_grid: ["album_grid", "folder_grid"].map(|k| cfg.get(k).is_some_and(|s| s == "1")),
             grid_size: cfg.get("grid_size").and_then(|s| s.parse().ok()).unwrap_or(150.0),
             thumbs: Default::default(),
@@ -6024,6 +6067,10 @@ impl PlayerApp {
             });
 
             settings_section(ui, &p, card_cr, "Shuffle & Seasonal Rules", |ui| {
+                // Home Assistant's holiday switch can change it behind the UI's back
+                if let Some(m) = self.ensure_lib().map(|l| l.season_mode()) {
+                    self.season_mode = m;
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Holiday Tracks:").size(13.0).color(p.text_secondary));
                     for (m, lbl) in [
@@ -6311,6 +6358,38 @@ impl PlayerApp {
                 }
             });
 
+            settings_section(ui, &p, card_cr, "Home Assistant", |ui| {
+                ui.label(
+                    RichText::new("Shows Snowbeat in Home Assistant as media_player.snowbeat (for automations), and can follow an on/off helper for holiday music. Needs a long-lived access token (your HA profile → Security). Kept in the app's private storage.")
+                        .size(12.5)
+                        .color(p.text_secondary),
+                );
+                let keys = ["ha_url", "ha_token", "ha_holiday"];
+                if self.ha_form.is_none() {
+                    self.ha_form = Some(keys.map(|k| self.ensure_lib().and_then(|l| l.get_setting(k)).unwrap_or_default()));
+                }
+                let mut save = false;
+                if let Some(form) = self.ha_form.as_mut() {
+                    for (i, (lbl, hint)) in [("Address", "http://homeassistant.local:8123"), ("Token", ""), ("Holiday switch", "input_boolean.holiday_music")]
+                        .iter()
+                        .enumerate()
+                    {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(*lbl).size(12.5));
+                            save |= ui.add(TextEdit::singleline(&mut form[i]).hint_text(*hint).password(i == 1).desired_width(220.0)).lost_focus();
+                        });
+                    }
+                }
+                if save && let Some(form) = self.ha_form.clone() {
+                    for (k, v) in keys.iter().zip(form) {
+                        self.save_setting(k, v.trim());
+                    }
+                }
+                ui.label(RichText::new("Holiday switch on: holiday songs all year; off: none. Checked at each new song.").size(12.0).color(p.text_muted));
+                if let Some(s) = self.ensure_lib().and_then(|l| l.get_setting("ha_status")).filter(|s| !s.is_empty()) {
+                    ui.label(RichText::new(format!("Last update: {s}")).size(12.0).color(p.text_muted));
+                }
+            });
             settings_section(ui, &p, card_cr, "Kodi", |ui| {
                 ui.label(
                     RichText::new("In Kodi: Settings → Services → Control → Allow remote control via HTTP. Kodi plays its own copy of each song, found by title and artist. The password is kept in the app's private storage.")

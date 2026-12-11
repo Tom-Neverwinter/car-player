@@ -2511,3 +2511,49 @@ fn kodi_continues_a_song_remotes_and_rates() {
     assert!(body(5).contains(r#""method":"Player.GoTo""#) && body(5).contains(r#""to":"next""#), "{}", body(5));
     assert!(body(6).contains(r#""userrating":10"#));
 }
+
+#[test]
+fn home_assistant_gets_the_entity_and_gives_the_holiday_switch() {
+    use player_core::ha::{Ha, Playing};
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_string();
+                if let Some(h) = text.find("\r\n\r\n") {
+                    let len = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if req.len() >= h + 4 + len || n == 0 {
+                        break;
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&req).to_string();
+            let (code, reply) = if text.starts_with("POST /api/states/media_player.snowbeat") {
+                ("201 Created", r#"{"entity_id":"media_player.snowbeat","state":"playing"}"#)
+            } else if text.starts_with("GET /api/states/input_boolean.holiday_music") {
+                ("200 OK", r#"{"entity_id":"input_boolean.holiday_music","state": "on","attributes":{}}"#)
+            } else {
+                ("404 Not Found", r#"{"message":"Entity not found."}"#)
+            };
+            log.lock().unwrap().push(text);
+            let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+        }
+    });
+    let ha = Ha::new(&format!("127.0.0.1:{port}/"), "tok");
+    ha.push(&Playing { state: "playing", title: "Snow \"Day\"", artist: "Band", album: "Winter", pos_ms: 61_000, dur_ms: 200_000 }).unwrap();
+    assert_eq!(ha.is_on("input_boolean.holiday_music").unwrap(), Some(true));
+    assert_eq!(ha.is_on("input_boolean.nope").unwrap(), None);
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].to_ascii_lowercase().contains("authorization: bearer tok"), "{}", seen[0]);
+    let body = seen[0].split("\r\n\r\n").nth(1).unwrap();
+    assert!(body.contains(r#""state":"playing""#) && body.contains(r#""media_title":"Snow \"Day\"""#) && body.contains(r#""media_position":61,"media_duration":200"#), "{body}");
+}
