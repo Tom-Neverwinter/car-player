@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- "Set as ringtone": the user grants it on the system's Modify system settings page -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Settings → About & updates: installing a release downloaded from GitHub (the system asks first) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:label="Snowbeat"
         android:icon="@mipmap/ic_launcher"

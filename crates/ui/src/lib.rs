@@ -1520,6 +1520,8 @@ pub struct PlayerApp {
     lyrics_editor: Option<(String, String)>,
     /// An LRCLIB lookup for the lyrics editor: the song, then its answer once it's back.
     lrclib: Arc<Mutex<Option<(String, Option<Result<Option<String>, String>>)>>>,
+    /// Settings → About & updates: the GitHub release check and download.
+    update: Arc<Mutex<UpdateJob>>,
     /// The long-press menu: the song's path and the list it was pressed in.
     press_menu: Option<(String, String)>,
     /// Last.fm login form: API key, secret, user name, password (the password is never saved).
@@ -1723,6 +1725,7 @@ impl PlayerApp {
             lyrics_offset_ms: cfg.get("lyrics_offset_ms").and_then(|v| v.parse().ok()).unwrap_or(0),
             lyrics_editor: None,
             lrclib: Default::default(),
+            update: Default::default(),
             press_menu: None,
             lastfm_form: [cfg.get("lastfm_key").cloned().unwrap_or_default(), cfg.get("lastfm_secret").cloned().unwrap_or_default(), cfg.get("lastfm_user").cloned().unwrap_or_default(), String::new()],
             tag_editor: None,
@@ -5280,6 +5283,97 @@ impl PlayerApp {
     // =========================================================================
     // TAB 5: SETTINGS & THEMES
     // =========================================================================
+    /// Version, and updating from the project's GitHub releases (only when asked).
+    fn draw_updates(&mut self, ui: &mut Ui) {
+        const PAGE: &str = "https://github.com/Tom-Neverwinter/snowbeat/releases";
+        let android = cfg!(target_os = "android");
+        let suffix = if android { "-arm64.apk" } else { "-windows-x64.exe" };
+        ui.label(format!("Snowbeat {VERSION}"));
+        let job = self.update.lock().unwrap().clone();
+        let ctx = ui.ctx().clone();
+        let start = |me: &Self, download: Option<player_core::update::Release>| {
+            *me.update.lock().unwrap() = if download.is_some() { UpdateJob::Downloading(0, 0) } else { UpdateJob::Checking };
+            let (state, core, ctx) = (me.update.clone(), me.core.clone(), ctx.clone());
+            std::thread::Builder::new()
+                .name("update".into())
+                .spawn(move || {
+                    let set = |j: UpdateJob| {
+                        *state.lock().unwrap() = j;
+                        ctx.request_repaint();
+                    };
+                    match download {
+                        None => set(match player_core::update::latest(player_core::update::RELEASES, suffix) {
+                            Ok(Some(r)) if player_core::update::is_newer(&r.version, VERSION) => UpdateJob::Found(r),
+                            Ok(_) => UpdateJob::UpToDate,
+                            Err(e) => UpdateJob::Failed(e),
+                        }),
+                        Some(r) => {
+                            let dest = core.db_path.with_file_name("update.apk");
+                            let mut last = std::time::Instant::now();
+                            let res = player_core::update::download(&r, &dest, |d, t| {
+                                if last.elapsed().as_millis() > 200 {
+                                    last = std::time::Instant::now();
+                                    set(UpdateJob::Downloading(d, t));
+                                }
+                            });
+                            set(match res {
+                                Ok(()) if core.platform_call("installUpdate", dest.to_string_lossy().into_owned()) => UpdateJob::Installing,
+                                Ok(()) => UpdateJob::Failed("installing isn't available here".into()),
+                                Err(e) => UpdateJob::Failed(e),
+                            });
+                        }
+                    }
+                })
+                .ok();
+        };
+        match job {
+            UpdateJob::Idle => {
+                if ui.button("Check for updates").on_hover_text("Asks GitHub for the newest Snowbeat release").clicked() {
+                    start(self, None);
+                }
+            }
+            UpdateJob::Checking => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label("Checking GitHub…");
+                });
+            }
+            UpdateJob::UpToDate => {
+                ui.label("You have the newest version.");
+                if ui.button("Check again").clicked() {
+                    start(self, None);
+                }
+            }
+            UpdateJob::Found(r) => {
+                ui.label(format!("Snowbeat {} is out ({:.1} MB).", r.version, r.size as f64 / 1e6));
+                ui.horizontal_wrapped(|ui| {
+                    if android && ui.button("Download and install").on_hover_text("Android asks you to confirm before it installs").clicked() {
+                        start(self, Some(r.clone()));
+                    }
+                    if ui.button("Release notes").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{PAGE}/tag/v{}", r.version)));
+                    }
+                });
+            }
+            UpdateJob::Downloading(d, t) => {
+                let frac = if t > 0 { d as f32 / t as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(frac).text(format!("Downloading… {:.1} MB", d as f64 / 1e6)));
+            }
+            UpdateJob::Installing => {
+                ui.label("Downloaded and checked. Android will ask you to confirm the update; Snowbeat restarts after it.");
+                if ui.button("Done").clicked() {
+                    *self.update.lock().unwrap() = UpdateJob::Idle;
+                }
+            }
+            UpdateJob::Failed(e) => {
+                ui.label(format!("Update failed: {e}"));
+                if ui.button("Try again").clicked() {
+                    start(self, None);
+                }
+            }
+        }
+    }
+
     fn draw_settings(&mut self, ui: &mut Ui, status: &Status) {
         let p = self.pal();
         let ice = self.active_ice();
@@ -6912,6 +7006,9 @@ impl PlayerApp {
                     }
                 });
             });
+            settings_fold(ui, &p, card_cr, "About & updates", |ui| {
+                self.draw_updates(ui);
+            });
             if open_converter {
                 self.open_converter_screen();
             }
@@ -7550,6 +7647,23 @@ fn settings_section(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, bo
 
 /// A Settings section as a card that opens when its heading is tapped, one at a time, so Settings reads as a short
 /// list of sections (#225).
+/// The app's version (versionName in android/AndroidManifest.xml, read by build.rs).
+pub const VERSION: &str = env!("SNOWBEAT_VERSION");
+
+/// Where the update check is.
+#[derive(Clone, Default)]
+enum UpdateJob {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Found(player_core::update::Release),
+    Downloading(u64, u64),
+    /// Downloaded and checked; handed to Android's installer.
+    Installing,
+    Failed(String),
+}
+
 fn settings_fold(ui: &mut Ui, pal: &Palette, rounding: f32, heading: &str, body: impl FnOnce(&mut Ui)) {
     let open_id = egui::Id::unique("settings_open");
     let open = ui.data(|d| d.get_temp::<String>(open_id)).as_deref() == Some(heading);

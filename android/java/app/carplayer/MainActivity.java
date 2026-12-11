@@ -83,6 +83,63 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    /** An update the user still has to allow Snowbeat to install (Settings → Install unknown apps); retried on return. */
+    private String pendingUpdate;
+
+    /** Installs a downloaded, checksum-checked release APK through the system installer, which asks the user first
+     *  and only accepts an APK signed with the same key as this app. */
+    public void installUpdate(String path) {
+        runOnUiThread(() -> {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                pendingUpdate = path;
+                Native.notice("Allow Snowbeat to install updates, then come back");
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                return;
+            }
+            pendingUpdate = null;
+            android.content.pm.PackageInstaller pi = getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.SessionParams params =
+                    new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(getPackageName());
+            File apk = new File(path);
+            try {
+                int id = pi.createSession(params);
+                try (android.content.pm.PackageInstaller.Session session = pi.openSession(id)) {
+                    try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
+                        byte[] buf = new byte[1 << 16];
+                        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                        session.fsync(out);
+                    }
+                    // the installer's answer comes back as a broadcast to this app only (not a second activity: #229)
+                    String action = getPackageName() + ".UPDATE_STATUS";
+                    registerReceiver(new android.content.BroadcastReceiver() {
+                        @Override
+                        public void onReceive(android.content.Context c, Intent i) {
+                            int status = i.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
+                            if (status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                                Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+                                if (confirm != null) startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                                return;
+                            }
+                            try { unregisterReceiver(this); } catch (IllegalArgumentException ignored) { }
+                            if (status != android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+                                String why = i.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE);
+                                Native.notice(status == android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED
+                                        ? "Update cancelled" : "Update failed" + (why == null ? "" : ": " + why));
+                            }
+                        }
+                    }, new android.content.IntentFilter(action), RECEIVER_NOT_EXPORTED);
+                    android.app.PendingIntent done = android.app.PendingIntent.getBroadcast(this, id,
+                            new Intent(action).setPackage(getPackageName()),
+                            android.app.PendingIntent.FLAG_MUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+                    session.commit(done.getIntentSender());
+                }
+            } catch (Exception e) {
+                Native.notice("Update failed: " + e.getMessage());
+            }
+        });
+    }
+
     /** "kind\npath": kind is ringtone, notification or alarm. */
     public void setSound(String arg) {
         String[] a = arg.split("\n", 2);
@@ -529,6 +586,7 @@ public class MainActivity extends NativeActivity {
         super.onResume();
         activeInstance = new WeakReference<>(this);
         applyNavMode(Native.isAutoHideNav());
+        if (pendingUpdate != null && getPackageManager().canRequestPackageInstalls()) installUpdate(pendingUpdate);
         // "Show over the lock screen": waking the phone shows Snowbeat instead of the lock screen (unlocking stays the system's)
         setShowWhenLocked("1".equals(Native.setting("lock_player")));
         String rot = Native.setting("rotation");

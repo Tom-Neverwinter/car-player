@@ -21,6 +21,7 @@ pub mod net;
 pub mod playlist;
 pub mod tagwrite;
 pub mod tracker;
+pub mod update;
 pub mod voice;
 pub mod wiki;
 
