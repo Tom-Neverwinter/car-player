@@ -518,10 +518,18 @@ public class MainActivity extends NativeActivity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        setShowWhenLocked("1".equals(Native.setting("lock_player"))); // the screen going off pauses first
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         activeInstance = new WeakReference<>(this);
         applyNavMode(Native.isAutoHideNav());
+        // "Show over the lock screen": waking the phone shows Snowbeat instead of the lock screen (unlocking stays the system's)
+        setShowWhenLocked("1".equals(Native.setting("lock_player")));
         String rot = Native.setting("rotation");
         setRotation(rot == null ? "" : rot);
         reportNight(getResources().getConfiguration());

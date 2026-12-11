@@ -179,7 +179,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Choose the notification buttons** (up to 6) *(PA)*
 - [x] ✅ **Colorized notification** from the album art *(PA)*
 - [x] ✅ **Remove the notification when paused** for a while, or keep it *(PA, BP)*
-- [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)*
+- [ ] **Own lock-screen player** (instead of Android's) *(PA, BP)* — 🟡 setting: Snowbeat shows over the lock screen if it was open; popping up from the background needs the overlay permission (not added)
 - [x] ✅ **Home-screen widgets** (4×1, 4×2, 2×2) *(PA, BP)*
 - [x] ✅ **Quick Settings tile** *(New)*
 - [x] ✅ **App shortcuts** (long-press the icon: shuffle, Car Keepers) *(BP "Create Shortcut")*
