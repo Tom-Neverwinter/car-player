@@ -274,7 +274,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 
 ## 18. Needs your approval (outside services or beyond "local files")
 - [ ] **ListenBrainz scrobbling** *(Research)*
-- [ ] **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)*
+- [ ] **AcoustID fingerprinting and MusicBrainz auto-tagging** *(Research)* 🟡 MusicBrainz lookup from Edit tags is in (by title, artist and length; no key). Fingerprinting (AcoustID) not yet: needs a free AcoustID application key
 - [x] ✅ **LRCLIB synced-lyrics download** *(Research)*: synced first, plain if that is all there is; only when you ask
 - [ ] **Wear OS companion** (controls and a tile) *(Research)*
 - [ ] **OpenSubsonic / Navidrome / Jellyfin client** *(Research)*
