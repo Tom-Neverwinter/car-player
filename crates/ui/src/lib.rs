@@ -1090,6 +1090,14 @@ impl CoreContext {
     }
 }
 
+/// Album covers wanted by the grid, and the ones the cover thread has made.
+#[derive(Default)]
+struct ThumbQueue {
+    want: Vec<String>,
+    done: Vec<(String, Option<egui::ColorImage>)>,
+    running: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Playing,
@@ -1287,6 +1295,13 @@ pub struct PlayerApp {
     pl_confirm_delete: Option<String>,
     /// Files waiting for "Delete?" (platforms without their own confirmation).
     confirm_delete: Option<Vec<String>>,
+    /// Albums [0] and Folders [1] as a grid of covers instead of a list; the covers loaded so far (None = loading or none) and
+    /// the queue the cover thread works through.
+    album_grid: [bool; 2],
+    /// Grid tiles' target width in points: 110 small, 150 medium, 210 large.
+    grid_size: f32,
+    thumbs: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    thumb_q: Arc<Mutex<ThumbQueue>>,
     /// Internet radio: the "name, URL" being typed.
     radio_new: (String, String),
     /// Multi-select: the songs picked (paths) and the list they were picked in.
@@ -1481,6 +1496,10 @@ impl PlayerApp {
             selected: Vec::new(),
             selected_node: String::new(),
             radio_new: Default::default(),
+            album_grid: ["album_grid", "folder_grid"].map(|k| cfg.get(k).is_some_and(|s| s == "1")),
+            grid_size: cfg.get("grid_size").and_then(|s| s.parse().ok()).unwrap_or(150.0),
+            thumbs: Default::default(),
+            thumb_q: Default::default(),
             cur_stats_path: String::new(),
             cur_stats_rev: 0,
             cur_stats: TrackStats::default(),
@@ -2310,6 +2329,103 @@ impl PlayerApp {
                 });
             }
         });
+    }
+
+    /// The Albums or Folders page as a grid of covers; covers load in the background as they scroll into view.
+    fn draw_album_grid(&mut self, ui: &mut Ui) {
+        let p = self.pal();
+        // take finished covers
+        let done = std::mem::take(&mut self.thumb_q.lock().unwrap().done);
+        for (id, img) in done {
+            let tex = img.map(|i| ui.ctx().load_texture(format!("thumb:{id}"), i, TextureOptions::LINEAR));
+            self.thumbs.insert(id, tex);
+        }
+        if self.thumbs.len() > 400 {
+            self.thumbs.clear(); // shortcut: drops every cover past 400 (the visible ones reload); an LRU if that flickers
+        }
+        let gap = 10.0;
+        let w = ui.available_width();
+        let cols = ((w / self.grid_size).floor() as usize).max(2);
+        let tile = ((w - gap * (cols as f32 - 1.0)) / cols as f32 - 1.0).max(40.0);
+        let row_h = tile + 44.0;
+        let fam = self.font_family();
+        let mut want = Vec::new();
+        let mut open = None;
+        ScrollArea::vertical().id_salt("album_grid").auto_shrink([false, false]).show_rows(
+            ui,
+            row_h,
+            self.cached_items.len().div_ceil(cols),
+            |ui, range| {
+                ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
+                for r in range {
+                    ui.horizontal(|ui| {
+                        for item in self.cached_items.iter().skip(r * cols).take(cols) {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile, row_h), Sense::click());
+                            let art = Rect::from_min_size(rect.min, Vec2::splat(tile));
+                            let rp = ui.painter();
+                            match self.thumbs.get(&item.id) {
+                                Some(Some(tex)) => {
+                                    rp.image(tex.id(), art, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                }
+                                got => {
+                                    if got.is_none() {
+                                        want.push(item.id.clone());
+                                    }
+                                    rp.rect_filled(art, self.corner(8.0), p.bg_card);
+                                    paint_icon(rp, Rect::from_center_size(art.center(), Vec2::splat(tile * 0.3)), Icon::Album, p.text_muted);
+                                }
+                            }
+                            if resp.hovered() {
+                                rp.rect_stroke(art, self.corner(8.0), Stroke::new(1.5, p.ice), egui::StrokeKind::Inside);
+                            }
+                            let chars = (tile / 7.5) as usize;
+                            rp.text(art.left_bottom() + Vec2::new(0.0, 6.0), egui::Align2::LEFT_TOP, truncate_str(&item.title, chars), FontId::new(13.5, fam.clone()), p.text_primary);
+                            rp.text(art.left_bottom() + Vec2::new(0.0, 24.0), egui::Align2::LEFT_TOP, truncate_str(&item.subtitle, chars + 2), FontId::new(11.5, fam.clone()), p.text_muted);
+                            if resp.clicked() {
+                                open = Some((item.id.clone(), item.title.clone()));
+                            }
+                        }
+                    });
+                }
+            },
+        );
+        for id in want {
+            self.thumbs.insert(id.clone(), None);
+            let mut q = self.thumb_q.lock().unwrap();
+            q.want.push(id);
+            if !q.running {
+                q.running = true;
+                let (core, queue, ctx) = (Arc::clone(&self.core), Arc::clone(&self.thumb_q), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let lib = core.open_lib().ok();
+                    loop {
+                        // newest first: the ones just scrolled to
+                        let Some(id) = ({
+                            let mut q = queue.lock().unwrap();
+                            let id = q.want.pop();
+                            q.running = id.is_some();
+                            id
+                        }) else {
+                            break;
+                        };
+                        let img = lib
+                            .as_ref()
+                            .and_then(|l| l.cover_sample(&id))
+                            .and_then(|s| decode::art(Path::new(&s)))
+                            .and_then(|b| image::load_from_memory(&b).ok())
+                            .map(|i| {
+                                let t = i.thumbnail(192, 192).to_rgba8();
+                                egui::ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw())
+                            });
+                        queue.lock().unwrap().done.push((id, img));
+                        ctx.request_repaint();
+                    }
+                });
+            }
+        }
+        if let Some(x) = open {
+            self.nav_stack.push(x);
+        }
     }
 
     /// The bar over a list while songs are picked: play, queue, add to a playlist or delete them all at once.
@@ -3876,6 +3992,29 @@ impl PlayerApp {
         let show_thumb = !show_az_rail && total_rows >= 40;
         let rail_w = if show_az_rail || show_thumb { 24.0 } else { 0.0 };
 
+        if matches!(self.page, LibPage::Albums | LibPage::Folders) && self.nav_stack.is_empty() && !self.search_open {
+            let gi = usize::from(self.page == LibPage::Folders);
+            ui.horizontal(|ui| {
+                for (grid, label) in [(false, "List"), (true, "Grid")] {
+                    if ui.selectable_label(self.album_grid[gi] == grid, RichText::new(label).size(12.0)).clicked() && self.album_grid[gi] != grid {
+                        self.album_grid[gi] = grid;
+                        self.save_setting(["album_grid", "folder_grid"][gi], if grid { "1" } else { "0" });
+                    }
+                }
+                if self.album_grid[gi] {
+                    ui.add_space(12.0);
+                    for (size, label) in [(110.0, "S"), (150.0, "M"), (210.0, "L")] {
+                        if ui.selectable_label(self.grid_size == size, RichText::new(label).size(12.0)).on_hover_text("Cover size").clicked() {
+                            self.grid_size = size;
+                            self.save_setting("grid_size", &format!("{size}"));
+                        }
+                    }
+                }
+            });
+            if self.album_grid[gi] {
+                return self.draw_album_grid(ui);
+            }
+        }
         if self.selected_node != cur_node {
             self.selected.clear();
         }

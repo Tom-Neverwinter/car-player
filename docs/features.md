@@ -121,7 +121,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Top rated** *(PA, BP)*
 - [x] ✅ **Favorites** *(BP)*
 - [x] ✅ **Sort options**: A–Z, date added, duration, year, path, most played, rating *(BP)*
-- [ ] **Grid or list views** per category, with grid sizes *(PA, BP)* · UI
+- [x] ✅ **Grid or list views** per category, with grid sizes *(PA, BP)* · UI. Albums and Folders (the pages with covers)
 - [x] ✅ **Track numbers and disc numbers** shown *(PA, BP)*
 - [x] ✅ **Instant mix** (similar tracks to the current one) *(BP)*
 

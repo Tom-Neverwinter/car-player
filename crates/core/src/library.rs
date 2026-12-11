@@ -685,6 +685,24 @@ impl Library {
         Ok(changed)
     }
 
+    /// One song of an album, folder or folder-tree list item, for its cover.
+    pub fn cover_sample(&self, id: &str) -> Option<String> {
+        let (kind, rest) = id.split_once(SEP)?;
+        let one = |sql: &str, args: &[&str]| self.db.query_row(sql, rusqlite::params_from_iter(args), |r| r.get::<_, Option<String>>(0)).ok().flatten();
+        match kind {
+            "album" => {
+                let (who, album) = rest.split_once(SEP)?;
+                one(&format!("SELECT MIN(t.path) FROM tracks t WHERE t.album = ?1 AND {WHO} = ?2"), &[album, who])
+            }
+            "folder" => one("SELECT MIN(path) FROM tracks WHERE folder = ?1", &[rest]),
+            "dir" => one(
+                "SELECT MIN(path) FROM tracks WHERE folder = ?1 OR substr(folder, 1, length(?1) + 1) IN (?1 || '/', ?1 || '\\')",
+                &[rest],
+            ),
+            _ => None,
+        }
+    }
+
     /// An artist's Last.fm bio, if fetched ("" = Last.fm has none).
     pub fn artist_bio(&self, artist: &str) -> Option<String> {
         self.db.query_row("SELECT bio FROM lastfm_bio WHERE artist = ?1", [artist], |r| r.get(0)).ok()

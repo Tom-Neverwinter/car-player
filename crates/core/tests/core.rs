@@ -2143,3 +2143,33 @@ fn internet_radio_plays_from_a_url() {
     assert!(samples + 48_000 * 2 / 10 >= file, "played {samples} of about {file} samples");
     assert!(player_core::decode::waveform(Path::new(&url), 10).is_none());
 }
+
+#[test]
+fn grid_covers_come_from_a_song_of_the_album_or_folder() {
+    use player_core::decode::Tags;
+    use player_core::encode::{EncodeFormat, encode_pcm};
+    use player_core::library::{Library, SEP};
+    let root = std::env::temp_dir().join(format!("player-gridcov-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pcm: Vec<f32> = (0..4_000).flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; 2]).collect();
+    let pj = |rel: &str| rel.split('/').fold(root.clone(), |p, c| p.join(c));
+    let song = |rel: &str, album: &str| {
+        let p = pj(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        encode_pcm(&pcm, 8_000, &Tags { title: rel.into(), artist: "Band".into(), album: album.into(), ..Tags::default() }, &p, EncodeFormat::Flac).unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    let a = song("m/a/1.flac", "One");
+    let ab = song("m/ab/1.flac", "Two");
+    let deep = song("m/c/d/1.flac", "Three");
+    let mut lib = Library::open(&root.join("lib.sqlite")).unwrap();
+    lib.update(&root.join("m")).unwrap();
+    let dir = |rel: &str| pj(rel).to_string_lossy().into_owned();
+    assert_eq!(lib.cover_sample(&format!("album{SEP}Band{SEP}Two")), Some(ab.clone()));
+    assert_eq!(lib.cover_sample(&format!("folder{SEP}{}", dir("m/a"))), Some(a.clone()));
+    assert_eq!(lib.cover_sample(&format!("dir{SEP}{}", dir("m/a"))), Some(a), "not m/ab, which only shares the prefix");
+    assert_eq!(lib.cover_sample(&format!("dir{SEP}{}", dir("m/c"))), Some(deep), "a song further down the tree");
+    assert_eq!(lib.cover_sample("shuffle_albums"), None);
+    drop(lib);
+    std::fs::remove_dir_all(&root).ok();
+}
