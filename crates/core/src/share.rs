@@ -842,7 +842,7 @@ mod tests {
     }
 
     fn setup(write: bool, password: &str) -> (PathBuf, Share) {
-        let root = std::env::temp_dir().join(format!("snowbeat-share-{}-{write}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("snowbeat-share-{write}")); // reused (and cleared) every run
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("Album One")).unwrap();
         fs::write(root.join("Album One/01 Song.mp3"), b"0123456789").unwrap();

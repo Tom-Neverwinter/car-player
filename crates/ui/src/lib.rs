@@ -100,6 +100,8 @@ impl CoreContext {
     pub fn new(data_dir: PathBuf, default_music_dir: PathBuf, lastfm_dir: Option<PathBuf>) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&data_dir);
         let db_path = data_dir.join("library.sqlite");
+        // an update downloaded last time has been installed by now (or abandoned): don't keep 20 MB around
+        let _ = std::fs::remove_file(db_path.with_file_name("update.apk"));
         // a restore staged last run replaces the library before anything opens it
         let pending = data_dir.join("restore-pending.sqlite");
         if pending.exists() && Library::check_backup(&pending).is_ok() {
