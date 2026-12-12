@@ -241,6 +241,9 @@ struct Shared {
     mono: AtomicBool,
     /// Ask Android for the offloaded output (battery saver): the DSP holds seconds of audio and the CPU sleeps.
     offload: AtomicBool,
+    /// The sample format a bit-perfect USB output wants (Android `AudioFormat` encodings): 0 = our float, 2 =
+    /// 16-bit, 22 = 32-bit integer. The mixer is bypassed only when the stream matches the DAC's mode exactly.
+    out_fmt: std::sync::atomic::AtomicI32,
     /// "Surround output": songs with more than two channels play through all of them where the output has them.
     surround: AtomicBool,
     /// The output's channel count: 2, or 6/8 while a surround song plays.
@@ -259,6 +262,7 @@ impl Default for Shared {
             played: AtomicU64::new(0),
             offload: AtomicBool::new(false),
             surround: AtomicBool::new(false),
+            out_fmt: std::sync::atomic::AtomicI32::new(0),
             out_ch: std::sync::atomic::AtomicUsize::new(2),
             unheard: AtomicU64::new(0),
             lost: AtomicBool::new(false),
@@ -339,8 +343,10 @@ impl Engine {
         self.sh.surround.store(on, Relaxed);
     }
 
-    /// Opens the output again (the platform changed how it mixes, e.g. bit-perfect USB was set for this rate).
-    pub fn reopen_output(&self) {
+    /// Opens the output again in this sample format (an Android `AudioFormat` encoding, 0 = float): bit-perfect USB
+    /// was set (or cleared) for the playing rate.
+    pub fn reopen_output(&self, format: i32) {
+        self.sh.out_fmt.store(format, Relaxed);
         self.sh.lost.store(true, Relaxed);
     }
 
@@ -2109,17 +2115,42 @@ fn open_out(sh: &Arc<Shared>, rate: u32, _ch: usize) -> Result<Out, String> {
     use ndk::audio::*;
     let try_open = |perf: AudioPerformanceMode, start: bool| -> Result<AudioStream, String> {
         let (s, l) = (sh.clone(), sh.clone());
+        let fmt = sh.out_fmt.load(Relaxed);
+        // integer formats: our float, rounded (exact for 16-bit sources at unity gain); the scratch is the callback's
+        let mut scratch: Vec<f32> = Vec::new();
         let st = AudioStreamBuilder::new()
             .map_err(|e| e.to_string())?
             .direction(AudioDirection::Output)
             .channel_count(2)
-            .format(AudioFormat::PCM_Float)
+            .format(match fmt {
+                2 => AudioFormat::PCM_I16,
+                22 => AudioFormat::__Unknown(4), // AAUDIO_FORMAT_PCM_I32 (API 31), not named in ndk 0.9
+                _ => AudioFormat::PCM_Float,
+            })
             .sample_rate(rate as i32)
             .performance_mode(perf)
             .usage(AudioUsage::Media)
             .content_type(AudioContentType::Music)
             .data_callback(Box::new(move |_, data, frames| {
-                fill(&s, unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames.max(0) as usize * 2) });
+                let n = frames.max(0) as usize * 2;
+                match fmt {
+                    2 | 22 => {
+                        scratch.resize(n, 0.0);
+                        fill(&s, &mut scratch);
+                        if fmt == 2 {
+                            let o = unsafe { std::slice::from_raw_parts_mut(data.cast::<i16>(), n) };
+                            for (o, x) in o.iter_mut().zip(&scratch) {
+                                *o = (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+                            }
+                        } else {
+                            let o = unsafe { std::slice::from_raw_parts_mut(data.cast::<i32>(), n) };
+                            for (o, x) in o.iter_mut().zip(&scratch) {
+                                *o = (*x as f64 * 2_147_483_648.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
+                            }
+                        }
+                    }
+                    _ => fill(&s, unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), n) }),
+                }
                 AudioCallbackResult::Continue
             }))
             .error_callback(Box::new(move |_, _| l.lost.store(true, Relaxed)))
@@ -2135,7 +2166,7 @@ fn open_out(sh: &Arc<Shared>, rate: u32, _ch: usize) -> Result<Out, String> {
     sh.lost.store(false, Relaxed);
     // AAUDIO_PERFORMANCE_MODE_POWER_SAVING_OFFLOADED (Android 16): our PCM, through the DSP's own big buffer
     const OFFLOADED: i32 = 13;
-    if sh.offload.load(Relaxed) {
+    if sh.offload.load(Relaxed) && sh.out_fmt.load(Relaxed) == 0 {
         match try_open(AudioPerformanceMode::__Unknown(OFFLOADED), false) {
             Ok(s) if s.performance_mode() == AudioPerformanceMode::__Unknown(OFFLOADED) => {
                 // it offers ~24 s; 3 s still lets the CPU sleep, and keeps volume, EQ and pause quick

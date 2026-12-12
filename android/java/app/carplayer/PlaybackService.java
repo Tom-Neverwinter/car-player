@@ -126,6 +126,15 @@ public class PlaybackService extends MediaBrowserService {
     private String lastRate = "";
     private android.media.AudioDeviceInfo bpDevice;
 
+    private static int bpRank(android.media.AudioMixerAttributes m) {
+        switch (m.getFormat().getEncoding()) {
+            case android.media.AudioFormat.ENCODING_PCM_FLOAT: return 3;
+            case android.media.AudioFormat.ENCODING_PCM_32BIT: return 2;
+            case android.media.AudioFormat.ENCODING_PCM_16BIT: return 1;
+            default: return 0; // 24-bit packed and others: the engine doesn't write those
+        }
+    }
+
     private void bitPerfect(int rate) {
         if (android.os.Build.VERSION.SDK_INT < 34) return;
         android.media.AudioDeviceInfo usb = null;
@@ -141,7 +150,7 @@ public class PlaybackService extends MediaBrowserService {
                 try { audio.clearPreferredMixerAttributes(media, bpDevice); } catch (Throwable t) { Log.i(TAG, "bit-perfect off: " + t); }
                 bpDevice = null;
                 bpRate = 0;
-                Native.cmd(10, 0);
+                Native.cmd(10, 0); // back to float through the mixer
             }
             return;
         }
@@ -150,9 +159,9 @@ public class PlaybackService extends MediaBrowserService {
         bpDevice = usb;
         android.media.AudioMixerAttributes pick = null;
         for (android.media.AudioMixerAttributes m : audio.getSupportedMixerAttributes(usb)) {
-            if (m.getMixerBehavior() != android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT || m.getFormat().getSampleRate() != rate) continue;
-            // the engine plays 32-bit float; else the DAC's deepest integer format
-            if (pick == null || m.getFormat().getEncoding() == android.media.AudioFormat.ENCODING_PCM_FLOAT) pick = m;
+            if (m.getMixerBehavior() != android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT || m.getFormat().getSampleRate() != rate || bpRank(m) == 0) continue;
+            // the engine's own float, else 32-bit, else 16-bit: the engine then plays in exactly that format
+            if (pick == null || bpRank(m) > bpRank(pick)) pick = m;
         }
         if (pick == null) {
             Log.i(TAG, "bit-perfect: " + usb.getProductName() + " has no bit-perfect mode at " + rate + " Hz");
@@ -162,7 +171,8 @@ public class PlaybackService extends MediaBrowserService {
         try {
             boolean ok = audio.setPreferredMixerAttributes(media, usb, pick);
             Log.i(TAG, "bit-perfect " + rate + " Hz " + pick.getFormat() + ": " + ok);
-            if (ok) Native.cmd(10, 0);
+            // the engine reopens in the DAC's format (bit-perfect only takes a stream that matches it exactly)
+            if (ok) Native.cmd(10, pick.getFormat().getEncoding());
         } catch (Throwable t) {
             Log.i(TAG, "bit-perfect: " + t);
         }
