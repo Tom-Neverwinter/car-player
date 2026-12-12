@@ -244,6 +244,8 @@ struct Shared {
     /// The sample format a bit-perfect USB output wants (Android `AudioFormat` encodings): 0 = our float, 2 =
     /// 16-bit, 22 = 32-bit integer. The mixer is bypassed only when the stream matches the DAC's mode exactly.
     out_fmt: std::sync::atomic::AtomicI32,
+    /// Counts [`Engine::reopen_output`] calls: the platform has set the DAC up (bit-perfect crossfade waits for it).
+    fmt_gen: AtomicU64,
     /// "Surround output": songs with more than two channels play through all of them where the output has them.
     surround: AtomicBool,
     /// The output's channel count: 2, or 6/8 while a surround song plays.
@@ -263,6 +265,7 @@ impl Default for Shared {
             offload: AtomicBool::new(false),
             surround: AtomicBool::new(false),
             out_fmt: std::sync::atomic::AtomicI32::new(0),
+            fmt_gen: AtomicU64::new(0),
             out_ch: std::sync::atomic::AtomicUsize::new(2),
             unheard: AtomicU64::new(0),
             lost: AtomicBool::new(false),
@@ -348,6 +351,7 @@ impl Engine {
     pub fn reopen_output(&self, format: i32) {
         self.sh.out_fmt.store(format, Relaxed);
         self.sh.lost.store(true, Relaxed);
+        self.sh.fmt_gen.fetch_add(1, Relaxed);
     }
 
     /// Battery saver output (Android's offloaded path); takes effect by reopening the output.
@@ -1833,19 +1837,32 @@ impl Run {
         std::thread::sleep(Duration::from_millis((n / 2) as u64 * 1000 / old as u64 + 40));
         self.out = None;
         log(&format!("output at {rate} Hz under the crossfade"));
+        self.pushed = self.sh.played.load(Relaxed);
+        let was = self.sh.fmt_gen.load(Relaxed);
+        {
+            // the outgoing song's clock carries on from here, counted at the new rate; publishing the rate is what
+            // tells the platform to put the DAC in that mode
+            let pos = snapshot(&self.sh).pos_ms;
+            let mut st = self.sh.status.lock().unwrap();
+            (st.base_ms, st.start, st.rate) = (pos, self.pushed, rate);
+            st.seq += 1;
+            self.sh.cv.notify_all();
+        }
+        // Android: changing the DAC's mode reconnects any open stream (a second dip), so open only once it's set
+        #[cfg(target_os = "android")]
+        for _ in 0..60 {
+            if self.sh.fmt_gen.load(Relaxed) != was {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = was;
         match open_out(&self.sh, rate, 2) {
             Ok(o) => self.out = Some(o),
             Err(e) => {
                 self.stop(e);
                 return Vec::new();
             }
-        }
-        self.pushed = self.sh.played.load(Relaxed);
-        {
-            // the outgoing song's clock carries on from here, counted at the new rate
-            let pos = snapshot(&self.sh).pos_ms;
-            let mut st = self.sh.status.lock().unwrap();
-            (st.base_ms, st.start, st.rate) = (pos, self.pushed, rate);
         }
         let mut out = StereoResampler::new(old, rate).process(&rest);
         let up = (rate as usize / 50 * 2).min(out.len() / 2 * 2);

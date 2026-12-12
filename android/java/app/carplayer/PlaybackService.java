@@ -172,6 +172,7 @@ public class PlaybackService extends MediaBrowserService {
             boolean ok = audio.setPreferredMixerAttributes(media, usb, pick);
             Log.i(TAG, "bit-perfect " + rate + " Hz " + pick.getFormat() + ": " + ok);
             // the engine reopens in the DAC's format (bit-perfect only takes a stream that matches it exactly)
+            // the engine (re)opens in the DAC's format; under a bit-perfect crossfade it is waiting for this to open
             if (ok) Native.cmd(10, pick.getFormat().getEncoding());
         } catch (Throwable t) {
             Log.i(TAG, "bit-perfect: " + t);
