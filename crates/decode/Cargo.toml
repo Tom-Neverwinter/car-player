@@ -2,10 +2,10 @@
 name = "player-decode"
 version = "0.1.0"
 edition = "2024"
-description = "Audio file decoders (Symphonia formats, Opus, WMA, HE-AAC ADTS, APE, WavPack, DSD, RF64, ADPCM/G.711, TTA, PSF, SPC, NSF, GBS, VGM, cue sheets), loudness and output DSP; shared by Snowbeat and dsd-rst"
+description = "Audio file decoders (Symphonia formats, Opus, WMA, HE-AAC ADTS, APE, WavPack, DSD, RF64, ADPCM/G.711, TTA, PSF, SPC, NSF, GBS, VGM, AC-3, cue sheets), loudness and output DSP; shared by Snowbeat and dsd-rst"
 
 [features]
-default = ["net", "midi", "tracker", "psf", "spc", "nsf", "gbs", "vgm"]
+default = ["net", "midi", "tracker", "psf", "spc", "nsf", "gbs", "vgm", "ac3"]
 # internet radio (http/https URLs): ureq on rustls with pure-Rust crypto
 net = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto", "dep:rustls-graviola"]
 # .mid/.midi through a SoundFont synth
@@ -22,6 +22,8 @@ nsf = []
 gbs = []
 # VGM/VGZ sound-chip logs, on our own chip emulators
 vgm = ["dep:miniz_oxide"]
+# AC-3 (Dolby Digital) elementary streams, on our own A/52 decoder
+ac3 = []
 
 [dependencies]
 ape-decoder = "=0.3.2"

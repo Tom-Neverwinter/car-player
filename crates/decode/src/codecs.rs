@@ -16,6 +16,10 @@ use player_encode::tta::{TtaFilter, TtaRice};
 pub trait FormatDecoder: Send {
     fn next_stereo(&mut self) -> Option<Vec<f32>>;
     fn seek_ms(&mut self, ms: u64) -> Result<(), String>;
+    /// The source's own channel count for the format line (0 = not known); the output is stereo anyway.
+    fn channels(&self) -> u16 {
+        0
+    }
 }
 
 pub struct OpenedCustom {
@@ -117,6 +121,10 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     if head.starts_with(b"Vgm ") || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vgz")) {
         return Some(crate::vgm::open(path));
     }
+    #[cfg(feature = "ac3")]
+    if crate::ac3::is_ac3(&head) || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ac3")) {
+        return Some(crate::ac3::open(path));
+    }
     #[cfg(feature = "midi")]
     if &head[..4] == b"MThd" {
         return Some(crate::midi::open(path));
@@ -130,8 +138,13 @@ pub fn try_open_custom(path: &Path) -> Option<Result<OpenedCustom, String>> {
     if &head[..4] == b"RF64" && &head[8..12] == b"WAVE" {
         return Some(WaveExtDecoder::open_rf64(path));
     }
-    if &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" && is_non_pcm_wav(&mut f) {
-        return Some(WaveExtDecoder::open_riff(path));
+    if &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        match wav_tag(&mut f) {
+            Some(0x0006 | 0x0007 | 0x0011) => return Some(WaveExtDecoder::open_riff(path)),
+            #[cfg(feature = "ac3")]
+            Some(0x2000) => return Some(crate::ac3::open(path)),
+            _ => {}
+        }
     }
 
     // TTA1 may follow an optional ID3v2 header
@@ -502,27 +515,19 @@ impl FormatDecoder for DsdiffDecoder {
 // 2. RF64 / BWF 64-bit Wave & G.711 (A-law / u-law) / IMA-ADPCM WAV Decoder
 // =============================================================================
 
-fn is_non_pcm_wav(f: &mut File) -> bool {
-    if f.seek(SeekFrom::Start(12)).is_err() {
-        return false;
-    }
+/// The format tag in a RIFF WAVE's `fmt ` chunk.
+fn wav_tag(f: &mut File) -> Option<u16> {
+    f.seek(SeekFrom::Start(12)).ok()?;
     loop {
         let mut ch = [0u8; 8];
-        if f.read_exact(&mut ch).is_err() {
-            return false;
-        }
+        f.read_exact(&mut ch).ok()?;
         let sz = u32::from_le_bytes(ch[4..8].try_into().unwrap()) as u64;
         if &ch[..4] == b"fmt " && sz >= 16 {
             let mut fmt = [0u8; 16];
-            if f.read_exact(&mut fmt).is_err() {
-                return false;
-            }
-            let tag = u16::from_le_bytes([fmt[0], fmt[1]]);
-            return matches!(tag, 0x0006 | 0x0007 | 0x0011);
+            f.read_exact(&mut fmt).ok()?;
+            return Some(u16::from_le_bytes([fmt[0], fmt[1]]));
         }
-        if f.seek(SeekFrom::Current((sz + (sz & 1)) as i64)).is_err() {
-            return false;
-        }
+        f.seek(SeekFrom::Current((sz + (sz & 1)) as i64)).ok()?;
     }
 }
 

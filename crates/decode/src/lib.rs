@@ -4,6 +4,8 @@
 //! feature, with `default-features = false`), so a fix here reaches both. Keep it free of player state and
 //! of C code (dsd-rst builds pure Rust only).
 
+#[cfg(feature = "ac3")]
+pub mod ac3;
 pub mod adts;
 pub mod apewv;
 pub mod codecs;

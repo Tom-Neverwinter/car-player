@@ -538,9 +538,9 @@ impl Decoder {
         let mut d = if let Some(custom) = crate::codecs::try_open_custom(path) {
             let c = custom?;
             Decoder {
+                channels: c.dec.channels(),
                 inner: Inner::Custom(c.dec),
                 rate: c.rate,
-                channels: 0,
                 frames: c.frames,
                 tags: c.tags,
                 skip: 0,
