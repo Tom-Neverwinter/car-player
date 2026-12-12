@@ -157,6 +157,7 @@ impl CoreContext {
         engine.set_balance(settings.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0));
         engine.set_mono(settings.get("mono").is_some_and(|v| v == "1"));
         engine.set_offload(settings.get("offload").is_some_and(|v| v == "1"));
+        engine.set_surround(settings.get("surround").is_some_and(|v| v == "1"));
         engine.set_stereo(player_core::dsp::Stereo::parse(settings.get("stereo").map_or("", |v| v.as_str())));
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         engine.set_compress(settings.get("compress").is_some_and(|v| v == "1"));
@@ -6521,6 +6522,17 @@ impl PlayerApp {
                         .changed()
                     {
                         self.save_setting("bit_perfect", if bp { "1" } else { "0" });
+                    }
+                }
+                if !cfg!(target_os = "android") {
+                    let mut sur = self.ensure_lib().and_then(|l| l.get_setting("surround")).is_some_and(|v| v == "1");
+                    if ui
+                        .checkbox(&mut sur, "Surround output (5.1 / 7.1)")
+                        .on_hover_text("Songs with 5.1 or 7.1 channels play through every speaker when the output has them (an HDMI TV, receiver or soundbar, set to 5.1/7.1 in Windows' sound settings). Those songs skip the EQ, balance, crossfade and speed; stereo songs are unchanged. Takes effect from the next song.")
+                        .changed()
+                    {
+                        self.core.engine.set_surround(sur);
+                        self.save_setting("surround", if sur { "1" } else { "0" });
                     }
                 }
                 if ui.checkbox(&mut self.mono, "Mono (both channels in each ear)").changed() {

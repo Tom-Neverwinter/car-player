@@ -241,6 +241,10 @@ struct Shared {
     mono: AtomicBool,
     /// Ask Android for the offloaded output (battery saver): the DSP holds seconds of audio and the CPU sleeps.
     offload: AtomicBool,
+    /// "Surround output": songs with more than two channels play through all of them where the output has them.
+    surround: AtomicBool,
+    /// The output's channel count: 2, or 6/8 while a surround song plays.
+    out_ch: std::sync::atomic::AtomicUsize,
     /// Frames handed to the output that it hasn't played yet (offloaded: seconds), so the position is what's heard.
     unheard: AtomicU64,
     /// Equalizer and limiter, run on the output.
@@ -254,6 +258,8 @@ impl Default for Shared {
             buf: Mutex::new(VecDeque::new()),
             played: AtomicU64::new(0),
             offload: AtomicBool::new(false),
+            surround: AtomicBool::new(false),
+            out_ch: std::sync::atomic::AtomicUsize::new(2),
             unheard: AtomicU64::new(0),
             lost: AtomicBool::new(false),
             status: Mutex::new(Status {
@@ -326,6 +332,11 @@ impl Engine {
 
     pub fn set_mono(&self, on: bool) {
         self.sh.mono.store(on, Relaxed);
+    }
+
+    /// Surround output (5.1/7.1 to an HDMI TV or receiver); takes effect from the next song.
+    pub fn set_surround(&self, on: bool) {
+        self.sh.surround.store(on, Relaxed);
     }
 
     /// Opens the output again (the platform changed how it mixes, e.g. bit-perfect USB was set for this rate).
@@ -877,12 +888,12 @@ impl Run {
     /// About a second of audio, in samples; offloaded, a second more than the output itself holds, since it
     /// asks for all of that at once.
     fn ahead(&self) -> usize {
-        self.out.as_ref().map_or(0, |o| (o.rate as usize + o.holds as usize) * 2)
+        self.out.as_ref().map_or(0, |o| (o.rate as usize + o.holds as usize) * o.ch)
     }
 
     /// Number of stereo `f32` samples held in lookahead for cross-track crossfade (`0` when crossfade is Off).
     fn xfade_samples(&self) -> usize {
-        if self.crossfade_ms == 0 {
+        if self.crossfade_ms == 0 || self.surround_now() {
             0
         } else {
             self.out
@@ -1313,20 +1324,20 @@ impl Run {
     /// Takes up to `ms` of what is about to be heard out of the output buffer (then the crossfade lookahead) and
     /// drops the rest; the caller blends it into a new track or plays it back faded.
     fn take_tail(&mut self, ms: u32) -> Vec<f32> {
-        let Some(rate) = self.out.as_ref().map(|o| o.rate) else { return Vec::new() };
+        let Some((rate, ch)) = self.out.as_ref().map(|o| (o.rate, o.ch)) else { return Vec::new() };
         if ms == 0 || self.state != State::Playing {
             return Vec::new();
         }
-        let want = rate as usize * ms as usize / 1000 * 2;
+        let want = rate as usize * ms as usize / 1000 * ch;
         let mut tail: Vec<f32> = {
             let mut b = self.sh.buf.lock().unwrap();
-            let n = want.min(b.len()) & !1;
+            let n = want.min(b.len()) / ch * ch;
             let t = b.drain(..n).collect();
             b.clear();
             self.pushed = self.sh.played.load(Relaxed);
             t
         };
-        let more = (want - tail.len()).min(self.hold.len()) & !1;
+        let more = (want - tail.len()).min(self.hold.len()) / ch * ch;
         tail.extend(self.hold.drain(..more));
         self.hold.clear();
         tail
@@ -1334,16 +1345,15 @@ impl Run {
 
     /// Fades out the next `ms` of audio, drops what follows and waits for the fade to play: no click on pause/stop.
     fn fade_out(&mut self, ms: u32) -> bool {
-        let Some(rate) = self.out.as_ref().map(|o| o.rate) else { return false };
+        let Some((rate, ch)) = self.out.as_ref().map(|o| (o.rate, o.ch)) else { return false };
         let mut tail = self.take_tail(ms);
-        let frames = tail.len() / 2;
+        let frames = tail.len() / ch;
         if frames == 0 {
             return false;
         }
-        for (k, f) in tail.chunks_exact_mut(2).enumerate() {
+        for (k, f) in tail.chunks_exact_mut(ch).enumerate() {
             let w = 1.0 - (k as f32 + 0.5) / frames as f32;
-            f[0] *= w;
-            f[1] *= w;
+            f.iter_mut().for_each(|s| *s *= w);
         }
         self.pushed += frames as u64;
         self.sh.buf.lock().unwrap().extend(tail);
@@ -1373,14 +1383,21 @@ impl Run {
                 }
             }
         };
+        let mut d = d;
+        let want_ch = self.surround_ch(&d);
+        d.native = want_ch > 2;
+        if want_ch > 2 || self.surround_now() {
+            tail.clear(); // crossfades are stereo
+        }
         // in-app resampling keeps the stream at the rate it has (48 kHz to start); otherwise the track's own rate
-        let want = if self.own_resampler { self.out.as_ref().map_or(48_000, |o| o.rate) } else { d.rate };
+        // (surround songs always play at their own: the resampler is stereo)
+        let want = if self.own_resampler && want_ch == 2 { self.out.as_ref().map_or(48_000, |o| o.rate) } else { d.rate };
         self.resamp = (want != d.rate).then(|| StereoResampler::new(d.rate, want));
-        if self.out.as_ref().is_none_or(|o| o.rate != want) {
+        if self.out.as_ref().is_none_or(|o| o.rate != want || o.ch != want_ch) {
             tail.clear(); // a new stream at another rate: the old tail would play at the wrong speed
             self.out = None;
-            log(&format!("output at {want} Hz"));
-            match open_out(&self.sh, want) {
+            log(&format!("output at {want} Hz, {want_ch} channels"));
+            match open_out(&self.sh, want, want_ch) {
                 Ok(o) => self.out = Some(o),
                 Err(e) => return self.stop(e),
             }
@@ -1428,12 +1445,12 @@ impl Run {
 
     fn pump(&mut self) {
         if self.sh.lost.swap(false, Relaxed)
-            && let Some(rate) = self.out.as_ref().map(|o| o.rate)
+            && let Some((rate, ch)) = self.out.as_ref().map(|o| (o.rate, o.ch))
         {
             // the route changed (Android Auto, Bluetooth, headphones): a new stream on whatever is now the default
             log("output lost; reopening");
             self.out = None;
-            match open_out(&self.sh, rate) {
+            match open_out(&self.sh, rate, ch) {
                 Ok(o) => self.out = Some(o),
                 Err(e) => return self.stop(e),
             }
@@ -1452,7 +1469,7 @@ impl Run {
         }
         // an offloaded output asks for all it holds at its first call: start it once that much is decoded
         if let Some(o) = self.out.as_ref().filter(|o| o.waiting.get())
-            && (self.buffered() >= o.holds as usize * 2 || self.dec.is_none())
+            && (self.buffered() >= o.holds as usize * o.ch || self.dec.is_none())
         {
             o.waiting.set(false);
             let _ = o.play();
@@ -1477,7 +1494,7 @@ impl Run {
             match self.decode_audible() {
                 Some(pcm) => {
                     if xfade_cap == 0 {
-                        self.pushed += (pcm.len() / 2) as u64;
+                        self.pushed += (pcm.len() / self.out.as_ref().map_or(2, |o| o.ch)) as u64;
                         self.sh.buf.lock().unwrap().extend(pcm);
                     } else {
                         self.hold.extend(pcm);
@@ -1510,7 +1527,8 @@ impl Run {
                         }
                         if self.gap_ms > 0 && self.next_auto_index(self.dec_index).is_some() {
                             let n = self.out.as_ref().map_or(0, |o| o.rate as u64 * self.gap_ms as u64 / 1000);
-                            self.sh.buf.lock().unwrap().extend(std::iter::repeat_n(0.0, n as usize * 2));
+                            let ch = self.out.as_ref().map_or(2, |o| o.ch);
+                            self.sh.buf.lock().unwrap().extend(std::iter::repeat_n(0.0, n as usize * ch));
                             self.pushed += n;
                         }
                         if self.gapless {
@@ -1548,7 +1566,7 @@ impl Run {
     /// Silences over 10 s are meant (a hidden track) and play.
     /// shortcut: the position display counts the trimmed silence out, so it runs up to the trim ahead of the file.
     fn decode_audible(&mut self) -> Option<Vec<f32>> {
-        if !self.skip_silence {
+        if !self.skip_silence || self.surround_now() {
             return self.decode_next_scaled();
         }
         const QUIET: f32 = 0.001; // -60 dBFS
@@ -1584,6 +1602,11 @@ impl Run {
     fn decode_next_scaled(&mut self) -> Option<Vec<f32>> {
         let mut pcm = loop {
             let raw = self.dec.as_mut()?.next()?;
+            if let Some(o) = self.out.as_ref().filter(|o| o.ch > 2) {
+                // surround: straight through, on the output's layout (no resampler or speed: they're stereo)
+                let src = self.dec.as_ref().map_or(2, |d| d.native_channels() as usize);
+                break to_surround(&raw, src, o.ch);
+            }
             let pcm = if let Some(rs) = &mut self.resamp { rs.process(&raw) } else { raw };
             let pcm = self.speed_stages(pcm);
             // the time-stretch gathers 40 ms before it gives anything back
@@ -1592,9 +1615,10 @@ impl Run {
             }
         };
         let g = self.cur_gain;
+        let ch = self.out.as_ref().map_or(2, |o| o.ch);
         if self.fade_in_rem > 0 && self.fade_in_total > 0 {
             let total = self.fade_in_total as f32;
-            for frame in pcm.as_chunks_mut::<2>().0 {
+            for frame in pcm.chunks_exact_mut(ch) {
                 let ramp = if self.fade_in_rem > 0 {
                     let step = 1.0 - (self.fade_in_rem as f32 / total);
                     self.fade_in_rem -= 1;
@@ -1603,8 +1627,9 @@ impl Run {
                     1.0
                 };
                 let fg = g * ramp;
-                frame[0] = (frame[0] * fg).clamp(-1.0, 1.0);
-                frame[1] = (frame[1] * fg).clamp(-1.0, 1.0);
+                for s in frame {
+                    *s = (*s * fg).clamp(-1.0, 1.0);
+                }
             }
         } else if (g - 1.0).abs() > 1e-4 {
             for s in &mut pcm {
@@ -1671,6 +1696,8 @@ impl Run {
         let mut tail: Vec<f32> = self.hold.drain(..tail_len).collect();
         self.hold.clear();
 
+        // a surround song next: no blend (it's stereo); it starts on its own surround output after this one ends
+        let opened = opened.filter(|(_, d)| self.surround_ch(d) == 2);
         let Some((next_i, mut next_d)) = opened else {
             // End of queue (`Repeat::Off`): flush the final track's natural tail untouched.
             self.pushed += (tail.len() / 2) as u64;
@@ -1730,10 +1757,12 @@ impl Run {
     fn chain(&mut self) {
         let Some(i) = self.next_auto_index(self.dec_index) else { return };
         let Some(p) = self.queue.get(i) else { return };
-        if let Ok(d) = Decoder::open(p)
-            && let Some(out_rate) = self.out.as_ref().map(|o| o.rate)
-            && (out_rate == d.rate || self.own_resampler)
+        if let Ok(mut d) = Decoder::open(p)
+            && let Some((out_rate, out_ch)) = self.out.as_ref().map(|o| (o.rate, o.ch))
+            && self.surround_ch(&d) == out_ch
+            && (out_rate == d.rate || (self.own_resampler && out_ch == 2))
         {
+            d.native = out_ch > 2;
             // another rate with in-app resampling: convert it and carry on, no gap
             self.resamp = (out_rate != d.rate).then(|| StereoResampler::new(d.rate, out_rate));
             let gain = compute_gain(&d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
@@ -1745,11 +1774,31 @@ impl Run {
         }
     }
 
+    /// A surround song is playing through all its channels.
+    fn surround_now(&self) -> bool {
+        self.out.as_ref().is_some_and(|o| o.ch > 2)
+    }
+
+    /// The output channels a song plays through: 6 (5.1) or 8 (7.1) for a surround song when "Surround output" is
+    /// on and the output device has them, else 2.
+    fn surround_ch(&self, d: &Decoder) -> usize {
+        let src = d.native_channels() as usize;
+        if !self.sh.surround.load(Relaxed) || src <= 2 {
+            return 2;
+        }
+        let dev = max_out_channels();
+        match (src, dev) {
+            (7.., 8..) => 8,
+            (_, 6..) => 6,
+            _ => 2,
+        }
+    }
+
     /// A new offloaded output in place of the old, so what the old one holds (seconds of it) isn't heard.
     fn restart_out(&mut self) {
-        let Some(rate) = self.out.as_ref().map(|o| o.rate) else { return };
+        let Some((rate, ch)) = self.out.as_ref().map(|o| (o.rate, o.ch)) else { return };
         self.out = None;
-        match open_out(&self.sh, rate) {
+        match open_out(&self.sh, rate, ch) {
             Ok(o) => self.out = Some(o),
             Err(e) => self.stop(e),
         }
@@ -1764,14 +1813,16 @@ impl Run {
         // In-place fast seek when we already hold the active track's decoder (avoids reopening file or flashing 0:00).
         let can_reuse = self.dec.is_some() && self.dec_index == self.index && self.next.is_empty();
         if !can_reuse {
-            let Ok(d) = Decoder::open(&self.queue[self.index]) else {
+            let Ok(mut d) = Decoder::open(&self.queue[self.index]) else {
                 return;
             };
-            if self.out.as_ref().is_none_or(|o| o.rate != d.rate)
+            let ch = self.surround_ch(&d);
+            d.native = ch > 2;
+            if self.out.as_ref().is_none_or(|o| o.rate != d.rate || o.ch != ch)
                 && self.state != State::Stopped
             {
                 self.out = None;
-                match open_out(&self.sh, d.rate) {
+                match open_out(&self.sh, d.rate, ch) {
                     Ok(o) => self.out = Some(o),
                     Err(e) => return self.stop(e),
                 }
@@ -1905,6 +1956,8 @@ struct Out {
     rate: u32,
     /// Frames the output buffers itself: 0, or seconds when offloaded.
     holds: u32,
+    /// Its channel count: 2, or 6/8 for surround.
+    ch: usize,
     /// Opened but not started: an offloaded output waits until there's enough to give it.
     waiting: std::cell::Cell<bool>,
     #[cfg(target_os = "android")]
@@ -1939,12 +1992,19 @@ fn fill(sh: &Shared, o: &mut [f32]) {
             *x = y;
         }
         o[n..].fill(0.0);
-        sh.played.fetch_add((n / 2) as u64, Relaxed);
+        sh.played.fetch_add((n / sh.out_ch.load(Relaxed)) as u64, Relaxed);
         n
     };
-    sh.dsp.lock().unwrap().process(&mut o[..n]);
-    channel_mix(&mut o[..n], f32::from_bits(sh.balance_bits.load(Relaxed)), sh.mono.load(Relaxed));
+    let stereo = sh.out_ch.load(Relaxed) == 2;
+    // surround: EQ, balance and the spectrum bars are stereo, so only the meter
+    if stereo {
+        sh.dsp.lock().unwrap().process(&mut o[..n]);
+        channel_mix(&mut o[..n], f32::from_bits(sh.balance_bits.load(Relaxed)), sh.mono.load(Relaxed));
+    }
     sh.out_peak.fetch_max(o[..n].iter().fold(0.0f32, |m, s| m.max(s.abs())).to_bits(), Relaxed);
+    if !stereo {
+        return;
+    }
     // Lightweight multi-band envelope estimator outside the buffer lock: splits the callback slice into 12 time/frequency
     // buckets using zero-crossing + difference-filter energy so bass/mid/treble movement feels lively with zero FFT cost.
     if n >= 24 {
@@ -1989,10 +2049,62 @@ fn fill(sh: &Shared, o: &mut [f32]) {
     }
 }
 
+/// A surround song's samples (`src` channels, WAV order) on a 5.1 or 7.1 output (`dev` = 6 or 8): the layouts
+/// `downmix_to_stereo` knows placed in their slots (missing ones silent), 6.1's back centre on both backs, and 7.1
+/// folded to 5.1 (sides into backs) when the output has six.
+fn to_surround(x: &[f32], src: usize, dev: usize) -> Vec<f32> {
+    // slot (L R C LFE BL BR SL SR) of each source channel
+    let slots: &[usize] = match src {
+        3 => &[0, 1, 2],
+        4 => &[0, 1, 4, 5],
+        5 => &[0, 1, 2, 4, 5],
+        6 => &[0, 1, 2, 3, 4, 5],
+        7 => &[0, 1, 2, 3, 4, 6, 7], // the back centre goes to both backs below
+        _ => &[0, 1, 2, 3, 4, 5, 6, 7],
+    };
+    let mut out = Vec::with_capacity(x.len() / src.max(1) * dev);
+    for f in x.chunks_exact(src.max(1)) {
+        let mut s = [0f32; 8];
+        for (&v, &slot) in f.iter().zip(slots) {
+            s[slot] = v;
+        }
+        if src == 7 {
+            s[5] = s[4];
+        }
+        if dev == 6 {
+            const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            if src >= 7 {
+                (s[4], s[5]) = ((s[4] + s[6]) * H, (s[5] + s[7]) * H);
+            }
+            out.extend_from_slice(&s[..6]);
+        } else {
+            out.extend_from_slice(&s);
+        }
+    }
+    out
+}
+
+/// How many channels the output device takes (desktop: the default device's widest format; Android: 2 for now).
+#[cfg(not(target_os = "android"))]
+fn max_out_channels() -> usize {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    cpal::default_host()
+        .default_output_device()
+        .and_then(|d| d.supported_output_configs().ok())
+        .map_or(2, |c| c.map(|c| c.channels() as usize).max().unwrap_or(2))
+}
+
+#[cfg(target_os = "android")]
+fn max_out_channels() -> usize {
+    2
+}
+
 /// AAudio directly rather than through cpal, which cannot ask for power-saving mode: that mode puts the stream on
 /// the phone's deep-buffer output (90 ms buffers on the Pixel 9), so the CPU sleeps between refills.
+// shortcut: Android output stays stereo (surround_ch never asks for more there); HDMI/USB multichannel is to do
 #[cfg(target_os = "android")]
-fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
+fn open_out(sh: &Arc<Shared>, rate: u32, _ch: usize) -> Result<Out, String> {
+    sh.out_ch.store(2, Relaxed);
     sh.dsp.lock().unwrap().set_rate(rate);
     use ndk::audio::*;
     let try_open = |perf: AudioPerformanceMode, start: bool| -> Result<AudioStream, String> {
@@ -2029,7 +2141,7 @@ fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
                 // it offers ~24 s; 3 s still lets the CPU sleep, and keeps volume, EQ and pause quick
                 let holds = s.set_buffer_size_in_frames(rate as i32 * 3).unwrap_or(rate as i32 * 3).max(0) as u32;
                 log(&format!("output at {rate} Hz offloaded, holding {holds} frames"));
-                return Ok(Out { rate, holds, waiting: std::cell::Cell::new(true), s });
+                return Ok(Out { rate, ch: 2, holds, waiting: std::cell::Cell::new(true), s });
             }
             Ok(_) => log("offloaded output not granted; using power saving"),
             Err(e) => log(&format!("offloaded output failed ({e}); using power saving")),
@@ -2042,7 +2154,7 @@ fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
             try_open(AudioPerformanceMode::None, true)?
         }
     };
-    Ok(Out { rate, holds: 0, waiting: std::cell::Cell::new(false), s: st })
+    Ok(Out { rate, ch: 2, holds: 0, waiting: std::cell::Cell::new(false), s: st })
 }
 
 #[cfg(target_os = "android")]
@@ -2079,11 +2191,12 @@ impl Out {
 }
 
 #[cfg(not(target_os = "android"))]
-fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
+fn open_out(sh: &Arc<Shared>, rate: u32, ch: usize) -> Result<Out, String> {
     sh.dsp.lock().unwrap().set_rate(rate);
+    sh.out_ch.store(ch, Relaxed);
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let d = cpal::default_host().default_output_device().ok_or("no audio output device")?;
-    let cfg = cpal::StreamConfig { channels: 2, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
+    let cfg = cpal::StreamConfig { channels: ch as u16, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
     let (s, l) = (sh.clone(), sh.clone());
     let st = d
         .build_output_stream(
@@ -2099,12 +2212,45 @@ fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
         )
         .map_err(|e| e.to_string())?;
     st.play().map_err(|e| e.to_string())?;
-    Ok(Out { rate, holds: 0, waiting: std::cell::Cell::new(false), s: st })
+    Ok(Out { rate, ch, holds: 0, waiting: std::cell::Cell::new(false), s: st })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plays a 5.1 file (SURROUND_FILE) on the default output with "Surround output" on: it opens 6 channels.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    #[ignore]
+    fn surround_plays_on_six_channels() {
+        let e = Engine::new();
+        e.set_surround(true);
+        e.send(Cmd::Queue(vec![std::env::var("SURROUND_FILE").unwrap().into()], 0));
+        std::thread::sleep(Duration::from_millis(1500));
+        let (st, ch, peak) = (e.status(), e.sh.out_ch.load(Relaxed), f32::from_bits(e.sh.out_peak.load(Relaxed)));
+        println!("device max {} ch, output {ch} ch, {} ms in, state {:?}, peak {peak:.3}", max_out_channels(), st.pos_ms, st.state);
+        assert_eq!(ch, 6);
+        assert!(st.pos_ms > 900 && st.state == State::Playing && peak > 0.01); // the test file peaks at 0.02
+        e.send(Cmd::Stop);
+    }
+
+    #[test]
+    fn surround_layouts() {
+        // 5.0 (L R C Ls Rs) onto 5.1: LFE silent
+        assert_eq!(to_surround(&[1., 2., 3., 4., 5.], 5, 6), [1., 2., 3., 0., 4., 5.]);
+        // quad onto 5.1
+        assert_eq!(to_surround(&[1., 2., 3., 4.], 4, 6), [1., 2., 0., 0., 3., 4.]);
+        // 6.1's back centre on both backs of 7.1
+        assert_eq!(to_surround(&[1., 2., 3., 4., 5., 6., 7.], 7, 8), [1., 2., 3., 4., 5., 5., 6., 7.]);
+        // 7.1 folded onto 5.1: sides into backs at -3 dB
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let v = to_surround(&[1., 2., 3., 4., 1., 1., 1., 1.], 8, 6);
+        assert_eq!(&v[..4], [1., 2., 3., 4.]);
+        assert!((v[4] - 2.0 * h).abs() < 1e-6 && (v[5] - 2.0 * h).abs() < 1e-6);
+        // 5.1 stays as it is, frame by frame
+        assert_eq!(to_surround(&[1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12.], 6, 6).len(), 12);
+    }
 
     /// On the phone (adb): with the offloaded output, the position is what's heard (not seconds ahead), and seek
     /// and pause act at once.

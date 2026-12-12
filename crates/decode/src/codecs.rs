@@ -15,6 +15,14 @@ use player_encode::tta::{TtaFilter, TtaRice};
 /// Unified trait for pure-Rust custom format decoders returning interleaved stereo `f32` frames.
 pub trait FormatDecoder: Send {
     fn next_stereo(&mut self) -> Option<Vec<f32>>;
+    /// All of the stream's `channels()`, interleaved, for surround output; decoders that only give stereo say 2.
+    fn next_native(&mut self) -> Option<Vec<f32>> {
+        self.next_stereo()
+    }
+    /// How many channels `next_native` gives.
+    fn native_channels(&self) -> u16 {
+        if self.channels() > 2 { self.channels() } else { 2 }
+    }
     fn seek_ms(&mut self, ms: u64) -> Result<(), String>;
     /// The source's own channel count for the format line (0 = not known); the output is stereo anyway.
     fn channels(&self) -> u16 {

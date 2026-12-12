@@ -172,6 +172,21 @@ impl FormatDecoder for Ac3 {
         }
     }
 
+    fn native_channels(&self) -> u16 {
+        layout(&self.first).1.len() as u16
+    }
+
+    fn next_native(&mut self) -> Option<Vec<f32>> {
+        loop {
+            let (pcm, ch) = self.decode_next()?;
+            let skip = self.skip.min(FRAME);
+            self.skip -= skip;
+            if skip < FRAME {
+                return Some(pcm[skip * ch..].to_vec());
+            }
+        }
+    }
+
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
         let sample = ms * self.first.rate as u64 / 1000;
         let idx = sample / FRAME as u64;

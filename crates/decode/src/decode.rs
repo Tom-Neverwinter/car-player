@@ -303,6 +303,8 @@ pub struct Decoder {
     pub rate: u32,
     /// The file's own channel count (it plays as stereo; more are mixed down); 0 = not known.
     pub channels: u16,
+    /// Hand out all `channels` (surround output) instead of mixing down to stereo; only for more than two.
+    pub native: bool,
     /// Length in frames, when the container says (gapless-trimmed for MP3 LAME, M4A `iTunSMPB`, and Ogg/CAF Opus).
     pub frames: Option<u64>,
     pub tags: Tags,
@@ -534,6 +536,7 @@ impl Decoder {
             skip: 0,
             remaining_valid: None,
             gain_note: GainNote::default(),
+            native: false,
             cue: None,
             cue_left: None,
         }
@@ -566,6 +569,7 @@ impl Decoder {
                 skip: 0,
                 remaining_valid: None,
                 gain_note: GainNote::default(),
+                native: false,
             cue: None,
             cue_left: None,
             }
@@ -704,7 +708,7 @@ impl Decoder {
             buf: None,
             gapless_lead,
         };
-        Ok(Decoder { inner, rate, channels: cp.channels.map_or(0, |c| c.count() as u16), frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default(), cue: None, cue_left: None })
+        Ok(Decoder { inner, rate, channels: cp.channels.map_or(0, |c| c.count() as u16), frames, tags, skip: gapless_lead, remaining_valid, gain_note: GainNote::default(), native: false, cue: None, cue_left: None })
     }
 
     /// AAC through aac-decoder. The first block is decoded now: HE-AAC sounds at twice the rate the container gives.
@@ -752,6 +756,7 @@ impl Decoder {
             skip: gapless_lead,
             remaining_valid,
             gain_note: GainNote::default(),
+            native: false,
             cue: None,
             cue_left: None,
         })
@@ -784,7 +789,7 @@ impl Decoder {
         let trim = Trim::new(head, OPUS_RATE, ch).map_err(err)?;
         let frames = probe_ogg_opus_final_granule(path).map(|gp| gp.saturating_sub(pre_skip));
         let inner = Inner::Opus(Box::new(OpusState { r, dec, trim, ch, block: vec![0.0; MAX_PACKET_SAMPLES * ch] }));
-        Ok(Decoder { inner, rate: OPUS_RATE as u32, channels: ch as u16, frames, tags, skip: 0, remaining_valid: None, gain_note: GainNote::default(), cue: None, cue_left: None })
+        Ok(Decoder { inner, rate: OPUS_RATE as u32, channels: ch as u16, frames, tags, skip: 0, remaining_valid: None, gain_note: GainNote::default(), native: false, cue: None, cue_left: None })
     }
 
     fn open_caf_opus(path: &Path) -> Result<Self, String> {
@@ -813,6 +818,7 @@ impl Decoder {
             skip: 0,
             remaining_valid: None,
             gain_note: GainNote::default(),
+            native: false,
             cue: None,
             cue_left: None,
         })
@@ -834,7 +840,7 @@ impl Decoder {
 
     fn next_block(&mut self) -> Option<Vec<f32>> {
         if let Inner::Custom(c) = &mut self.inner {
-            return c.next_stereo();
+            return if self.native { c.next_native() } else { c.next_stereo() };
         }
         if self.remaining_valid == Some(0) {
             return None;
@@ -914,7 +920,15 @@ impl Decoder {
                     return None;
                 }
             }
-            return Some(downmix_to_stereo(x, ch));
+            return Some(if self.native && ch > 2 { x.to_vec() } else { downmix_to_stereo(x, ch) });
+        }
+    }
+
+    /// The channels [`Decoder::next`] gives with `native` set: the file's own, in WAV order.
+    pub fn native_channels(&self) -> u16 {
+        match &self.inner {
+            Inner::Custom(c) => c.native_channels(),
+            _ => self.channels,
         }
     }
 

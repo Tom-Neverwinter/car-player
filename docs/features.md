@@ -47,7 +47,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
 - [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*
 - [x] ✅ **Ignore audio focus / no ducking** options *(PA)*
-- [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*: float at the song's rate ✅, bit-perfect USB ✅ (#182, untested with a DAC); 7.1 surround output to do — #27
+- [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*: float at the song's rate ✅, bit-perfect USB ✅ (#182, untested with a DAC), 5.1/7.1 surround output ✅ on desktop (opt-in; Android to do) — #27
 - [x] ✅ **High-quality resampler** (SoX-class) instead of Android's *(PA)*
 - [x] ✅ **Dither / noise shaping** when reducing bit depth *(PA)*
 - [x] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*: opt-in "Battery saver output", our own PCM through Android 16's offloaded AAudio path, so EQ and effects keep working — #30

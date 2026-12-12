@@ -11,6 +11,8 @@ use ndk_sys as sys;
 use player_decode::codecs::{FormatDecoder, OpenedCustom};
 
 struct Mc {
+    /// Hand out every channel (surround output) instead of stereo.
+    native: bool,
     ex: *mut sys::AMediaExtractor,
     codec: *mut sys::AMediaCodec,
     channels: usize,
@@ -80,7 +82,7 @@ pub fn open(path: &Path) -> Result<OpenedCustom, String> {
             sys::AMediaExtractor_selectTrack(ex, i);
             player_decode::log(&format!("platform decoder: {mime_s} {rate} Hz {channels} ch"));
             let tags = player_decode::decode::Tags { title: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), ..Default::default() };
-            let dec = Mc { ex, codec, channels, float: true, input_done: false, output_done: false, _file: file };
+            let dec = Mc { native: false, ex, codec, channels, float: true, input_done: false, output_done: false, _file: file };
             return Ok(OpenedCustom {
                 dec: Box::new(dec),
                 rate: rate as u32,
@@ -155,11 +157,16 @@ impl FormatDecoder for Mc {
                     self.output_done = true;
                 }
                 if !pcm.is_empty() {
-                    return Some(player_decode::decode::downmix_to_stereo(&pcm, self.channels));
+                    return Some(if self.native { pcm } else { player_decode::decode::downmix_to_stereo(&pcm, self.channels) });
                 }
             }
         }
         None
+    }
+
+    fn next_native(&mut self) -> Option<Vec<f32>> {
+        self.native = true;
+        self.next_stereo()
     }
 
     fn seek_ms(&mut self, ms: u64) -> Result<(), String> {
