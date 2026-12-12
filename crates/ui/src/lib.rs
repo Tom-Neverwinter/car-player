@@ -6514,6 +6514,14 @@ impl PlayerApp {
                         self.core.engine.set_offload(off);
                         self.save_setting("offload", if off { "1" } else { "0" });
                     }
+                    let mut bp = self.ensure_lib().and_then(|l| l.get_setting("bit_perfect")).is_some_and(|v| v == "1");
+                    if ui
+                        .checkbox(&mut bp, "Bit-perfect USB DAC output")
+                        .on_hover_text("Android 14+, with a USB DAC plugged in: Android passes each song's samples to the DAC untouched, at the song's own rate. The phone's volume buttons then don't change the level (use the DAC's or Snowbeat's volume), and other sounds may be muted while music plays.")
+                        .changed()
+                    {
+                        self.save_setting("bit_perfect", if bp { "1" } else { "0" });
+                    }
                 }
                 if ui.checkbox(&mut self.mono, "Mono (both channels in each ear)").changed() {
                     self.core.engine.set_mono(self.mono);

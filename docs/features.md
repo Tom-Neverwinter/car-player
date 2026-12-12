@@ -47,7 +47,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Shuffle modes**: songs, albums, songs within a category, no-reshuffle *(PA, BP)*
 - [ ] **"Previous" restarts the track first** (✅ built at 3 s; make it a setting?) *(PA, BP)*
 - [x] ✅ **Ignore audio focus / no ducking** options *(PA)*
-- [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*
+- [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*: float at the song's rate ✅, bit-perfect USB ✅ (#182, untested with a DAC); 7.1 surround output to do — #27
 - [x] ✅ **High-quality resampler** (SoX-class) instead of Android's *(PA)*
 - [x] ✅ **Dither / noise shaping** when reducing bit depth *(PA)*
 - [x] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*: opt-in "Battery saver output", our own PCM through Android 16's offloaded AAudio path, so EQ and effects keep working — #30
@@ -239,7 +239,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [x] ✅ **Playback resumption after reboot**: `EXTRA_RECENT` in `onGetRoot` so the player shows in the media carousel *(Google)*
 - [x] ✅ **Bluetooth "play" after the app's process died** (media-button receiver) *(Google)*
 - [x] ✅ **Output switcher button** (`showSystemOutputSwitcher`) *(Google)* · UI (off by default: it also offers Chromecast; Settings → Audio & Playback)
-- [ ] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*
+- [x] **Bit-perfect USB DAC output** via `AudioMixerAttributes` *(Google)*: opt-in, at each song's rate; untested with a real DAC — #182
 - [x] ✅ **Android 18 soft memory limits**: free egui/GL caches when in the background *(Google)* — onTrimMemory drops cover textures and thumbnails; on the Pixel, going home took the app from 133 to 83 MB
 
 ## 17. From other players (research)

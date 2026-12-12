@@ -175,6 +175,7 @@ mod jni_glue {
             8 => Cmd::SetRepeat(core().engine.status().repeat.cycle()),
             // seek by arg ms from here
             9 => Cmd::Seek((core().engine.status().pos_ms as i64 + arg).max(0) as u64),
+            10 => return core().engine.reopen_output(),
             _ => return,
         };
         core().engine.send(c);
@@ -202,7 +203,7 @@ mod jni_glue {
         let auto_hide_nav = c.auto_hide_nav.load(Ordering::Relaxed);
         let clean = |x: &str| x.replace(['\t', '\n', '\r'], " ");
         let line = format!(
-            "{}\t{st}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{st}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             s.seq,
             s.index,
             s.pos_ms,
@@ -217,6 +218,7 @@ mod jni_glue {
             s.queue_seq,
             u8::from(pause_noisy),
             u8::from(auto_hide_nav),
+            s.rate,
         );
         env.with_env(|env| -> Result<JObject<'a>, Error> { Ok(env.new_string(line)?.into()) })
             .resolve::<ThrowRuntimeExAndDefault>()

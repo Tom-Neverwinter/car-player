@@ -326,6 +326,11 @@ impl Engine {
         self.sh.mono.store(on, Relaxed);
     }
 
+    /// Opens the output again (the platform changed how it mixes, e.g. bit-perfect USB was set for this rate).
+    pub fn reopen_output(&self) {
+        self.sh.lost.store(true, Relaxed);
+    }
+
     /// Battery saver output (Android's offloaded path); takes effect by reopening the output.
     pub fn set_offload(&self, on: bool) {
         if self.sh.offload.swap(on, Relaxed) != on {

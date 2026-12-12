@@ -119,6 +119,55 @@ public class PlaybackService extends MediaBrowserService {
         }
     };
 
+    /** Settings → "Bit-perfect USB DAC output" (Android 14+): asks Android's mixer to pass our samples to the USB DAC
+     *  untouched (no resampling, no volume), at the rate the engine plays at; the engine then reopens its output so
+     *  the new mode applies. Android's volume no longer acts: the DAC's own volume (or Snowbeat's) does. */
+    private int bpRate, bpTick;
+    private String lastRate = "";
+    private android.media.AudioDeviceInfo bpDevice;
+
+    private void bitPerfect(int rate) {
+        if (android.os.Build.VERSION.SDK_INT < 34) return;
+        android.media.AudioDeviceInfo usb = null;
+        if ("1".equals(Native.setting("bit_perfect")) && rate > 0) {
+            for (android.media.AudioDeviceInfo d : audio.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || t == android.media.AudioDeviceInfo.TYPE_USB_DEVICE) usb = d;
+            }
+        }
+        android.media.AudioAttributes media = new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build();
+        if (usb == null) {
+            if (bpDevice != null) {
+                try { audio.clearPreferredMixerAttributes(media, bpDevice); } catch (Throwable t) { Log.i(TAG, "bit-perfect off: " + t); }
+                bpDevice = null;
+                bpRate = 0;
+                Native.cmd(10, 0);
+            }
+            return;
+        }
+        if (rate == bpRate && bpDevice != null && bpDevice.getId() == usb.getId()) return;
+        bpRate = rate;
+        bpDevice = usb;
+        android.media.AudioMixerAttributes pick = null;
+        for (android.media.AudioMixerAttributes m : audio.getSupportedMixerAttributes(usb)) {
+            if (m.getMixerBehavior() != android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT || m.getFormat().getSampleRate() != rate) continue;
+            // the engine plays 32-bit float; else the DAC's deepest integer format
+            if (pick == null || m.getFormat().getEncoding() == android.media.AudioFormat.ENCODING_PCM_FLOAT) pick = m;
+        }
+        if (pick == null) {
+            Log.i(TAG, "bit-perfect: " + usb.getProductName() + " has no bit-perfect mode at " + rate + " Hz");
+            Native.notice("Bit-perfect: the DAC doesn't offer " + rate + " Hz; playing through Android's mixer");
+            return;
+        }
+        try {
+            boolean ok = audio.setPreferredMixerAttributes(media, usb, pick);
+            Log.i(TAG, "bit-perfect " + rate + " Hz " + pick.getFormat() + ": " + ok);
+            if (ok) Native.cmd(10, 0);
+        } catch (Throwable t) {
+            Log.i(TAG, "bit-perfect: " + t);
+        }
+    }
+
     /** Tells the app where the sound goes now (media follows Bluetooth, then wired/USB headphones, then the speaker):
      *  "kind|description", the description for the format line ("Space A40 · LDAC 96 kHz/24-bit 990 kbps"). */
     void reportOutput() {
@@ -348,6 +397,11 @@ public class PlaybackService extends MediaBrowserService {
                         lastAutoHideNav = autoHide;
                         MainActivity.syncNavBarFromSettings(autoHide);
                     }
+                }
+                // on a rate change, and every few seconds for the setting and the DAC coming and going
+                if (f.length > 15 && (!f[15].equals(lastRate) || ++bpTick % 5 == 0)) {
+                    lastRate = f[15];
+                    bitPerfect(Integer.parseInt(f[15]));
                 }
                 if (s == seq && !uiPlay) continue;
                 seq = s;
