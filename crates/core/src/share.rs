@@ -281,7 +281,8 @@ fn handle(ctx: &Ctx, req: &Req, body: &mut Body, resp: &mut Resp) -> io::Result<
                 return resp.status("409 Conflict");
             }
             let existed = full.exists();
-            let tmp = full.with_extension(format!("{}.part", full.extension().and_then(|e| e.to_str()).unwrap_or("")));
+            // keeps the extension: Android only lets apps create files in Music/ that look like music
+            let tmp = full.with_file_name(format!(".part-{}", full.file_name().and_then(|n| n.to_str()).unwrap_or("upload")));
             let res = File::create(&tmp).and_then(|mut f| io::copy(body, &mut f)).and_then(|_| fs::rename(&tmp, &full));
             match res {
                 Ok(()) => resp.status(if existed { "204 No Content" } else { "201 Created" }),
@@ -482,7 +483,7 @@ fn sorted_entries(dir: &Path) -> Vec<(String, bool, u64, SystemTime)> {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let md = e.metadata().ok()?;
-            (!name.starts_with('.') && !name.ends_with(".part")).then(|| (name, md.is_dir(), md.len(), md.modified().unwrap_or(UNIX_EPOCH)))
+            (!name.starts_with('.')).then(|| (name, md.is_dir(), md.len(), md.modified().unwrap_or(UNIX_EPOCH)))
         })
         .collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));

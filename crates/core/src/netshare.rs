@@ -1,0 +1,353 @@
+//! Getting music from other network shares: find DLNA media servers, browse them or a WebDAV address, and copy a
+//! folder into the music folder so it plays offline (in the car) with its tags, covers and seeking.
+
+use std::net::{Ipv4Addr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    /// A WebDAV folder URL.
+    Dav,
+    /// A DLNA ContentDirectory control URL.
+    Dlna,
+}
+
+#[derive(Clone, Debug)]
+pub struct Server {
+    pub name: String,
+    pub kind: Kind,
+    pub url: String,
+    pub user: String,
+    pub password: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+    /// WebDAV: the URL. DLNA: a folder's object id, a file's download URL.
+    pub id: String,
+    pub size: u64,
+}
+
+fn is_music(name: &str) -> bool {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    crate::EXTENSIONS.contains(&ext.as_str())
+}
+
+/// Files worth copying with the music.
+fn wanted(name: &str) -> bool {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    crate::EXTENSIONS.contains(&ext.as_str()) || matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "cue" | "lrc" | "m3u" | "m3u8" | "psflib")
+}
+
+fn auth_header(s: &Server) -> Option<String> {
+    (!s.user.is_empty() || !s.password.is_empty()).then(|| format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", s.user, s.password))))
+}
+
+fn request(s: &Server, method: &str, url: &str, extra: &[(&str, &str)], body: &[u8]) -> Result<crate::net::Response, String> {
+    let auth = auth_header(s);
+    let mut h: Vec<(&str, &str)> = extra.to_vec();
+    if let Some(a) = &auth {
+        h.push(("Authorization", a));
+    }
+    let res = crate::net::send(&crate::net::share_agent(), method, url, &h, body).map_err(|e| crate::net::error_text(&e))?;
+    match res.status().as_u16() {
+        200..=299 => Ok(res),
+        401 | 403 => Err("the share wants a different user name or password".into()),
+        c => Err(format!("the share answered HTTP {c}")),
+    }
+}
+
+fn text(res: crate::net::Response) -> Result<String, String> {
+    let mut res = res;
+    res.body_mut().with_config().limit(16 << 20).read_to_string().map_err(|e| crate::net::error_text(&e))
+}
+
+/// `scheme://host:port` of a URL.
+fn origin(url: &str) -> &str {
+    let after = url.find("://").map_or(0, |i| i + 3);
+    &url[..url[after..].find('/').map_or(url.len(), |i| after + i)]
+}
+
+/// A link in a page, made absolute.
+fn absolute(base: &str, link: &str) -> String {
+    if link.contains("://") {
+        link.to_string()
+    } else if link.starts_with('/') {
+        format!("{}{link}", origin(base))
+    } else {
+        format!("{}/{link}", base.rsplit_once('/').map_or(base, |(a, _)| a))
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What's in a folder: subfolders first, then files, by name.
+pub fn list(s: &Server, id: &str) -> Result<Vec<Entry>, String> {
+    let mut v = match s.kind {
+        Kind::Dav => dav_list(s, if id.is_empty() { &s.url } else { id })?,
+        Kind::Dlna => dlna_list(s, if id.is_empty() { "0" } else { id })?,
+    };
+    v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(v)
+}
+
+fn dav_list(s: &Server, url: &str) -> Result<Vec<Entry>, String> {
+    let url = if url.ends_with('/') { url.to_string() } else { format!("{url}/") };
+    let body = br#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:displayname/></D:prop></D:propfind>"#;
+    let xml = text(request(s, "PROPFIND", &url, &[("Depth", "1"), ("Content-Type", "application/xml; charset=utf-8")], body)?)?;
+    let doc = roxmltree::Document::parse(&xml).map_err(|_| "the share's folder list didn't parse".to_string())?;
+    let own_path = percent_decode(&url[origin(&url).len()..]);
+    let mut out = Vec::new();
+    for r in doc.descendants().filter(|n| n.tag_name().name() == "response") {
+        let find = |name: &str| r.descendants().find(|n| n.tag_name().name() == name);
+        let Some(href) = find("href").and_then(|n| n.text()) else { continue };
+        let full = absolute(&url, href.trim());
+        let path = percent_decode(&full[origin(&full).len()..]);
+        if path.trim_end_matches('/') == own_path.trim_end_matches('/') {
+            continue;
+        }
+        let dir = find("collection").is_some();
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+        if name.is_empty() || name.starts_with('.') || (!dir && !wanted(&name)) {
+            continue;
+        }
+        let size = find("getcontentlength").and_then(|n| n.text()).and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        out.push(Entry { name, dir, id: full, size });
+    }
+    Ok(out)
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn dlna_list(s: &Server, id: &str) -> Result<Vec<Entry>, String> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    loop {
+        let soap = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"><ObjectID>{}</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>{start}</StartingIndex><RequestedCount>200</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>"#,
+            xml_escape(id)
+        );
+        let xml = text(request(
+            s,
+            "POST",
+            &s.url,
+            &[("Content-Type", "text/xml; charset=\"utf-8\""), ("SOAPACTION", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")],
+            soap.as_bytes(),
+        )?)?;
+        let doc = roxmltree::Document::parse(&xml).map_err(|_| "the server's answer didn't parse".to_string())?;
+        let field = |name: &str| doc.descendants().find(|n| n.tag_name().name() == name).and_then(|n| n.text()).unwrap_or("").to_string();
+        let (result, returned, total) = (field("Result"), field("NumberReturned").parse::<usize>().unwrap_or(0), field("TotalMatches").parse::<usize>().unwrap_or(0));
+        let didl = roxmltree::Document::parse(&result).map_err(|_| "the server's folder list didn't parse".to_string())?;
+        for n in didl.root_element().children().filter(|n| n.is_element()) {
+            let title = n.descendants().find(|c| c.tag_name().name() == "title").and_then(|c| c.text()).unwrap_or("").trim().to_string();
+            let oid = n.attribute("id").unwrap_or("").to_string();
+            if n.tag_name().name() == "container" {
+                out.push(Entry { name: title, dir: true, id: oid, size: 0 });
+            } else if let Some(res) = n.children().find(|c| c.tag_name().name() == "res" && c.attribute("protocolInfo").is_some_and(|p| p.contains("audio") || p.contains("*:*:*"))) {
+                let url = res.text().unwrap_or("").trim().to_string();
+                // name the copy after the title, with the file type the server gives
+                let path_ext = url.split('?').next().and_then(|u| Path::new(u).extension()).and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+                let mime_ext = res.attribute("protocolInfo").and_then(|p| p.split(':').nth(2)).and_then(ext_for_mime);
+                let Some(ext) = path_ext.filter(|e| wanted(&format!("x.{e}"))).or(mime_ext.map(String::from)) else { continue };
+                let size = res.attribute("size").and_then(|v| v.parse().ok()).unwrap_or(0);
+                out.push(Entry { name: format!("{}.{ext}", safe_name(&title)), dir: false, id: url, size });
+            }
+        }
+        start += returned;
+        if returned == 0 || start >= total {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn ext_for_mime(m: &str) -> Option<&'static str> {
+    Some(match m.split(';').next()?.trim() {
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "m4a",
+        "audio/ogg" | "application/ogg" => "ogg",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/x-ms-wma" => "wma",
+        "audio/aiff" | "audio/x-aiff" => "aiff",
+        _ => return None,
+    })
+}
+
+/// A name that's a valid file name everywhere.
+fn safe_name(s: &str) -> String {
+    let n: String = s.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();
+    let n = n.trim().trim_matches('.').to_string();
+    if n.is_empty() { "untitled".into() } else { n }
+}
+
+/// Copies a folder (and its subfolders) into `dest`, skipping files already there at the same size. Returns how many
+/// files were copied. `progress` gets a line of status now and then.
+pub fn copy_folder(s: &Server, id: &str, dest: &Path, progress: &dyn Fn(String), stop: &AtomicBool) -> Result<usize, String> {
+    let mut copied = 0;
+    copy_into(s, id, dest, progress, stop, &mut copied, 0)?;
+    Ok(copied)
+}
+
+fn copy_into(s: &Server, id: &str, dest: &Path, progress: &dyn Fn(String), stop: &AtomicBool, copied: &mut usize, depth: usize) -> Result<(), String> {
+    if depth > 12 {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    for e in list(s, id)? {
+        if stop.load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        let to = dest.join(safe_name(&e.name));
+        if e.dir {
+            copy_into(s, &e.id, &to, progress, stop, copied, depth + 1)?;
+            continue;
+        }
+        if std::fs::metadata(&to).is_ok_and(|m| e.size > 0 && m.len() == e.size) {
+            continue;
+        }
+        progress(format!("Copying {}", e.name));
+        match download(s, &e.id, &to) {
+            Ok(()) => *copied += 1,
+            // a cover or lyrics file Android won't let us create next to the music isn't worth stopping for
+            Err(err) if is_music(&e.name) => return Err(err),
+            Err(err) => player_decode::log(&format!("netshare: skipped {err}")),
+        }
+    }
+    Ok(())
+}
+
+fn download(s: &Server, url: &str, to: &Path) -> Result<(), String> {
+    let mut res = request(s, "GET", url, &[], b"")?;
+    // keeps the extension: Android only lets apps create files in Music/ that look like music
+    let part: PathBuf = to.with_file_name(format!(".part-{}", to.file_name().and_then(|n| n.to_str()).unwrap_or("download")));
+    let r = (|| {
+        let mut f = std::fs::File::create(&part)?;
+        std::io::copy(&mut res.body_mut().as_reader(), &mut f)?;
+        f.sync_all()?;
+        std::fs::rename(&part, to)
+    })();
+    r.map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("{}: {e}", to.display())
+    })
+}
+
+/// DLNA media servers on the local network (waits about 3 s).
+pub fn discover() -> Vec<Server> {
+    let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return Vec::new() };
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
+    let msg = b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n";
+    let mut locations: Vec<String> = Vec::new();
+    let t0 = Instant::now();
+    let mut buf = [0u8; 2048];
+    let mut sent = 0;
+    while t0.elapsed() < Duration::from_secs(3) {
+        if sent < 2 && t0.elapsed() >= Duration::from_millis(sent * 1000) {
+            let _ = sock.send_to(msg, (Ipv4Addr::new(239, 255, 255, 250), 1900));
+            sent += 1;
+        }
+        let Ok((n, _)) = sock.recv_from(&mut buf) else { continue };
+        let reply = String::from_utf8_lossy(&buf[..n]);
+        if let Some(loc) = reply.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("LOCATION")).map(|(_, v)| v.trim().to_string()))
+            && !locations.contains(&loc)
+        {
+            locations.push(loc);
+        }
+    }
+    locations.iter().filter_map(|loc| describe(loc)).collect()
+}
+
+/// A media server's name and browse address, from its description.
+fn describe(location: &str) -> Option<Server> {
+    let mut res = crate::net::agent().get(location).call().ok()?;
+    let xml = res.body_mut().with_config().limit(1 << 20).read_to_string().ok()?;
+    let doc = roxmltree::Document::parse(&xml).ok()?;
+    let name = doc.descendants().find(|n| n.tag_name().name() == "friendlyName").and_then(|n| n.text())?.trim().to_string();
+    let service = doc.descendants().find(|n| n.tag_name().name() == "service" && n.descendants().any(|c| c.tag_name().name() == "serviceType" && c.text().is_some_and(|t| t.contains(":ContentDirectory:"))))?;
+    let control = service.descendants().find(|n| n.tag_name().name() == "controlURL").and_then(|n| n.text())?.trim();
+    let base = doc.descendants().find(|n| n.tag_name().name() == "URLBase").and_then(|n| n.text()).map(|b| b.trim().trim_end_matches('/').to_string());
+    let url = match base {
+        Some(b) if !control.contains("://") => format!("{b}{}{control}", if control.starts_with('/') { "" } else { "/" }),
+        _ => absolute(location, control),
+    };
+    Some(Server { name, kind: Kind::Dlna, url, user: String::new(), password: String::new() })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::share;
+
+    /// Our own share server is the other end: copy a folder from it over WebDAV and over DLNA.
+    #[test]
+    fn copies_from_webdav_and_dlna() {
+        let base = std::env::temp_dir().join(format!("snowbeat-netshare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(src.join("Band/Album & Co")).unwrap();
+        std::fs::write(src.join("Band/Album & Co/01 One.mp3"), vec![7u8; 5000]).unwrap();
+        std::fs::write(src.join("Band/Album & Co/cover.jpg"), b"jpg").unwrap();
+        std::fs::write(src.join("Band/Album & Co/notes.exe"), b"no").unwrap();
+        let sh = share::start(share::Config { root: src.clone(), port: 0, write: false, password: String::new(), name: "T".into() }).unwrap();
+        let stop = AtomicBool::new(false);
+
+        let dav = Server { name: "T".into(), kind: Kind::Dav, url: format!("http://127.0.0.1:{}/", sh.port()), user: String::new(), password: String::new() };
+        let top = list(&dav, "").unwrap();
+        assert_eq!(top.len(), 1);
+        assert!(top[0].dir && top[0].name == "Band");
+        let n = copy_folder(&dav, &top[0].id, &base.join("dav/Band"), &|_| {}, &stop).unwrap();
+        assert_eq!(n, 2, "the song and its cover, not the .exe");
+        assert_eq!(std::fs::read(base.join("dav/Band/Album & Co/01 One.mp3")).unwrap().len(), 5000);
+        assert_eq!(copy_folder(&dav, &top[0].id, &base.join("dav/Band"), &|_| {}, &stop).unwrap(), 0, "already there");
+
+        let dlna = describe(&format!("http://127.0.0.1:{}/dlna/desc.xml", sh.port())).unwrap();
+        assert_eq!((dlna.name.as_str(), dlna.kind.clone()), ("T", Kind::Dlna));
+        let top = list(&dlna, "").unwrap();
+        assert!(top[0].dir && top[0].name == "Band");
+        let n = copy_folder(&dlna, &top[0].id, &base.join("dlna/Band"), &|_| {}, &stop).unwrap();
+        assert_eq!(n, 1, "DLNA lists music only");
+        assert_eq!(std::fs::read(base.join("dlna/Band/Album & Co/01 One.mp3")).unwrap().len(), 5000);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Finds the media servers on this network and lists the first's top folder.
+    #[test]
+    #[ignore]
+    fn live_discover() {
+        let servers = discover();
+        for s in &servers {
+            println!("{} at {}", s.name, s.url);
+        }
+        let s = servers.first().expect("a media server on the network");
+        for e in list(s, "").unwrap().iter().take(5) {
+            println!("  {} {}", if e.dir { "dir " } else { "file" }, e.name);
+        }
+    }
+}

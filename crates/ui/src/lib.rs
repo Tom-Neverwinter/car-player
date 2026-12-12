@@ -31,6 +31,20 @@ pub const APP_NAME: &str = "Snowbeat";
 const BOOT_SPLASH_SECS: f32 = 0.65;
 
 /// Shared process-wide state owned jointly by the UI and (on Android) `PlaybackService`.
+/// Settings › Share on the network › Copy from another share.
+#[derive(Default)]
+struct NetBrowse {
+    servers: Vec<player_core::netshare::Server>,
+    server: Option<player_core::netshare::Server>,
+    /// The folders opened so far: (id, name).
+    path: Vec<(String, String)>,
+    entries: Vec<player_core::netshare::Entry>,
+    busy: bool,
+    copying: bool,
+    stop: Arc<AtomicBool>,
+    status: String,
+}
+
 pub struct CoreContext {
     pub engine: Engine,
     pub db_path: PathBuf,
@@ -1616,6 +1630,9 @@ pub struct PlayerApp {
     kodi_form: Option<[String; 3]>,
     /// Network share: password, port.
     share_form: Option<[String; 2]>,
+    /// Copying from another share: WebDAV address, user, password; and the browser's state.
+    net_form: [String; 3],
+    net: Arc<Mutex<NetBrowse>>,
     /// Home Assistant's address, token and holiday switch as typed.
     ha_form: Option<[String; 3]>,
     /// Multi-select: the songs picked (paths) and the list they were picked in.
@@ -1836,6 +1853,8 @@ impl PlayerApp {
             radio_new: Default::default(),
             kodi_form: None,
             share_form: None,
+            net_form: Default::default(),
+            net: Default::default(),
             ha_form: None,
             album_grid: ["album_grid", "folder_grid"].map(|k| cfg.get(k).is_some_and(|s| s == "1")),
             grid_size: cfg.get("grid_size").and_then(|s| s.parse().ok()).unwrap_or(150.0),
@@ -2007,6 +2026,130 @@ impl PlayerApp {
             self.lib = self.core.open_lib().ok();
         }
         self.lib.as_ref()
+    }
+
+    fn net_share_ui(&mut self, ui: &mut egui::Ui) {
+        use player_core::netshare::{self, Kind, Server};
+        let ctx = ui.ctx().clone();
+        let net = Arc::clone(&self.net);
+        // runs `job` off the UI thread with the browser marked busy
+        let spawn = |job: Box<dyn FnOnce(&Mutex<NetBrowse>) + Send>| {
+            let (net, ctx) = (Arc::clone(&net), ctx.clone());
+            net.lock().unwrap().busy = true;
+            std::thread::spawn(move || {
+                job(&net);
+                net.lock().unwrap().busy = false;
+                ctx.request_repaint();
+            });
+        };
+        let open = |server: Server, path: Vec<(String, String)>| {
+            Box::new(move |n: &Mutex<NetBrowse>| {
+                let id = path.last().map(|(id, _)| id.clone()).unwrap_or_default();
+                let res = netshare::list(&server, &id);
+                let mut st = n.lock().unwrap();
+                match res {
+                    Ok(e) => {
+                        st.entries = e;
+                        st.server = Some(server);
+                        st.path = path;
+                        st.status.clear();
+                    }
+                    Err(e) => st.status = e,
+                }
+            }) as Box<dyn FnOnce(&Mutex<NetBrowse>) + Send>
+        };
+        let busy = net.lock().unwrap().busy;
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new("Find shares")).clicked() {
+                spawn(Box::new(|n| {
+                    let found = netshare::discover();
+                    let mut st = n.lock().unwrap();
+                    st.status = if found.is_empty() { "No DLNA servers answered".into() } else { String::new() };
+                    st.servers = found;
+                }));
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        let servers = net.lock().unwrap().servers.clone();
+        ui.horizontal_wrapped(|ui| {
+            for s in servers {
+                if ui.add_enabled(!busy, egui::Button::new(&s.name)).clicked() {
+                    spawn(open(s, Vec::new()));
+                }
+            }
+        });
+        for (i, (lbl, hint)) in [("WebDAV", "https://cloud.example.com/remote.php/dav/files/me/Music"), ("User", ""), ("Password", "")].iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(*lbl).size(12.5));
+                ui.add(TextEdit::singleline(&mut self.net_form[i]).hint_text(*hint).password(i == 2).desired_width(260.0));
+            });
+        }
+        let url = self.net_form[0].trim().to_string();
+        if ui.add_enabled(!busy && url.starts_with("http"), egui::Button::new("Open")).clicked() {
+            let s = Server { name: url.clone(), kind: Kind::Dav, url, user: self.net_form[1].trim().into(), password: self.net_form[2].clone() };
+            spawn(open(s, Vec::new()));
+        }
+        let (server, path, entries, copying, status) = {
+            let st = net.lock().unwrap();
+            (st.server.clone(), st.path.clone(), st.entries.clone(), st.copying, st.status.clone())
+        };
+        if let Some(server) = server {
+            let here = std::iter::once(server.name.as_str()).chain(path.iter().map(|(_, n)| n.as_str())).collect::<Vec<_>>().join(" › ");
+            ui.label(RichText::new(here).strong());
+            ui.horizontal_wrapped(|ui| {
+                if !path.is_empty() && ui.add_enabled(!busy, egui::Button::new("⬆ Up")).clicked() {
+                    spawn(open(server.clone(), path[..path.len() - 1].to_vec()));
+                }
+                if !path.is_empty() && !copying && ui.add_enabled(!busy, egui::Button::new("Copy this folder to the music folder")).clicked() {
+                    let (id, name) = path.last().cloned().unwrap();
+                    let dest = self.core.music_dir.lock().unwrap().join(name.replace(['/', '\\', ':'], "_"));
+                    let (n2, ctx2, core) = (Arc::clone(&net), ctx.clone(), Arc::clone(&self.core));
+                    let stop = Arc::new(AtomicBool::new(false));
+                    {
+                        let mut st = net.lock().unwrap();
+                        st.copying = true;
+                        st.stop = Arc::clone(&stop);
+                    }
+                    let server = server.clone();
+                    std::thread::spawn(move || {
+                        let progress = |m: String| {
+                            n2.lock().unwrap().status = m;
+                            ctx2.request_repaint();
+                        };
+                        let res = netshare::copy_folder(&server, &id, &dest, &progress, &stop);
+                        let mut st = n2.lock().unwrap();
+                        st.copying = false;
+                        st.status = match res {
+                            Ok(0) => "Nothing new to copy".into(),
+                            Ok(n) => format!("Copied {n} files to {}", dest.display()),
+                            Err(e) => format!("Copy stopped: {e}"),
+                        };
+                        drop(st);
+                        core.trigger_scan();
+                        ctx2.request_repaint();
+                    });
+                }
+                if copying && ui.button("Stop copying").clicked() {
+                    net.lock().unwrap().stop.store(true, Ordering::Relaxed);
+                }
+            });
+            let files = entries.iter().filter(|e| !e.dir).count();
+            for e in entries.iter().filter(|e| e.dir) {
+                if ui.add_enabled(!busy, egui::Button::new(format!("› {}", e.name)).frame(false)).clicked() {
+                    let mut p2 = path.clone();
+                    p2.push((e.id.clone(), e.name.clone()));
+                    spawn(open(server.clone(), p2));
+                }
+            }
+            if files > 0 {
+                ui.label(RichText::new(format!("{files} files here")).size(12.5).color(ui.visuals().weak_text_color()));
+            }
+        }
+        if !status.is_empty() {
+            ui.label(RichText::new(status).size(12.5));
+        }
     }
 
     fn save_setting(&mut self, k: &str, v: &str) {
@@ -7258,6 +7401,14 @@ impl PlayerApp {
                 if !status.is_empty() {
                     ui.label(RichText::new(status).size(14.0).strong());
                 }
+                ui.add_space(10.0);
+                ui.label(RichText::new("Copy from another share").strong());
+                ui.label(
+                    RichText::new("Copies a folder into your music folder, so it plays anywhere, in the car too. Find DLNA servers (another Snowbeat, a NAS, Plex, Kodi), or open a WebDAV address (Nextcloud, a NAS).")
+                        .size(12.5)
+                        .color(p.text_secondary),
+                );
+                self.net_share_ui(ui);
             });
             settings_fold(ui, &p, card_cr, "Library & Tools", |ui| {
                 ui.label(RichText::new("Long-press on a song shows").size(13.0).strong());

@@ -6,6 +6,7 @@ pub use player_decode::{adts, apewv, codecs, cue, decode, dsp, loudness, midi, n
 
 pub mod ha;
 pub mod kodi;
+pub mod netshare;
 pub mod share;
 pub mod sonic;
 pub mod chapters;

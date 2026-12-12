@@ -54,6 +54,34 @@ pub fn agent() -> ureq::Agent {
         .into()
 }
 
+/// For network shares (WebDAV, DLNA): their methods (PROPFIND), and no overall limit, since songs can be big.
+pub fn share_agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider()).build();
+    ureq::Agent::config_builder()
+        .user_agent("Snowbeat/0.1")
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
+        .http_status_as_error(false)
+        .allow_non_standard_methods(true)
+        .tls_config(tls)
+        .build()
+        .into()
+}
+
+/// An answer from [`send`].
+pub type Response = ureq::http::Response<ureq::Body>;
+
+/// Any HTTP method, e.g. WebDAV's PROPFIND, with extra headers and a body.
+pub fn send(agent: &ureq::Agent, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Response, ureq::Error> {
+    let mut b = ureq::http::Request::builder().method(method).uri(url);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    let req = b.body(body.to_vec()).map_err(ureq::Error::from)?;
+    agent.run(req)
+}
+
 /// An error as short text, never the URL or the request (they carry the session key).
 pub fn error_text(e: &ureq::Error) -> String {
     use ureq::Error as E;
