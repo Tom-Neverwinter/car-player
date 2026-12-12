@@ -2089,6 +2089,14 @@ impl PlayerApp {
         {
             self.save_setting("share_smb", if smb_on { "1" } else { "0" });
         }
+        let mut sub_on = self.ensure_lib().and_then(|l| l.get_setting("share_subsonic")).is_some_and(|v| v == "1");
+        if ui
+            .checkbox(&mut sub_on, "Subsonic / Navidrome servers")
+            .on_hover_text("Your own music server (Navidrome, Airsonic, Gonic, any OpenSubsonic server): its address, user and password; browse artists and albums and copy them here")
+            .changed()
+        {
+            self.save_setting("share_subsonic", if sub_on { "1" } else { "0" });
+        }
         for (i, (lbl, hint)) in [("Address", if smb_on { "smb://nas/Music or https://… (WebDAV)" } else { "https://cloud.example.com/remote.php/dav/files/me/Music" }), ("User", ""), ("Password", "")].iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(*lbl).size(12.5));
@@ -2097,12 +2105,17 @@ impl PlayerApp {
         }
         let url = self.net_form[0].trim().to_string();
         let smb = url.to_ascii_lowercase().starts_with("smb://");
-        if ui.add_enabled(!busy && (url.starts_with("http") || (smb && smb_on)), egui::Button::new("Open")).clicked() {
-            let kind = if smb { Kind::Smb } else { Kind::Dav };
-            let url = if smb { format!("smb://{}", &url[6..]) } else { url };
-            let s = Server { name: url.clone(), kind, url, user: self.net_form[1].trim().into(), password: self.net_form[2].clone() };
-            spawn(open(s, Vec::new()));
-        }
+        let (user, pass) = (self.net_form[1].trim().to_string(), self.net_form[2].clone());
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!busy && (url.starts_with("http") || (smb && smb_on)), egui::Button::new("Open")).clicked() {
+                let kind = if smb { Kind::Smb } else { Kind::Dav };
+                let url = if smb { format!("smb://{}", &url[6..]) } else { url.clone() };
+                spawn(open(Server { name: url.clone(), kind, url, user: user.clone(), password: pass.clone() }, Vec::new()));
+            }
+            if sub_on && ui.add_enabled(!busy && url.starts_with("http"), egui::Button::new("Open as Subsonic")).clicked() {
+                spawn(open(Server { name: url.clone(), kind: Kind::Subsonic, url: url.clone(), user: user.clone(), password: pass.clone() }, Vec::new()));
+            }
+        });
         let (server, path, entries, copying, status) = {
             let st = net.lock().unwrap();
             (st.server.clone(), st.path.clone(), st.entries.clone(), st.copying, st.status.clone())

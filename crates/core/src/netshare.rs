@@ -16,6 +16,8 @@ pub enum Kind {
     Dlna,
     /// smb://host/share/folder
     Smb,
+    /// An OpenSubsonic server (Navidrome, Airsonic, Gonic…): its base address.
+    Subsonic,
 }
 
 #[derive(Clone, Debug)]
@@ -48,7 +50,8 @@ fn wanted(name: &str) -> bool {
 }
 
 fn auth_header(s: &Server) -> Option<String> {
-    (!s.user.is_empty() || !s.password.is_empty()).then(|| format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", s.user, s.password))))
+    // Subsonic signs each request in its query instead
+    (s.kind != Kind::Subsonic && (!s.user.is_empty() || !s.password.is_empty())).then(|| format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", s.user, s.password))))
 }
 
 fn request(s: &Server, method: &str, url: &str, extra: &[(&str, &str)], body: &[u8]) -> Result<crate::net::Response, String> {
@@ -112,6 +115,7 @@ pub fn list(s: &Server, id: &str) -> Result<Vec<Entry>, String> {
         Kind::Dav => dav_list(s, if id.is_empty() { &s.url } else { id })?,
         Kind::Dlna => dlna_list(s, if id.is_empty() { "0" } else { id })?,
         Kind::Smb => smb_list(s, if id.is_empty() { &s.url } else { id })?,
+        Kind::Subsonic => sub_list(s, id)?,
     };
     v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(v)
@@ -243,6 +247,51 @@ fn copy_into(s: &Server, id: &str, dest: &Path, progress: &dyn Fn(String), stop:
         }
     }
     Ok(())
+}
+
+/// A Subsonic API address with the login (token = md5(password + salt), so the password itself isn't sent).
+fn sub_url(s: &Server, method: &str, query: &str) -> String {
+    use md5::{Digest, Md5};
+    let salt = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let token: String = Md5::digest(format!("{}{salt}", s.password)).iter().map(|b| format!("{b:02x}")).collect();
+    let user: String = s.user.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("{}/rest/{method}?u={user}&t={token}&s={salt}&v=1.16.1&c=Snowbeat&f=json{query}", s.url.trim_end_matches('/'))
+}
+
+/// Calls a Subsonic method; its `subsonic-response`, or the server's own error message.
+fn sub_call(s: &Server, method: &str, query: &str) -> Result<serde_json::Value, String> {
+    let body = text(request(s, "GET", &sub_url(s, method, query), &[], b"")?)?;
+    let mut v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "that address isn't a Subsonic server".to_string())?;
+    let r = v["subsonic-response"].take();
+    if r["status"] == "ok" {
+        Ok(r)
+    } else {
+        Err(r["error"]["message"].as_str().unwrap_or("the server refused").to_string())
+    }
+}
+
+/// Artists, then an artist's albums ("ar:<id>"), then an album's songs ("al:<id>").
+fn sub_list(s: &Server, id: &str) -> Result<Vec<Entry>, String> {
+    let items = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    let dir = |name: &serde_json::Value, id: String| Entry { name: name.as_str().unwrap_or("?").to_string(), dir: true, id, size: 0 };
+    if let Some(a) = id.strip_prefix("ar:") {
+        let r = sub_call(s, "getArtist", &format!("&id={a}"))?;
+        return Ok(items(&r["artist"]["album"]).iter().map(|al| dir(&al["name"], format!("al:{}", al["id"].as_str().unwrap_or("")))).collect());
+    }
+    if let Some(a) = id.strip_prefix("al:") {
+        let r = sub_call(s, "getAlbum", &format!("&id={a}"))?;
+        return Ok(items(&r["album"]["song"])
+            .iter()
+            .map(|t| {
+                // the file's own name on the server when it says, else "07 Title.flac"
+                let base = t["path"].as_str().and_then(|p| p.rsplit('/').next()).map(String::from);
+                let name = base.unwrap_or_else(|| format!("{:02} {}.{}", t["track"].as_u64().unwrap_or(0), t["title"].as_str().unwrap_or("?"), t["suffix"].as_str().unwrap_or("mp3")));
+                Entry { name, dir: false, id: sub_url(s, "download", &format!("&id={}", t["id"].as_str().unwrap_or(""))), size: t["size"].as_u64().unwrap_or(0) }
+            })
+            .collect());
+    }
+    let r = sub_call(s, "getArtists", "")?;
+    Ok(items(&r["artists"]["index"]).iter().flat_map(|ix| items(&ix["artist"])).map(|ar| dir(&ar["name"], format!("ar:{}", ar["id"].as_str().unwrap_or("")))).collect())
 }
 
 /// host, share, and the path inside the share, of an smb:// URL.
@@ -393,6 +442,32 @@ mod tests {
         for e in list(s, "").unwrap().iter().take(5) {
             println!("  {} {}", if e.dir { "dir " } else { "file" }, e.name);
         }
+    }
+
+    /// Navidrome's public demo (demo/demo): browse artist → album → songs, copy one song.
+    #[test]
+    #[ignore]
+    fn live_subsonic_demo() {
+        let s = Server { name: "demo".into(), kind: Kind::Subsonic, url: "https://demo.navidrome.org".into(), user: "demo".into(), password: "demo".into() };
+        let bad = Server { password: "wrong".into(), ..s.clone() };
+        println!("wrong password: {:?}", list(&bad, "").map(|v| v.len()));
+        let artists = list(&s, "").unwrap();
+        println!("{} artists, first {:?}", artists.len(), artists.first().map(|a| &a.name));
+        let albums = list(&s, &artists[0].id).unwrap();
+        println!("albums of {}: {:?}", artists[0].name, albums.iter().map(|a| &a.name).collect::<Vec<_>>());
+        let songs = list(&s, &albums[0].id).unwrap();
+        println!("songs: {:?}", songs.iter().map(|t| (&t.name, t.size)).collect::<Vec<_>>());
+        let dir = std::env::temp_dir().join("snowbeat-subsonic-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = songs.iter().min_by_key(|t| t.size).unwrap();
+        download(&s, &t.id, &dir.join(safe_name(&t.name))).unwrap();
+        let got = std::fs::metadata(dir.join(safe_name(&t.name))).unwrap().len();
+        println!("downloaded {} bytes (server said {})", got, t.size);
+        assert_eq!(got, t.size);
+        let d = crate::decode::Decoder::open(&dir.join(safe_name(&t.name))).unwrap();
+        println!("decodes at {} Hz", d.rate);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
