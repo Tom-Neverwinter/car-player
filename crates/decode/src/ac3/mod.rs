@@ -197,7 +197,7 @@ impl FormatDecoder for Ac3 {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-fixtures/ac3-51-tones.ac3");
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-fixtures/decoders/ac3-51-tones.ac3");
 
     /// Every frame of a file, interleaved, as `decode_next` gives it.
     fn decode_all(path: &Path) -> (Header, Vec<f32>, usize) {

@@ -24,6 +24,8 @@ cpal = { version = "=0.18.2", default-features = false }
 # Android's output: AAudio in power-saving mode (engine.rs open_out); the ndk version cpal already uses
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "=0.9.0", default-features = false, features = ["audio", "api-level-28"] }
+# Android's own decoders as a fallback (mediacodec.rs)
+ndk-sys = { version = "=0.6.0", features = ["media"] }
 
 [dev-dependencies]
 # tests make WavPack files to play back

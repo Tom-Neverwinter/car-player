@@ -2329,6 +2329,7 @@ dependencies = [
  "cpal",
  "md-5",
  "ndk",
+ "ndk-sys",
  "player-decode",
  "player-encode",
  "roxmltree",

@@ -17,6 +17,8 @@ pub mod acoustid;
 pub mod lastfm;
 pub mod listenbrainz;
 pub mod library;
+#[cfg(target_os = "android")]
+pub mod mediacodec;
 pub mod lyrics;
 pub mod musicbrainz;
 pub mod playlist;
@@ -33,6 +35,8 @@ use std::path::{Path, PathBuf};
 pub const EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "rf64", "bwf", "aif", "aiff", "caf", "dsf",
     "dff", "tta", "mid", "midi", "mod", "xm", "s3m", "it", "psf", "minipsf", "spc", "nsf", "nsfe", "gbs", "vgm", "vgz", "ac3", "ape", "wv", "wma",
+    // Matroska audio (E-AC-3 in MP4/M4A plays through Android's own decoders, mediacodec.rs)
+    "mka",
 ];
 
 /// Every playable audio file under `root`, sorted by path; hidden folders (`.thumbnails` and the like)

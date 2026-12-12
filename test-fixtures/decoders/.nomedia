@@ -1,0 +1,1 @@
+Decoder test files; the library tests scan test-fixtures and expect only the three songs there.

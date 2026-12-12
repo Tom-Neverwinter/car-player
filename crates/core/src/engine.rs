@@ -302,6 +302,8 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Self {
+        #[cfg(target_os = "android")]
+        crate::decode::Decoder::set_fallback(crate::mediacodec::open);
         let sh = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel();
         let s = sh.clone();

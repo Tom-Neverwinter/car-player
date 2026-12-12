@@ -524,6 +524,26 @@ impl Decoder {
         Self::open_with(path, false)
     }
 
+    fn from_custom(c: crate::codecs::OpenedCustom) -> Self {
+        Decoder {
+            channels: c.dec.channels(),
+            inner: Inner::Custom(c.dec),
+            rate: c.rate,
+            frames: c.frames,
+            tags: c.tags,
+            skip: 0,
+            remaining_valid: None,
+            gain_note: GainNote::default(),
+            cue: None,
+            cue_left: None,
+        }
+    }
+
+    /// The platform's own decoders (Android's MediaCodec), tried when ours can't open a file.
+    pub fn set_fallback(f: fn(&Path) -> Result<crate::codecs::OpenedCustom, String>) {
+        let _ = FALLBACK.set(f);
+    }
+
     /// `verify`: have the decoder check the file's own checksum (FLAC's MD5), read back by [`Decoder::verify`].
     pub fn open_with(path: &Path, verify: bool) -> Result<Self, String> {
         if is_url(path) {
@@ -557,7 +577,19 @@ impl Decoder {
                 Err(_) => Self::open_sym(path, verify)?,
             }
         } else {
-            Self::open_sym(path, verify)?
+            // symphonia takes an MP4's AC-3/E-AC-3 track for AAC and plays silence: those go to the platform first
+            let first = FALLBACK.get().filter(|_| dolby_in_container(path)).and_then(|f| f(path).ok());
+            if let Some(c) = first {
+                Self::from_custom(c)
+            } else {
+                match Self::open_sym(path, verify) {
+                    Ok(d) => d,
+                    Err(e) => Self::from_custom(FALLBACK.get().ok_or(e.clone())?(path).map_err(|e2| {
+                        crate::log(&format!("platform decoder: {}: {e2}", path.display()));
+                        e
+                    })?),
+                }
+            }
         };
 
         if d.tags.title.is_empty() {
@@ -1055,6 +1087,17 @@ pub fn embedded_lyrics(path: &Path) -> Option<String> {
 }
 
 /// Look in the track's folder (cover.jpg…) before its embedded picture; the UI sets it from the `art_folder_first` setting.
+/// An MP4 or Matroska file whose audio track is AC-3 or E-AC-3 (by its sample entry or codec id near the start).
+fn dolby_in_container(path: &Path) -> bool {
+    let mut head = vec![0u8; 256 << 10];
+    let n = File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    let h = &head[..n];
+    [&b"ac-3"[..], b"ec-3", b"A_AC3", b"A_EAC3"].iter().any(|k| h.windows(k.len()).any(|w| w == *k))
+}
+
+type Opener = fn(&Path) -> Result<crate::codecs::OpenedCustom, String>;
+static FALLBACK: std::sync::OnceLock<Opener> = std::sync::OnceLock::new();
+
 pub static FOLDER_ART_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The track's picture as encoded bytes (JPEG/PNG): embedded art (ID3/MP4/FLAC/Vorbis/Opus) and an image in its folder,

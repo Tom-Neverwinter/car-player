@@ -222,7 +222,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Podcasts and mixes** *(BP)* — out of scope for now (your call, #163)
 - [x] ❌ **Video search / web video** *(BP)* — not planned: not audio (#164)
 - [x] ✅ **Scrobbling through other apps** (Simple Last.fm Scrobbler): we scrobble directly *(PA, BP)*; option: Settings → Last.fm → "Tell scrobbler apps what's playing" (Simple Last.fm Scrobbler and Scrobble Droid broadcasts)
-- [ ] **Choice of decoder backend** (ExoPlayer/MediaPlayer): we have one engine *(BP)*
+- [x] **Choice of decoder backend** (ExoPlayer/MediaPlayer): we have one engine *(BP)*: our own decoders first (now with AC-3), Android's MediaCodec as a fallback on the phone (E-AC-3 in MP4/M4A) — #166
 - [ ] **Shizuku / root tweaks, direct volume control hacks** *(PA)*
 - [ ] **Loading custom native libraries** *(PA)*
 
