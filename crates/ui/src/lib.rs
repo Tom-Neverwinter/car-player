@@ -2080,15 +2080,26 @@ impl PlayerApp {
                 }
             }
         });
-        for (i, (lbl, hint)) in [("WebDAV", "https://cloud.example.com/remote.php/dav/files/me/Music"), ("User", ""), ("Password", "")].iter().enumerate() {
+        let mut smb_on = self.ensure_lib().and_then(|l| l.get_setting("share_smb")).is_some_and(|v| v == "1");
+        if ui
+            .checkbox(&mut smb_on, "SMB (Windows) shares: smb://computer/share/folder")
+            .on_hover_text("Windows file sharing, Samba and most NAS boxes; User can be DOMAIN\\name")
+            .changed()
+        {
+            self.save_setting("share_smb", if smb_on { "1" } else { "0" });
+        }
+        for (i, (lbl, hint)) in [("Address", if smb_on { "smb://nas/Music or https://… (WebDAV)" } else { "https://cloud.example.com/remote.php/dav/files/me/Music" }), ("User", ""), ("Password", "")].iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(*lbl).size(12.5));
                 ui.add(TextEdit::singleline(&mut self.net_form[i]).hint_text(*hint).password(i == 2).desired_width(260.0));
             });
         }
         let url = self.net_form[0].trim().to_string();
-        if ui.add_enabled(!busy && url.starts_with("http"), egui::Button::new("Open")).clicked() {
-            let s = Server { name: url.clone(), kind: Kind::Dav, url, user: self.net_form[1].trim().into(), password: self.net_form[2].clone() };
+        let smb = url.to_ascii_lowercase().starts_with("smb://");
+        if ui.add_enabled(!busy && (url.starts_with("http") || (smb && smb_on)), egui::Button::new("Open")).clicked() {
+            let kind = if smb { Kind::Smb } else { Kind::Dav };
+            let url = if smb { format!("smb://{}", &url[6..]) } else { url };
+            let s = Server { name: url.clone(), kind, url, user: self.net_form[1].trim().into(), password: self.net_form[2].clone() };
             spawn(open(s, Vec::new()));
         }
         let (server, path, entries, copying, status) = {
@@ -7404,7 +7415,7 @@ impl PlayerApp {
                 ui.add_space(10.0);
                 ui.label(RichText::new("Copy from another share").strong());
                 ui.label(
-                    RichText::new("Copies a folder into your music folder, so it plays anywhere, in the car too. Find DLNA servers (another Snowbeat, a NAS, Plex, Kodi), or open a WebDAV address (Nextcloud, a NAS).")
+                    RichText::new("Copies a folder into your music folder, so it plays anywhere, in the car too. Find DLNA servers (another Snowbeat, a NAS, Plex, Kodi), or open a WebDAV address (Nextcloud, a NAS) or, with SMB on, a Windows or NAS share.")
                         .size(12.5)
                         .color(p.text_secondary),
                 );

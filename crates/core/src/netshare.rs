@@ -14,6 +14,8 @@ pub enum Kind {
     Dav,
     /// A DLNA ContentDirectory control URL.
     Dlna,
+    /// smb://host/share/folder
+    Smb,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +111,7 @@ pub fn list(s: &Server, id: &str) -> Result<Vec<Entry>, String> {
     let mut v = match s.kind {
         Kind::Dav => dav_list(s, if id.is_empty() { &s.url } else { id })?,
         Kind::Dlna => dlna_list(s, if id.is_empty() { "0" } else { id })?,
+        Kind::Smb => smb_list(s, if id.is_empty() { &s.url } else { id })?,
     };
     v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(v)
@@ -242,7 +245,48 @@ fn copy_into(s: &Server, id: &str, dest: &Path, progress: &dyn Fn(String), stop:
     Ok(())
 }
 
+/// host, share, and the path inside the share, of an smb:// URL.
+fn smb_parts(url: &str) -> Result<(String, String, String), String> {
+    let rest = url.strip_prefix("smb://").ok_or("not an smb:// address")?;
+    let mut it = rest.splitn(3, '/');
+    let host = it.next().filter(|h| !h.is_empty()).ok_or("smb:// needs a computer name")?;
+    let share = it.next().filter(|h| !h.is_empty()).ok_or("add the share's name: smb://computer/share")?;
+    Ok((host.to_string(), share.to_string(), it.next().unwrap_or("").trim_matches('/').to_string()))
+}
+
+// shortcut: a new connection and login for each folder and file; reuse one if copying big folders is slow
+fn smb_open(s: &Server, url: &str) -> Result<(crate::smb::Smb, String), String> {
+    let (host, share, path) = smb_parts(url)?;
+    let mut c = crate::smb::Smb::connect(&host, &s.user, &s.password)?;
+    c.tree_connect(&host, &share)?;
+    Ok((c, path))
+}
+
+fn smb_list(s: &Server, url: &str) -> Result<Vec<Entry>, String> {
+    let (mut c, path) = smb_open(s, url)?;
+    let base = url.trim_end_matches('/');
+    Ok(c.list(&path)?
+        .into_iter()
+        .filter(|e| e.dir || wanted(&e.name))
+        .map(|e| Entry { id: format!("{base}/{}", e.name), name: e.name, dir: e.dir, size: e.size })
+        .collect())
+}
+
 fn download(s: &Server, url: &str, to: &Path) -> Result<(), String> {
+    if s.kind == Kind::Smb {
+        let part = to.with_file_name(format!(".part-{}", to.file_name().and_then(|n| n.to_str()).unwrap_or("download")));
+        let r = (|| {
+            let (mut c, path) = smb_open(s, url)?;
+            let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+            c.read_file(&path, &mut f)?;
+            f.sync_all().map_err(|e| e.to_string())?;
+            std::fs::rename(&part, to).map_err(|e| e.to_string())
+        })();
+        if r.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        return r.map_err(|e| format!("{}: {e}", to.display()));
+    }
     let mut res = request(s, "GET", url, &[], b"")?;
     // keeps the extension: Android only lets apps create files in Music/ that look like music
     let part: PathBuf = to.with_file_name(format!(".part-{}", to.file_name().and_then(|n| n.to_str()).unwrap_or("download")));
@@ -349,5 +393,12 @@ mod tests {
         for e in list(s, "").unwrap().iter().take(5) {
             println!("  {} {}", if e.dir { "dir " } else { "file" }, e.name);
         }
+    }
+
+    #[test]
+    fn smb_addresses() {
+        assert_eq!(smb_parts("smb://nas/Music/Rock/AC DC").unwrap(), ("nas".into(), "Music".into(), "Rock/AC DC".into()));
+        assert_eq!(smb_parts("smb://192.168.0.5:4450/share/").unwrap(), ("192.168.0.5:4450".into(), "share".into(), String::new()));
+        assert!(smb_parts("smb://nas").unwrap_err().contains("share"));
     }
 }

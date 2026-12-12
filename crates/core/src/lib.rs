@@ -8,6 +8,7 @@ pub mod ha;
 pub mod kodi;
 pub mod netshare;
 pub mod share;
+pub mod smb;
 pub mod sonic;
 pub mod chapters;
 pub mod encode;
