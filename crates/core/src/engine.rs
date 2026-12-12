@@ -1668,7 +1668,7 @@ impl Run {
     /// Mixes the held outgoing tail (`self.hold`) with the opening seconds of the next playable track using an
     /// equal-power cosine curve, resampling seamlessly if sample rates differ.
     fn crossfade_into_next(&mut self) {
-        let Some(out_rate) = self.out.as_ref().map(|o| o.rate) else {
+        let Some(mut out_rate) = self.out.as_ref().map(|o| o.rate) else {
             self.hold.clear();
             return;
         };
@@ -1703,15 +1703,21 @@ impl Run {
         self.hold.clear();
 
         // a surround song next: no blend (it's stereo); it starts on its own surround output after this one ends
-        // nor at another rate with bit-perfect USB on: the blend would resample it, and the song after it with it
-        let bit_perfect = self.sh.out_fmt.load(Relaxed) != 0;
-        let opened = opened.filter(|(_, d)| self.surround_ch(d) == 2 && !(bit_perfect && d.rate != out_rate));
+        let opened = opened.filter(|(_, d)| self.surround_ch(d) == 2);
         let Some((next_i, mut next_d)) = opened else {
             // End of queue (`Repeat::Off`): flush the final track's natural tail untouched.
             self.pushed += (tail.len() / 2) as u64;
             self.sh.buf.lock().unwrap().extend(tail);
             return;
         };
+
+        // bit-perfect USB and another rate: the output moves to the next song's rate now and the outgoing song's
+        // fading tail is converted instead, so the next song is bit-perfect from its first sample (the blend
+        // itself is mixed either way)
+        if self.sh.out_fmt.load(Relaxed) != 0 && next_d.rate != out_rate {
+            tail = self.switch_rate_under(tail, next_d.rate);
+            out_rate = next_d.rate;
+        }
 
         let mut next_rs = (next_d.rate != out_rate).then(|| StereoResampler::new(next_d.rate, out_rate));
         let next_gain = compute_gain(&next_d, self.rg_mode, self.album_gain, self.prevent_clipping, self.preamp_db, self.untagged_db);
@@ -1800,6 +1806,54 @@ impl Run {
             (_, 6..) => 6,
             _ => 2,
         }
+    }
+
+    /// Moves the output to `rate` in the middle of the outgoing song (bit-perfect crossfade): what's buffered and
+    /// `tail` are converted to the new rate and returned as the tail to blend. The old output gets 20 ms faded out
+    /// and the new one 20 ms faded in, so the change is a short dip rather than a click.
+    fn switch_rate_under(&mut self, tail: Vec<f32>, rate: u32) -> Vec<f32> {
+        let Some(old) = self.out.as_ref().map(|o| o.rate) else { return tail };
+        let ramp = old as usize / 50;
+        let mut rest: Vec<f32> = {
+            let mut b = self.sh.buf.lock().unwrap();
+            let v: Vec<f32> = b.drain(..).collect();
+            self.pushed = self.sh.played.load(Relaxed);
+            v
+        };
+        rest.extend(tail);
+        let n = (ramp * 2).min(rest.len() / 2 * 2);
+        let mut fade: Vec<f32> = rest.drain(..n).collect();
+        for (k, f) in fade.chunks_exact_mut(2).enumerate() {
+            let w = 1.0 - (k as f32 + 0.5) / (n / 2).max(1) as f32;
+            f.iter_mut().for_each(|s| *s *= w);
+        }
+        self.pushed += (n / 2) as u64;
+        self.sh.buf.lock().unwrap().extend(fade);
+        // let the fade play out (plus the output's own buffer) before the old stream goes
+        std::thread::sleep(Duration::from_millis((n / 2) as u64 * 1000 / old as u64 + 40));
+        self.out = None;
+        log(&format!("output at {rate} Hz under the crossfade"));
+        match open_out(&self.sh, rate, 2) {
+            Ok(o) => self.out = Some(o),
+            Err(e) => {
+                self.stop(e);
+                return Vec::new();
+            }
+        }
+        self.pushed = self.sh.played.load(Relaxed);
+        {
+            // the outgoing song's clock carries on from here, counted at the new rate
+            let pos = snapshot(&self.sh).pos_ms;
+            let mut st = self.sh.status.lock().unwrap();
+            (st.base_ms, st.start, st.rate) = (pos, self.pushed, rate);
+        }
+        let mut out = StereoResampler::new(old, rate).process(&rest);
+        let up = (rate as usize / 50 * 2).min(out.len() / 2 * 2);
+        for (k, f) in out[..up].chunks_exact_mut(2).enumerate() {
+            let w = (k as f32 + 0.5) / (up / 2).max(1) as f32;
+            f.iter_mut().for_each(|s| *s *= w);
+        }
+        out
     }
 
     /// A new offloaded output in place of the old, so what the old one holds (seconds of it) isn't heard.
@@ -2265,6 +2319,62 @@ mod tests {
         println!("device max {} ch, output {ch} ch, {} ms in, state {:?}, peak {peak:.3}", max_out_channels(), st.pos_ms, st.state);
         assert_eq!(ch, 6);
         assert!(st.pos_ms > 900 && st.state == State::Playing && peak > 0.01); // the test file peaks at 0.02
+        e.send(Cmd::Stop);
+    }
+
+    /// On a real output: with bit-perfect on, a crossfade into a song at another rate moves the output to that
+    /// rate when the fade starts, the outgoing song's clock keeps going, and the next song plays at its own rate.
+    #[test]
+    #[ignore]
+    fn bit_perfect_crossfade_switches_rate_at_the_fade() {
+        let dir = std::env::temp_dir().join("snowbeat-bp-xfade");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = |name: &str, rate: u32, secs: u32| {
+            let n = rate * secs;
+            let mut b = Vec::new();
+            let data = n * 4;
+            for (k, v) in [(&b"RIFF"[..], 36 + data), (b"WAVEfmt ", 16)] {
+                b.extend_from_slice(k);
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.extend_from_slice(&[1, 0, 2, 0]);
+            b.extend_from_slice(&rate.to_le_bytes());
+            b.extend_from_slice(&(rate * 4).to_le_bytes());
+            b.extend_from_slice(&[4, 0, 16, 0]);
+            b.extend_from_slice(b"data");
+            b.extend_from_slice(&data.to_le_bytes());
+            for i in 0..n {
+                let v = ((i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 8000.0) as i16;
+                b.extend_from_slice(&v.to_le_bytes());
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            let p = dir.join(name).join("song.wav"); // a folder each: one folder is an album, played gaplessly
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b).unwrap();
+            p
+        };
+        let (a, b) = (wav("a96.wav", 96_000, 8), wav("b44.wav", 44_100, 8));
+        let e = Engine::new();
+        e.send(Cmd::SetCrossfadeMs(4000));
+        e.send(Cmd::Queue(vec![a, b], 0));
+        std::thread::sleep(Duration::from_millis(800));
+        e.reopen_output(2); // what the Android service does once the DAC is in bit-perfect mode
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(e.status().rate, 96_000);
+        // the fade starts ~4 s in: the output moves to 44.1 kHz then, while song 1 is still the current song
+        let mut seen = None;
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(100));
+            let st = e.status();
+            if st.rate == 44_100 && seen.is_none() {
+                seen = Some((st.index, st.pos_ms));
+            }
+        }
+        let st = e.status();
+        println!("switched at {seen:?}; now song {} at {} ms, {:?}, rate {}", st.index, st.pos_ms, st.state, st.rate);
+        let (i, pos) = seen.expect("output never moved to 44.1 kHz");
+        assert!(i == 0 && (3000..6500).contains(&pos), "the rate should change during song 1's fade");
+        assert!(st.index == 1 && st.state == State::Playing && st.pos_ms > 1000);
         e.send(Cmd::Stop);
     }
 

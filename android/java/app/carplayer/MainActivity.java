@@ -705,7 +705,11 @@ public class MainActivity extends NativeActivity {
             return;
         }
         if (i.getExtras() != null) s.putExtras(i.getExtras());
-        startForegroundService(s);
+        try {
+            startForegroundService(s);
+        } catch (IllegalStateException e) { // Android 12+ refuses it while the phone is asleep: no crash, no song
+            android.util.Log.w("Snowbeat", "voice search refused: " + e);
+        }
         setIntent(new Intent(this, MainActivity.class)); // a recreated activity must not search again
     }
 }
