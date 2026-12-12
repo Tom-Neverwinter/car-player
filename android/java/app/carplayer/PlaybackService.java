@@ -143,6 +143,7 @@ public class PlaybackService extends MediaBrowserService {
             String c = btCodec();
             name += c.isEmpty() ? " · Bluetooth" : " · " + c;
         }
+        Log.i(TAG, "output: " + kind + "|" + name);
         Native.setOutput(kind + "|" + name);
     }
 
@@ -150,6 +151,8 @@ public class PlaybackService extends MediaBrowserService {
     // the public SDK, so it's looked up by name; if Android refuses, the line just says "Bluetooth".
     private android.bluetooth.BluetoothA2dp a2dp;
     private boolean a2dpAsked;
+    /** The codec from Android's last codec-change broadcast (sent when a Bluetooth device connects). */
+    private String lastCodec = "";
 
     private String btCodec() {
         if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) return "";
@@ -178,12 +181,18 @@ public class PlaybackService extends MediaBrowserService {
             for (android.bluetooth.BluetoothDevice d : a2dp.getConnectedDevices()) {
                 if (dev == null || a2dp.isA2dpPlaying(d)) dev = d;
             }
-            if (dev == null) return "";
+            if (dev == null) {
+                Log.i(TAG, "Bluetooth codec: no A2DP device connected");
+                lastCodec = "";
+                return "";
+            }
+            if (!lastCodec.isEmpty()) return lastCodec;
             Object st = android.bluetooth.BluetoothA2dp.class.getMethod("getCodecStatus", android.bluetooth.BluetoothDevice.class).invoke(a2dp, dev);
+            if (st == null) Log.i(TAG, "Bluetooth codec: Android returned no codec status");
             return st == null ? "" : codecText(((android.bluetooth.BluetoothCodecStatus) st).getCodecConfig());
         } catch (Throwable t) {
-            Log.i(TAG, "Bluetooth codec: " + t);
-            return "";
+            Log.i(TAG, "Bluetooth codec: " + (t.getCause() != null ? t.getCause() : t));
+            return lastCodec;
         }
     }
 
@@ -223,6 +232,10 @@ public class PlaybackService extends MediaBrowserService {
     private final BroadcastReceiver codecChanged = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
+            // the broadcast carries the codec, which apps can't ask for directly (getCodecStatus is refused)
+            android.bluetooth.BluetoothCodecStatus st = i.getParcelableExtra(android.bluetooth.BluetoothCodecStatus.EXTRA_CODEC_STATUS, android.bluetooth.BluetoothCodecStatus.class);
+            if (st != null) lastCodec = codecText(st.getCodecConfig());
+            Log.i(TAG, "Bluetooth codec from broadcast: " + lastCodec);
             reportOutput();
         }
     };
@@ -301,7 +314,8 @@ public class PlaybackService extends MediaBrowserService {
         car.addAction(android.app.UiModeManager.ACTION_EXIT_CAR_MODE);
         registerReceiver(carMode, car, RECEIVER_NOT_EXPORTED);
         registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED);
-        registerReceiver(codecChanged, new IntentFilter("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED"), RECEIVER_NOT_EXPORTED);
+        // exported: the Bluetooth process sends it, not "the system"; only it may (a protected broadcast)
+        registerReceiver(codecChanged, new IntentFilter("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED"), RECEIVER_EXPORTED);
         android.app.UiModeManager ui = getSystemService(android.app.UiModeManager.class);
         if (ui != null && ui.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_CAR) Native.setCarMode(true);
         btWatchFrom = SystemClock.elapsedRealtime() + 2000;
