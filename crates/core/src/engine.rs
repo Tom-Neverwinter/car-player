@@ -1703,7 +1703,9 @@ impl Run {
         self.hold.clear();
 
         // a surround song next: no blend (it's stereo); it starts on its own surround output after this one ends
-        let opened = opened.filter(|(_, d)| self.surround_ch(d) == 2);
+        // nor at another rate with bit-perfect USB on: the blend would resample it, and the song after it with it
+        let bit_perfect = self.sh.out_fmt.load(Relaxed) != 0;
+        let opened = opened.filter(|(_, d)| self.surround_ch(d) == 2 && !(bit_perfect && d.rate != out_rate));
         let Some((next_i, mut next_d)) = opened else {
             // End of queue (`Repeat::Off`): flush the final track's natural tail untouched.
             self.pushed += (tail.len() / 2) as u64;
