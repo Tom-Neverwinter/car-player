@@ -2511,7 +2511,19 @@ impl Library {
         };
         let names: Vec<String> = lists.iter().map(|l| l.1.clone()).collect();
         Ok(match pick(&rows, &names, q) {
-            Pick::Nothing => None,
+            // "play something upbeat": nothing is called that, so it's a mood, from the songs' measured sound
+            Pick::Nothing => crate::voice::mood_of(&q.text).and_then(|m| {
+                let measured = self.sonic_all();
+                let mut paths: Vec<PathBuf> = if measured.is_empty() {
+                    // songs not measured yet (Library & Tools): go by genre
+                    rows.iter().zip(&paths).filter(|(r, _)| crate::voice::mood_genre(&r.genre, m)).map(|(_, p)| p.clone()).collect()
+                } else {
+                    crate::voice::mood_pick(&measured, m).into_iter().map(PathBuf::from).collect()
+                };
+                crate::shuffle(&mut paths);
+                paths.truncate(100);
+                (!paths.is_empty()).then_some(Play { paths, index: 0, shuffle: false, album: false })
+            }),
             Pick::Playlist(j) => return self.play_at(&format!("playlist{SEP}{}", lists[j].0), now),
             Pick::Tracks { rows, shuffle, album } => {
                 Some(Play { paths: rows.into_iter().map(|i| paths[i].clone()).collect(), index: 0, shuffle, album })

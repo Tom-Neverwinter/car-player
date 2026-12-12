@@ -280,4 +280,4 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Wear OS companion** (controls and a tile) *(Research)* — 🟡 the watch's own media controls drive Snowbeat; the tile's buttons work; the song on the tile needs a watch whose Play services accepts phone-to-watch data (the test Pixel Watch 2's doesn't)
 - [x] **OpenSubsonic / Navidrome / Jellyfin client** *(Research)*: OpenSubsonic/Navidrome ✅ (opt-in; browse artists and albums, copy them into the music folder); Jellyfin not yet — #217
 - [ ] **DLNA/UPnP and SMB/WebDAV network shares** *(Research)*: sharing the music folder ✅ (WebDAV r/w with a password, DLNA server), copying from other WebDAV/DLNA/SMB shares ✅ (SMB opt-in; 2.x, no SMB 3 encryption) — #218
-- [ ] **LLM for free-form voice requests** ("play something upbeat") *(Research)*
+- [x] **LLM for free-form voice requests** ("play something upbeat") *(Research)*: mood requests ✅ without an LLM (upbeat, chill, sad, happy, from measured tempo/loudness/key/brightness, or genre before measuring); an LLM not built — #219

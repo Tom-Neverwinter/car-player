@@ -302,3 +302,121 @@ mod tests {
         assert!(Query::parse("").is_empty());
     }
 }
+
+/// A mood asked for in words ("play something upbeat", "chill music"), answered from the songs' measured tempo,
+/// loudness, key and brightness instead of a language model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mood {
+    Upbeat,
+    Calm,
+    Sad,
+    Happy,
+}
+
+const MOOD_WORDS: &[(&str, Mood)] = &[
+    ("upbeat", Mood::Upbeat),
+    ("energetic", Mood::Upbeat),
+    ("energy", Mood::Upbeat),
+    ("party", Mood::Upbeat),
+    ("workout", Mood::Upbeat),
+    ("hype", Mood::Upbeat),
+    ("pump", Mood::Upbeat),
+    ("fast", Mood::Upbeat),
+    ("dance", Mood::Upbeat),
+    ("chill", Mood::Calm),
+    ("calm", Mood::Calm),
+    ("relax", Mood::Calm),
+    ("relaxing", Mood::Calm),
+    ("mellow", Mood::Calm),
+    ("sleep", Mood::Calm),
+    ("quiet", Mood::Calm),
+    ("soft", Mood::Calm),
+    ("slow", Mood::Calm),
+    ("focus", Mood::Calm),
+    ("sad", Mood::Sad),
+    ("dark", Mood::Sad),
+    ("moody", Mood::Sad),
+    ("melancholy", Mood::Sad),
+    ("gloomy", Mood::Sad),
+    ("happy", Mood::Happy),
+    ("cheerful", Mood::Happy),
+    ("bright", Mood::Happy),
+    ("sunny", Mood::Happy),
+    ("feel good", Mood::Happy),
+];
+
+/// The mood a request names, if it's a mood request: "something upbeat", "chill music", "a sad song".
+pub fn mood_of(text: &str) -> Option<Mood> {
+    let (t, _) = keys(text);
+    let t = format!(" {t} ");
+    MOOD_WORDS.iter().find(|(w, _)| t.contains(&format!(" {w} "))).map(|m| m.1)
+}
+
+/// Songs for a mood, best first: each song scored against the rest of the library (so "upbeat" means upbeat for
+/// this library), the best third kept.
+pub fn mood_pick(songs: &[(String, crate::sonic::Features)], mood: Mood) -> Vec<String> {
+    if songs.is_empty() {
+        return Vec::new();
+    }
+    let z = |f: fn(&crate::sonic::Features) -> f32| {
+        let v: Vec<f32> = songs.iter().map(|s| f(&s.1)).collect();
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt().max(1e-6);
+        v.into_iter().map(move |x| (x - mean) / sd).collect::<Vec<f32>>()
+    };
+    let (bpm, energy, bright) = (z(|f| f.bpm), z(|f| f.energy), z(|f| f.bright));
+    let mut scored: Vec<(f32, &String)> = songs
+        .iter()
+        .enumerate()
+        .map(|(i, (p, f))| {
+            let major = if f.key < 12 { 1.0 } else { -1.0 };
+            let s = match mood {
+                Mood::Upbeat => bpm[i] + energy[i] + 0.3 * major,
+                Mood::Calm => -bpm[i] - energy[i],
+                Mood::Sad => -major - bright[i] - 0.5 * bpm[i],
+                Mood::Happy => major + bright[i] + 0.5 * bpm[i],
+            };
+            (s, p)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.truncate(songs.len().div_ceil(3));
+    scored.into_iter().map(|(_, p)| p.clone()).collect()
+}
+
+/// Whether a genre fits a mood, for songs not measured yet.
+pub fn mood_genre(genre: &str, mood: Mood) -> bool {
+    let g = genre.to_lowercase();
+    let words: &[&str] = match mood {
+        Mood::Upbeat => &["dance", "electro", "edm", "house", "techno", "trance", "disco", "pop", "rock", "metal", "punk", "hip hop", "hip-hop", "rap", "drum", "dubstep", "funk"],
+        Mood::Calm => &["ambient", "chill", "lo-fi", "lofi", "classical", "jazz", "acoustic", "new age", "piano", "soundtrack", "folk"],
+        Mood::Sad => &["blues", "emo", "goth", "darkwave", "doom", "slowcore", "singer-songwriter"],
+        Mood::Happy => &["pop", "disco", "funk", "soul", "reggae", "ska", "motown", "country"],
+    };
+    words.iter().any(|w| g.contains(w))
+}
+
+#[cfg(test)]
+mod mood_tests {
+    use super::*;
+    use crate::sonic::Features;
+
+    #[test]
+    fn moods_from_words_and_features() {
+        assert_eq!(mood_of("play something upbeat"), Some(Mood::Upbeat));
+        assert_eq!(mood_of("Some chill music"), Some(Mood::Calm));
+        assert_eq!(mood_of("a sad song"), Some(Mood::Sad));
+        assert_eq!(mood_of("Skyfall by Adele"), None);
+        let f = |bpm, key, energy, bright| Features { bpm, key, energy, bright };
+        let songs = vec![
+            ("fast loud".to_string(), f(170.0, 2, -8.0, 3000.0)),
+            ("slow quiet".to_string(), f(70.0, 14, -24.0, 1200.0)),
+            ("middle".to_string(), f(110.0, 5, -15.0, 2000.0)),
+        ];
+        assert_eq!(mood_pick(&songs, Mood::Upbeat), ["fast loud"]);
+        assert_eq!(mood_pick(&songs, Mood::Calm), ["slow quiet"]);
+        assert_eq!(mood_pick(&songs, Mood::Sad), ["slow quiet"]);
+        assert_eq!(mood_pick(&songs, Mood::Happy), ["fast loud"]);
+        assert!(mood_genre("Electronic", Mood::Upbeat) && mood_genre("Lo-Fi Hip Hop", Mood::Calm) && !mood_genre("Opera", Mood::Upbeat));
+    }
+}
