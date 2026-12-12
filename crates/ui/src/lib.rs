@@ -156,6 +156,7 @@ impl CoreContext {
         }
         engine.set_balance(settings.get("balance").and_then(|v| v.parse().ok()).unwrap_or(0.0));
         engine.set_mono(settings.get("mono").is_some_and(|v| v == "1"));
+        engine.set_offload(settings.get("offload").is_some_and(|v| v == "1"));
         engine.set_stereo(player_core::dsp::Stereo::parse(settings.get("stereo").map_or("", |v| v.as_str())));
         engine.set_eq(player_core::dsp::EqSettings::parse(settings.get("eq").map_or("", |v| v.as_str())));
         engine.set_compress(settings.get("compress").is_some_and(|v| v == "1"));
@@ -6490,6 +6491,17 @@ impl PlayerApp {
                         }
                     }
                 });
+                if cfg!(target_os = "android") {
+                    let mut off = self.ensure_lib().and_then(|l| l.get_setting("offload")).is_some_and(|v| v == "1");
+                    if ui
+                        .checkbox(&mut off, "Battery saver output (offload)")
+                        .on_hover_text("Android 16+: the phone's audio chip holds 3 s of music so the processor sleeps between refills. Changes to volume, EQ and effects take up to 3 s to be heard, and pausing doesn't fade. Falls back to the normal output where the phone or the connection (some Bluetooth) doesn't offer it.")
+                        .changed()
+                    {
+                        self.core.engine.set_offload(off);
+                        self.save_setting("offload", if off { "1" } else { "0" });
+                    }
+                }
                 if ui.checkbox(&mut self.mono, "Mono (both channels in each ear)").changed() {
                     self.core.engine.set_mono(self.mono);
                     self.save_setting("mono", if self.mono { "1" } else { "0" });

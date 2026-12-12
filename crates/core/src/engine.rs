@@ -239,6 +239,10 @@ struct Shared {
     balance_bits: AtomicU32,
     /// Fold the output to mono (one earbud, a mono speaker).
     mono: AtomicBool,
+    /// Ask Android for the offloaded output (battery saver): the DSP holds seconds of audio and the CPU sleeps.
+    offload: AtomicBool,
+    /// Frames handed to the output that it hasn't played yet (offloaded: seconds), so the position is what's heard.
+    unheard: AtomicU64,
     /// Equalizer and limiter, run on the output.
     dsp: Mutex<crate::dsp::Dsp>,
     cv: Condvar,
@@ -249,6 +253,8 @@ impl Default for Shared {
         Shared {
             buf: Mutex::new(VecDeque::new()),
             played: AtomicU64::new(0),
+            offload: AtomicBool::new(false),
+            unheard: AtomicU64::new(0),
             lost: AtomicBool::new(false),
             status: Mutex::new(Status {
                 replay_gain: true,
@@ -318,6 +324,13 @@ impl Engine {
 
     pub fn set_mono(&self, on: bool) {
         self.sh.mono.store(on, Relaxed);
+    }
+
+    /// Battery saver output (Android's offloaded path); takes effect by reopening the output.
+    pub fn set_offload(&self, on: bool) {
+        if self.sh.offload.swap(on, Relaxed) != on {
+            self.sh.lost.store(true, Relaxed);
+        }
     }
 
     /// Crossfeed, wider stereo or vocal reduction after the equalizer; takes effect at once.
@@ -395,12 +408,17 @@ impl Engine {
     }
 }
 
+/// `played`, less what the output holds but hasn't played yet.
+fn heard(sh: &Shared) -> u64 {
+    sh.played.load(Relaxed).saturating_sub(sh.unheard.load(Relaxed))
+}
+
 fn snapshot(sh: &Shared) -> Status {
     let mut s = sh.status.lock().unwrap().clone();
     if s.state != State::Stopped && s.rate > 0 {
         let tempo = if s.song_speed > 0.0 { s.song_speed as f64 } else if s.tempo > 0.0 { s.tempo as f64 } else { 1.0 };
         // at 1.5× speed each second of output is 1.5 s of the song
-        s.pos_ms = s.base_ms + (sh.played.load(Relaxed).saturating_sub(s.start) as f64 * 1000.0 / s.rate as f64 * tempo) as u64;
+        s.pos_ms = s.base_ms + (heard(sh).saturating_sub(s.start) as f64 * 1000.0 / s.rate as f64 * tempo) as u64;
     }
     if s.state == State::Playing {
         for (i, b) in sh.bars_bits.iter().enumerate() {
@@ -849,9 +867,10 @@ impl Run {
         self.sh.buf.lock().unwrap().len()
     }
 
-    /// About a second of audio, in samples.
+    /// About a second of audio, in samples; offloaded, a second more than the output itself holds, since it
+    /// asks for all of that at once.
     fn ahead(&self) -> usize {
-        self.out.as_ref().map_or(0, |o| o.rate as usize * 2)
+        self.out.as_ref().map_or(0, |o| (o.rate as usize + o.holds as usize) * 2)
     }
 
     /// Number of stereo `f32` samples held in lookahead for cross-track crossfade (`0` when crossfade is Off).
@@ -1144,7 +1163,8 @@ impl Run {
                         self.fade_in_total = frames.max(64);
                         self.fade_in_rem = self.fade_in_total;
                     }
-                    if let Some(o) = &self.out {
+                    // a fresh offloaded output starts from pump once it's full
+                    if let Some(o) = self.out.as_ref().filter(|o| !o.waiting.get()) {
                         let _ = o.play();
                     }
                     self.set_state(State::Playing);
@@ -1358,7 +1378,13 @@ impl Run {
                 Err(e) => return self.stop(e),
             }
         } else if let Some(o) = &self.out {
-            let _ = o.play();
+            if o.holds > 0 {
+                // what the output holds is the old song: a fresh output drops it (the blend would be seconds ahead)
+                tail.clear();
+                self.restart_out();
+            } else {
+                let _ = o.play();
+            }
         }
         {
             let mut b = self.sh.buf.lock().unwrap();
@@ -1405,14 +1431,24 @@ impl Run {
                 Err(e) => return self.stop(e),
             }
         }
+        if let Some(o) = &self.out {
+            self.sh.unheard.store(o.unheard(), Relaxed);
+        }
         // the output passed a gapless boundary: the next track is now the one heard
-        let played = self.sh.played.load(Relaxed);
+        let played = heard(&self.sh);
         while self.next.front().is_some_and(|t| t.start <= played) {
             self.emit_outcome(false);
             let t = self.next.pop_front().unwrap();
             self.index = t.index;
             self.publish(t, String::new());
             self.song_started();
+        }
+        // an offloaded output asks for all it holds at its first call: start it once that much is decoded
+        if let Some(o) = self.out.as_ref().filter(|o| o.waiting.get())
+            && (self.buffered() >= o.holds as usize * 2 || self.dec.is_none())
+        {
+            o.waiting.set(false);
+            let _ = o.play();
         }
         let (mut buffered, ahead) = (self.buffered(), self.ahead());
         let xfade_cap = self.xfade_samples();
@@ -1702,6 +1738,16 @@ impl Run {
         }
     }
 
+    /// A new offloaded output in place of the old, so what the old one holds (seconds of it) isn't heard.
+    fn restart_out(&mut self) {
+        let Some(rate) = self.out.as_ref().map(|o| o.rate) else { return };
+        self.out = None;
+        match open_out(&self.sh, rate) {
+            Ok(o) => self.out = Some(o),
+            Err(e) => self.stop(e),
+        }
+    }
+
     fn seek(&mut self, ms: u64) {
         self.resume_at = None;
         (self.stretch, self.pitch_rs) = (None, None);
@@ -1729,6 +1775,9 @@ impl Run {
         self.next.clear();
         self.hold.clear();
         (self.lead_trim, self.quiet) = (false, Vec::new());
+        if self.dec.is_some() && self.out.as_ref().is_some_and(|o| o.holds > 0) {
+            self.restart_out();
+        }
         if let Some(d) = &mut self.dec
             && d.seek(ms).is_ok()
         {
@@ -1760,7 +1809,8 @@ impl Run {
 
     fn pause(&mut self) {
         if self.state == State::Playing {
-            if self.smooth_fade && self.fade_out(self.pause_fade_ms) {
+            let offloaded = self.out.as_ref().is_some_and(|o| o.holds > 0);
+            if self.smooth_fade && !offloaded && self.fade_out(self.pause_fade_ms) {
                 self.resume_at = Some(snapshot(&self.sh).pos_ms);
             }
             if let Some(o) = &self.out {
@@ -1846,6 +1896,10 @@ impl Run {
 /// The output stream, at the current track's rate.
 struct Out {
     rate: u32,
+    /// Frames the output buffers itself: 0, or seconds when offloaded.
+    holds: u32,
+    /// Opened but not started: an offloaded output waits until there's enough to give it.
+    waiting: std::cell::Cell<bool>,
     #[cfg(target_os = "android")]
     s: ndk::audio::AudioStream,
     #[cfg(not(target_os = "android"))]
@@ -1934,7 +1988,7 @@ fn fill(sh: &Shared, o: &mut [f32]) {
 fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
     sh.dsp.lock().unwrap().set_rate(rate);
     use ndk::audio::*;
-    let try_open = |perf: AudioPerformanceMode| -> Result<AudioStream, String> {
+    let try_open = |perf: AudioPerformanceMode, start: bool| -> Result<AudioStream, String> {
         let (s, l) = (sh.clone(), sh.clone());
         let st = AudioStreamBuilder::new()
             .map_err(|e| e.to_string())?
@@ -1952,17 +2006,36 @@ fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
             .error_callback(Box::new(move |_, _| l.lost.store(true, Relaxed)))
             .open_stream()
             .map_err(|e| e.to_string())?;
-        st.request_start().map_err(|e| e.to_string())?;
+        if start {
+            st.request_start().map_err(|e| e.to_string())?;
+        }
         Ok(st)
     };
-    let st = match try_open(AudioPerformanceMode::PowerSaving) {
+    sh.unheard.store(0, Relaxed);
+    // a fresh output has nothing to reopen for (a setting change before anything played asked for one)
+    sh.lost.store(false, Relaxed);
+    // AAUDIO_PERFORMANCE_MODE_POWER_SAVING_OFFLOADED (Android 16): our PCM, through the DSP's own big buffer
+    const OFFLOADED: i32 = 13;
+    if sh.offload.load(Relaxed) {
+        match try_open(AudioPerformanceMode::__Unknown(OFFLOADED), false) {
+            Ok(s) if s.performance_mode() == AudioPerformanceMode::__Unknown(OFFLOADED) => {
+                // it offers ~24 s; 3 s still lets the CPU sleep, and keeps volume, EQ and pause quick
+                let holds = s.set_buffer_size_in_frames(rate as i32 * 3).unwrap_or(rate as i32 * 3).max(0) as u32;
+                log(&format!("output at {rate} Hz offloaded, holding {holds} frames"));
+                return Ok(Out { rate, holds, waiting: std::cell::Cell::new(true), s });
+            }
+            Ok(_) => log("offloaded output not granted; using power saving"),
+            Err(e) => log(&format!("offloaded output failed ({e}); using power saving")),
+        }
+    }
+    let st = match try_open(AudioPerformanceMode::PowerSaving, true) {
         Ok(s) => s,
         Err(e) => {
             log(&format!("AAudio PowerSaving failed at {rate} Hz ({e}); retrying standard mixer"));
-            try_open(AudioPerformanceMode::None)?
+            try_open(AudioPerformanceMode::None, true)?
         }
     };
-    Ok(Out { rate, s: st })
+    Ok(Out { rate, holds: 0, waiting: std::cell::Cell::new(false), s: st })
 }
 
 #[cfg(target_os = "android")]
@@ -1970,6 +2043,12 @@ impl Out {
     fn play(&self) -> Result<(), ndk::audio::AudioError> {
         self.s.request_start()
     }
+
+    /// Frames taken but not yet played (only offloaded outputs hold enough to matter).
+    fn unheard(&self) -> u64 {
+        if self.holds == 0 { 0 } else { (self.s.frames_written() - self.s.frames_read()).max(0) as u64 }
+    }
+
 
     fn pause(&self) -> Result<(), ndk::audio::AudioError> {
         self.s.request_pause()
@@ -1981,6 +2060,11 @@ impl Out {
     fn play(&self) -> Result<(), cpal::Error> {
         cpal::traits::StreamTrait::play(&self.s)
     }
+
+    fn unheard(&self) -> u64 {
+        0
+    }
+
 
     fn pause(&self) -> Result<(), cpal::Error> {
         cpal::traits::StreamTrait::pause(&self.s)
@@ -2008,12 +2092,114 @@ fn open_out(sh: &Arc<Shared>, rate: u32) -> Result<Out, String> {
         )
         .map_err(|e| e.to_string())?;
     st.play().map_err(|e| e.to_string())?;
-    Ok(Out { rate, s: st })
+    Ok(Out { rate, holds: 0, waiting: std::cell::Cell::new(false), s: st })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On the phone (adb): with the offloaded output, the position is what's heard (not seconds ahead), and seek
+    /// and pause act at once.
+    #[cfg(target_os = "android")]
+    #[test]
+    #[ignore]
+    fn offloaded_position_seek_and_pause() {
+        let wav = std::path::PathBuf::from("/data/local/tmp/offload-test.wav");
+        let (rate, secs) = (44_100u32, 40u32);
+        let mut f = Vec::new();
+        let data = rate * secs * 4;
+        f.extend_from_slice(b"RIFF");
+        f.extend_from_slice(&(36 + data).to_le_bytes());
+        f.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        f.extend_from_slice(&rate.to_le_bytes());
+        f.extend_from_slice(&(rate * 4).to_le_bytes());
+        f.extend_from_slice(&[4, 0, 16, 0]);
+        f.extend_from_slice(b"data");
+        f.extend_from_slice(&data.to_le_bytes());
+        for n in 0..rate * secs {
+            let v = ((n as f32 * 330.0 * std::f32::consts::TAU / rate as f32).sin() * 3000.0) as i16;
+            f.extend_from_slice(&v.to_le_bytes());
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&wav, f).unwrap();
+        let e = Engine::new();
+        e.set_offload(true);
+        e.send(Cmd::Queue(vec![wav.clone()], 0));
+        let pos = || e.status().pos_ms as i64;
+        std::thread::sleep(Duration::from_secs(4));
+        let p1 = pos();
+        println!("after 4 s: {p1} ms");
+        e.send(Cmd::Seek(20_000));
+        std::thread::sleep(Duration::from_secs(2));
+        let p2 = pos();
+        println!("seek to 20 s, 2 s later: {p2} ms");
+        e.send(Cmd::Pause);
+        std::thread::sleep(Duration::from_millis(300));
+        let p3 = pos();
+        std::thread::sleep(Duration::from_secs(2));
+        let p4 = pos();
+        println!("paused: {p3} then {p4} ms");
+        e.send(Cmd::Play);
+        std::thread::sleep(Duration::from_secs(2));
+        let p5 = pos();
+        println!("2 s after play: {p5} ms");
+        let _ = std::fs::remove_file(&wav);
+        // held-but-unheard audio would read 7 s here
+        assert!((3_300..=4_700).contains(&p1), "position follows what's heard: {p1}");
+        assert!((21_400..=22_600).contains(&p2), "seek: {p2}");
+        assert!((p4 - p3).abs() < 150, "pause holds: {p3} {p4}");
+        assert!((p5 - p4 - 2_000).abs() < 600, "resumes: {p4} {p5}");
+    }
+
+    /// On the phone (adb, no app needed): does Android grant an offloaded PCM stream, and how big is its buffer?
+    #[cfg(target_os = "android")]
+    #[test]
+    #[ignore]
+    fn offload_probe() {
+        use ndk::audio::*;
+        use std::sync::atomic::AtomicU64;
+        let phase = Arc::new(AtomicU64::new(0));
+        let ph = phase.clone();
+        let st = AudioStreamBuilder::new()
+            .unwrap()
+            .direction(AudioDirection::Output)
+            .channel_count(2)
+            .format(AudioFormat::PCM_Float)
+            .sample_rate(44_100)
+            .performance_mode(AudioPerformanceMode::__Unknown(13))
+            .usage(AudioUsage::Media)
+            .content_type(AudioContentType::Music)
+            .data_callback(Box::new(move |_, data, frames| {
+                let o = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames.max(0) as usize * 2) };
+                for f in o.chunks_mut(2) {
+                    let n = ph.fetch_add(1, Relaxed);
+                    let v = (n as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.1;
+                    f.fill(v);
+                }
+                AudioCallbackResult::Continue
+            }))
+            .open_stream()
+            .expect("open");
+        println!("mode granted {:?}, burst {}, capacity {}, size {}, per callback {:?}", st.performance_mode(), st.frames_per_burst(), st.buffer_capacity_in_frames(), st.buffer_size_in_frames(), st.frames_per_data_callback());
+        st.request_start().unwrap();
+        let show = |what: &str| println!("{what}: written {} read {} state {:?}", st.frames_written(), st.frames_read(), st.state());
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(500));
+            show("playing");
+        }
+        st.request_pause().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        show("paused");
+        println!("flush {:?}", st.request_flush());
+        std::thread::sleep(Duration::from_millis(100));
+        show("flushed");
+        st.request_start().unwrap();
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(500));
+            show("restarted");
+        }
+    }
 
     #[test]
     fn replay_gain_uses_tags_then_the_untagged_gain() {

@@ -50,7 +50,7 @@ Source: **PA** Poweramp · **BP** BlackPlayer EX · **Plan** media-player-plan.m
 - [ ] **Hi-res output**: 24-bit/float to USB DACs, bit-perfect *(PA)*
 - [x] ✅ **High-quality resampler** (SoX-class) instead of Android's *(PA)*
 - [x] ✅ **Dither / noise shaping** when reducing bit depth *(PA)*
-- [ ] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*
+- [x] **MP3/AAC hardware offload** (lowest battery; bypasses EQ) *(Plan phase 2)*: opt-in "Battery saver output", our own PCM through Android 16's offloaded AAudio path, so EQ and effects keep working — #30
 - [x] ✅ **Surround downmix** (5.1 → stereo; today only front L/R plays) *(New)*
 
 ## 2. Sound (DSP)
